@@ -61,16 +61,17 @@ type ThreadRef struct {
 
 // View describes what Slack is currently showing.
 type View struct {
-	HWND        uint64      `json:"hwnd"`
-	WindowTitle string      `json:"window_title"`
-	Workspace   string      `json:"workspace,omitempty"`
-	Workspaces  []Workspace `json:"workspaces,omitempty"`
-	Tab         string      `json:"tab,omitempty"`
-	View        string      `json:"view"` // channel, threads, search_results, search, other
-	Channel     *ChannelRef `json:"channel,omitempty"`
-	ThreadOpen  bool        `json:"thread_open"`
-	Thread      *ThreadRef  `json:"thread,omitempty"`
-	SearchQuery string      `json:"search_query,omitempty"`
+	HWND           uint64      `json:"hwnd"`
+	ForegroundHWND uint64      `json:"-"`
+	WindowTitle    string      `json:"window_title"`
+	Workspace      string      `json:"workspace,omitempty"`
+	Workspaces     []Workspace `json:"workspaces,omitempty"`
+	Tab            string      `json:"tab,omitempty"`
+	View           string      `json:"view"` // channel, threads, search_results, search, other
+	Channel        *ChannelRef `json:"channel,omitempty"`
+	ThreadOpen     bool        `json:"thread_open"`
+	Thread         *ThreadRef  `json:"thread,omitempty"`
+	SearchQuery    string      `json:"search_query,omitempty"`
 }
 
 // Reaction is an emoji reaction summary on a message.

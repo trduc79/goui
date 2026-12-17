@@ -17,7 +17,10 @@ try {
   }
   New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
   $env:CGO_ENABLED = '0'
-  go vet ./...
+  # The raw COM/UIA wrapper intentionally uses uintptr-to-pointer conversions
+  # for Windows vtables and SafeArray/BSTR payloads. Disable only vet's
+  # unsafeptr analyzer; all other vet checks still run.
+  go vet -unsafeptr=false ./...
   if ($LASTEXITCODE) { throw "go vet failed" }
   go test ./...
   if ($LASTEXITCODE) { throw "go test failed" }

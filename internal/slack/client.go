@@ -64,6 +64,27 @@ func (c *Client) snapshot() (uia.Snapshot, error) {
 	return c.UIA.Snapshot(c.HWND)
 }
 
+func (c *Client) expandSidebarSections(snap uia.Snapshot) uia.Snapshot {
+	changed := false
+	for i, e := range snap.Elements {
+		if e.Type != "treeitem" || !strings.HasPrefix(e.AutomationID, "sectionHeading-") {
+			continue
+		}
+		if c.UIA.HasPattern(snap.Token, i, uia.PatternExpandCollapse) {
+			if err := c.UIA.Expand(snap.Token, i, true); err == nil {
+				changed = true
+			}
+		}
+	}
+	if changed {
+		time.Sleep(300 * time.Millisecond)
+		if fresh, err := c.snapshot(); err == nil {
+			return fresh
+		}
+	}
+	return snap
+}
+
 func (c *Client) sidebar(snap uia.Snapshot) (Sidebar, []sidebarEntry) {
 	sb, entries := ScanSidebar(snap, func(index int) []uia.Element {
 		raw, err := c.UIA.RawDescendants(snap.Token, index, 16)
@@ -101,6 +122,7 @@ func (c *Client) PrepareInteraction() (View, error) {
 	}
 	sb, _ := c.sidebar(snap)
 	state := ParseView(snap, &sb)
+	state.ForegroundHWND = uint64(w32.GetForegroundWindow())
 	w32.WaitForSlackIdle(c.HWND, 10*time.Second)
 	return state, nil
 }
@@ -109,31 +131,47 @@ func (c *Client) PrepareInteraction() (View, error) {
 // view without sending messages or moving the user's mouse.
 func (c *Client) RestoreView(state View) error {
 	w32.WaitForSlackIdle(c.HWND, 10*time.Second)
-	w32.SendKeyBackground(c.HWND, w32.VK_ESCAPE, false)
-	time.Sleep(150 * time.Millisecond)
 
+	// UIA navigation must not leave Slack as foreground. If it did, restore
+	// the window that was foreground before the interaction.
+	if original := uintptr(state.ForegroundHWND); original != 0 &&
+		w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(c.HWND) &&
+		w32.RootWindow(original) != w32.RootWindow(c.HWND) {
+		_ = w32.EnsureForeground(original, time.Second)
+	}
 	switch state.View {
 	case "channel":
 		if state.Channel != nil && state.Channel.Name != "" {
 			snap, err := c.snapshot()
 			if err == nil {
-				_, entries := c.sidebar(snap)
-				if entry, e := findEntry(entries, state.Channel.Name); e == nil {
-					_ = c.UIA.Invoke(snap.Token, entry.InvokeIndex)
-					time.Sleep(300 * time.Millisecond)
+				sb, entries := c.sidebar(snap)
+				current := ParseView(snap, &sb)
+				if (current.Channel == nil || !strings.EqualFold(current.Channel.ID, state.Channel.ID)) &&
+					state.Channel.Name != "" {
+					entry, e := findEntry(entries, state.Channel.Name)
+					if e != nil {
+						entry, e = findEntry(entries, state.Channel.ID)
+					}
+					if e == nil {
+						_ = c.UIA.Invoke(snap.Token, entry.InvokeIndex)
+						time.Sleep(300 * time.Millisecond)
+					}
 				}
 			}
 		}
 	case "threads":
 		snap, err := c.snapshot()
 		if err == nil {
-			for i, e := range snap.Elements {
-				if e.Type == "treeitem" && strings.EqualFold(e.Name, "Threads") ||
-					e.Type == "button" && strings.Contains(e.ClassName, "p-channel_sidebar__link") &&
-						strings.EqualFold(e.Name, "Threads") {
-					_ = c.UIA.Invoke(snap.Token, i)
-					time.Sleep(300 * time.Millisecond)
-					break
+			sb, _ := c.sidebar(snap)
+			if ParseView(snap, &sb).View != "threads" {
+				for i, e := range snap.Elements {
+					if e.Type == "treeitem" && strings.EqualFold(e.Name, "Threads") ||
+						e.Type == "button" && strings.Contains(e.ClassName, "p-channel_sidebar__link") &&
+							strings.EqualFold(e.Name, "Threads") {
+						_ = c.UIA.Invoke(snap.Token, i)
+						time.Sleep(300 * time.Millisecond)
+						break
+					}
 				}
 			}
 		}
@@ -144,16 +182,25 @@ func (c *Client) RestoreView(state View) error {
 	if state.ThreadOpen && state.Thread != nil && state.Thread.ChannelName != "" {
 		snap, err := c.snapshot()
 		if err == nil {
-			_, entries := c.sidebar(snap)
-			if entry, e := findEntry(entries, state.Thread.ChannelName); e == nil {
-				_ = c.UIA.Invoke(snap.Token, entry.InvokeIndex)
-				time.Sleep(300 * time.Millisecond)
-			}
-			snap, _ = c.snapshot()
-			for i, e := range snap.Elements {
-				if e.Type == "button" && strings.Contains(e.ClassName, "c-message__reply_count") {
-					_ = c.UIA.Expand(snap.Token, i, true)
-					break
+			sb, entries := c.sidebar(snap)
+			current := ParseView(snap, &sb)
+			sameThread := current.ThreadOpen && current.Thread != nil &&
+				(state.Thread.RootTS == "" || current.Thread.RootTS == state.Thread.RootTS)
+			if !sameThread {
+				entry, e := findEntry(entries, state.Thread.ChannelName)
+				if e != nil {
+					entry, e = findEntry(entries, state.Thread.ChannelID)
+				}
+				if e == nil {
+					_ = c.UIA.Invoke(snap.Token, entry.InvokeIndex)
+					time.Sleep(300 * time.Millisecond)
+				}
+				snap, _ = c.snapshot()
+				for i, e := range snap.Elements {
+					if e.Type == "button" && strings.Contains(e.ClassName, "c-message__reply_count") {
+						_ = c.UIA.Expand(snap.Token, i, true)
+						break
+					}
 				}
 			}
 		}
@@ -175,6 +222,7 @@ func (c *Client) Channels() (Sidebar, error) {
 	if err != nil {
 		return Sidebar{}, err
 	}
+	snap = c.expandSidebarSections(snap)
 	sb, _ := c.sidebar(snap)
 	if len(sb.Channels) == 0 && len(sb.Links) == 0 {
 		return Sidebar{}, errors.New("Slack sidebar is unavailable; exit search/Home/other view or invoke slack_clear_search")
@@ -210,13 +258,16 @@ func (c *Client) OpenChannel(nameOrID string) (ChannelMessages, error) {
 	if err != nil {
 		return ChannelMessages{}, err
 	}
-	_, entries := c.sidebar(snap)
+	sb, entries := c.sidebar(snap)
 	entry, err := findEntry(entries, nameOrID)
 	if err != nil {
 		return ChannelMessages{}, err
 	}
-	if err := c.UIA.Invoke(snap.Token, entry.InvokeIndex); err != nil {
-		return ChannelMessages{}, fmt.Errorf("open channel %q: %w", nameOrID, err)
+	current := ParseView(snap, &sb)
+	if current.Channel == nil || !strings.EqualFold(current.Channel.ID, entry.Channel.ID) {
+		if err := c.UIA.Invoke(snap.Token, entry.InvokeIndex); err != nil {
+			return ChannelMessages{}, fmt.Errorf("open channel %q: %w", nameOrID, err)
+		}
 	}
 	snap, err = c.waitForSnapshot(3 * time.Second)
 	if err != nil {
@@ -262,15 +313,19 @@ func (c *Client) Threads() (ThreadsList, error) {
 	if err != nil {
 		return ThreadsList{}, err
 	}
-	for i, e := range snap.Elements {
-		if e.Type == "button" && strings.Contains(e.ClassName, "p-channel_sidebar__link") {
-			if strings.EqualFold(strings.TrimSpace(e.Name), "Threads") {
-				if err := c.UIA.Invoke(snap.Token, i); err == nil {
-					snap, err = c.waitForSnapshot(3 * time.Second)
-					if err != nil {
-						return ThreadsList{}, err
+	sb, _ := c.sidebar(snap)
+	if ParseView(snap, &sb).View != "threads" {
+		for i, e := range snap.Elements {
+			if e.Type == "button" && strings.Contains(e.ClassName, "p-channel_sidebar__link") {
+				if strings.EqualFold(strings.TrimSpace(e.Name), "Threads") {
+					if invokeErr := c.UIA.Invoke(snap.Token, i); invokeErr == nil {
+						var waitErr error
+						snap, waitErr = c.waitForSnapshot(3 * time.Second)
+						if waitErr != nil {
+							return ThreadsList{}, waitErr
+						}
+						break
 					}
-					break
 				}
 			}
 		}
@@ -279,7 +334,7 @@ func (c *Client) Threads() (ThreadsList, error) {
 	if err != nil {
 		return ThreadsList{}, err
 	}
-	sb, _ := c.sidebar(snap)
+	sb, _ = c.sidebar(snap)
 	names := map[string]string{}
 	for _, ch := range sb.Channels {
 		names[ch.ID] = ch.Name
@@ -297,11 +352,17 @@ func (c *Client) OpenThread(rootTS string) (Thread, error) {
 	if err != nil {
 		return Thread{}, err
 	}
-	for i, e := range snap.Elements {
-		if e.Type == "listitem" && strings.Contains(e.AutomationID, "threads_view_"+rootTS) ||
-			e.Type == "button" && strings.Contains(e.ClassName, "c-message__reply_count") {
-			if err := c.UIA.Invoke(snap.Token, i); err == nil {
-				break
+	sb, _ := c.sidebar(snap)
+	current := ParseView(snap, &sb)
+	alreadyOpen := current.ThreadOpen && current.Thread != nil &&
+		(rootTS == "" || current.Thread.RootTS == rootTS)
+	if !alreadyOpen {
+		for i, e := range snap.Elements {
+			if e.Type == "listitem" && strings.Contains(e.AutomationID, "threads_view_"+rootTS) ||
+				e.Type == "button" && strings.Contains(e.ClassName, "c-message__reply_count") {
+				if err := c.UIA.Invoke(snap.Token, i); err == nil {
+					break
+				}
 			}
 		}
 	}
