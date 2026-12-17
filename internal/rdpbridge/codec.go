@@ -1,0 +1,285 @@
+package rdpbridge
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/binary"
+	"errors"
+	"io"
+)
+
+// GBP (the message layer) is encoded compactly, not as JSON, because the
+// carriers are bandwidth-starved. Three things keep a message tiny:
+//
+//  1. No redundancy with the Link. The Link frame already carries the sequence
+//     number, the ack and a CRC, and the session id is fixed once at hello and
+//     bound into the AEAD key, so none of them are repeated per message.
+//  2. Opcodes, not field names. A message is a one-byte opcode followed by
+//     varint- and length-prefixed fields - no JSON keys, no quotes.
+//  3. Preset-dictionary DEFLATE. Pack runs the compact bytes through flate with
+//     a shared dictionary primed with the tokens these messages actually use,
+//     so even a ~20-byte message can shrink; a one-bit flag means we never pay
+//     when compression would not help.
+//
+// Pack's output is what the Link sends (and, when a Sealer is set, encrypts).
+
+// Message opcodes.
+const (
+	OpHello    uint8 = 1
+	OpHelloAck uint8 = 2
+	OpExec     uint8 = 3
+	OpResult   uint8 = 4
+	OpPing     uint8 = 5
+	OpPong     uint8 = 6
+	OpBye      uint8 = 7
+)
+
+// Exec operation codes (the allowlist of actions the in-session helper runs).
+const (
+	ExecNop        uint8 = 0
+	ExecReadFile   uint8 = 1
+	ExecWriteFile  uint8 = 2
+	ExecClick      uint8 = 3
+	ExecType       uint8 = 4
+	ExecKey        uint8 = 5
+	ExecQuery      uint8 = 6
+	ExecScreenshot uint8 = 7
+)
+
+var errTruncated = errors.New("rdpbridge: truncated message")
+
+// Hello is the helper's opening message: who and where it is, and which
+// carriers/capabilities it can offer. Caps is a bitset the caller defines.
+type Hello struct {
+	Host string
+	User string
+	Caps uint16
+	Ver  uint8
+}
+
+// Exec is one command for the in-session helper. Arg carries the single string
+// argument most ops need (a path, text, or a selector); richer ops can nest
+// their own compact encoding inside Arg.
+type Exec struct {
+	ID  uint32
+	Op  uint8
+	Arg string
+}
+
+// Result is the helper's reply to an Exec, correlated by ID.
+type Result struct {
+	ID   uint32
+	OK   bool
+	Data []byte
+}
+
+// Encode returns the compact (uncompressed) wire form of a Hello.
+func (m Hello) Encode() []byte {
+	b := []byte{OpHello, m.Ver}
+	b = binary.LittleEndian.AppendUint16(b, m.Caps)
+	b = appendStr(b, m.Host)
+	b = appendStr(b, m.User)
+	return b
+}
+
+// Encode returns the compact (uncompressed) wire form of an Exec.
+func (m Exec) Encode() []byte {
+	b := []byte{OpExec}
+	b = binary.AppendUvarint(b, uint64(m.ID))
+	b = append(b, m.Op)
+	b = appendStr(b, m.Arg)
+	return b
+}
+
+// Encode returns the compact (uncompressed) wire form of a Result.
+func (m Result) Encode() []byte {
+	b := []byte{OpResult}
+	b = binary.AppendUvarint(b, uint64(m.ID))
+	var ok byte
+	if m.OK {
+		ok = 1
+	}
+	b = append(b, ok)
+	b = appendBytes(b, m.Data)
+	return b
+}
+
+// OpcodeOf returns the opcode of a compact message, for dispatch.
+func OpcodeOf(msg []byte) (uint8, bool) {
+	if len(msg) == 0 {
+		return 0, false
+	}
+	return msg[0], true
+}
+
+// DecodeHello parses a Hello produced by Hello.Encode.
+func DecodeHello(msg []byte) (Hello, error) {
+	r := reader{b: msg}
+	if op, _ := r.byte(); op != OpHello {
+		return Hello{}, errors.New("rdpbridge: not a hello")
+	}
+	var h Hello
+	h.Ver, _ = r.byte()
+	h.Caps = r.uint16()
+	h.Host = r.str()
+	h.User = r.str()
+	return h, r.err
+}
+
+// DecodeExec parses an Exec produced by Exec.Encode.
+func DecodeExec(msg []byte) (Exec, error) {
+	r := reader{b: msg}
+	if op, _ := r.byte(); op != OpExec {
+		return Exec{}, errors.New("rdpbridge: not an exec")
+	}
+	var e Exec
+	e.ID = uint32(r.uvarint())
+	e.Op, _ = r.byte()
+	e.Arg = r.str()
+	return e, r.err
+}
+
+// DecodeResult parses a Result produced by Result.Encode.
+func DecodeResult(msg []byte) (Result, error) {
+	r := reader{b: msg}
+	if op, _ := r.byte(); op != OpResult {
+		return Result{}, errors.New("rdpbridge: not a result")
+	}
+	var res Result
+	res.ID = uint32(r.uvarint())
+	ok, _ := r.byte()
+	res.OK = ok == 1
+	res.Data = r.bytes()
+	return res, r.err
+}
+
+// flateDict primes the DEFLATE window with the tokens these messages carry, so
+// short messages still compress. It must stay identical on both ends; append to
+// it, never reorder (a mismatch only hurts ratio, it does not corrupt data).
+var flateDict = []byte("" +
+	"read_filewrite_fileclickscreenshotqueryresulthelloconsentexec" +
+	"C:\\Users\\C:\\Windows\\C:\\ProgramData\\C:\\temp\\.log.json.txt.png" +
+	"okerrorpathtextselectorbuttonwindowdeviceWorkspace")
+
+// Pack compresses a compact message when that helps and prefixes a one-byte
+// flag (1 = compressed). The result is the Link payload.
+func Pack(msg []byte) []byte {
+	if c, ok := deflate(msg); ok {
+		return append([]byte{1}, c...)
+	}
+	return append([]byte{0}, msg...)
+}
+
+// Unpack reverses Pack.
+func Unpack(b []byte) ([]byte, error) {
+	if len(b) == 0 {
+		return nil, errTruncated
+	}
+	switch b[0] {
+	case 0:
+		return append([]byte(nil), b[1:]...), nil
+	case 1:
+		return inflate(b[1:])
+	default:
+		return nil, errors.New("rdpbridge: bad pack flag")
+	}
+}
+
+func deflate(msg []byte) ([]byte, bool) {
+	var buf bytes.Buffer
+	w, err := flate.NewWriterDict(&buf, flate.BestCompression, flateDict)
+	if err != nil {
+		return nil, false
+	}
+	if _, err := w.Write(msg); err != nil {
+		return nil, false
+	}
+	if err := w.Close(); err != nil {
+		return nil, false
+	}
+	if buf.Len() >= len(msg) {
+		return nil, false // compression did not help; send raw
+	}
+	return buf.Bytes(), true
+}
+
+func inflate(b []byte) ([]byte, error) {
+	r := flate.NewReaderDict(bytes.NewReader(b), flateDict)
+	defer r.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// --- small encode/decode helpers ---
+
+func appendStr(b []byte, s string) []byte {
+	b = binary.AppendUvarint(b, uint64(len(s)))
+	return append(b, s...)
+}
+
+func appendBytes(b, p []byte) []byte {
+	b = binary.AppendUvarint(b, uint64(len(p)))
+	return append(b, p...)
+}
+
+type reader struct {
+	b   []byte
+	err error
+}
+
+func (r *reader) byte() (byte, bool) {
+	if r.err != nil || len(r.b) < 1 {
+		r.fail()
+		return 0, false
+	}
+	v := r.b[0]
+	r.b = r.b[1:]
+	return v, true
+}
+
+func (r *reader) uint16() uint16 {
+	if r.err != nil || len(r.b) < 2 {
+		r.fail()
+		return 0
+	}
+	v := binary.LittleEndian.Uint16(r.b)
+	r.b = r.b[2:]
+	return v
+}
+
+func (r *reader) uvarint() uint64 {
+	if r.err != nil {
+		return 0
+	}
+	v, n := binary.Uvarint(r.b)
+	if n <= 0 {
+		r.fail()
+		return 0
+	}
+	r.b = r.b[n:]
+	return v
+}
+
+func (r *reader) bytes() []byte {
+	n := r.uvarint()
+	if r.err != nil || uint64(len(r.b)) < n {
+		r.fail()
+		return nil
+	}
+	v := append([]byte(nil), r.b[:n]...)
+	r.b = r.b[n:]
+	return v
+}
+
+func (r *reader) str() string {
+	return string(r.bytes())
+}
+
+func (r *reader) fail() {
+	if r.err == nil {
+		r.err = errTruncated
+	}
+}
