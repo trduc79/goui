@@ -24,6 +24,7 @@ import (
 	"goui/internal/mcp"
 	"goui/internal/onenote"
 	"goui/internal/slack"
+	"goui/internal/teams"
 )
 
 var version = "0.1.0"
@@ -117,6 +118,8 @@ AI / MCP:
                                open, read, threads, open-thread, scroll-thread,
                                read-thread, open-thread-window,
                                open-message-window, search, open-result, clear-search
+  teams <subcommand>           Microsoft Teams UIA actions: status, chats,
+                               open, read, scroll
   onenote <subcommand>         OneNote UIA actions: status, open, read, write
 
 Other:
@@ -202,6 +205,8 @@ func run() error {
 		return cmdQueue(e, rest)
 	case "slack":
 		return cmdSlack(rest)
+	case "teams":
+		return cmdTeams(rest)
 	case "onenote":
 		return cmdOneNote(rest)
 	default:
@@ -552,6 +557,69 @@ func cmdSlack(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown slack subcommand %q", sub)
+	}
+}
+
+func cmdTeams(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui teams <status|chats|open|read|scroll> [options]")
+	}
+	var hwnd uint64
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("teams " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Microsoft Teams top-level window handle")
+	var chat, direction string
+	var limit, steps int
+	fs.StringVar(&chat, "chat", "", "chat, team or channel name or row ID")
+	fs.IntVar(&limit, "limit", 50, "maximum messages to return (0 = all)")
+	fs.StringVar(&direction, "direction", "up", "message scroll direction: up or down")
+	fs.IntVar(&steps, "steps", 1, "number of scroll iterations")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	client, err := teams.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "chats":
+		v, err := client.Chats()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open":
+		if chat == "" {
+			return errors.New("--chat is required")
+		}
+		v, err := client.OpenChat(chat, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "read":
+		v, err := client.ReadChat(chat, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "scroll":
+		v, err := client.ScrollMessages(direction, steps, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown teams subcommand %q", sub)
 	}
 }
 

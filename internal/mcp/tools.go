@@ -8,6 +8,7 @@ import (
 	"goui/internal/automation"
 	"goui/internal/onenote"
 	"goui/internal/slack"
+	"goui/internal/teams"
 )
 
 func tools(e *automation.Engine) []tool {
@@ -264,6 +265,108 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.ClearSearch()
+			},
+		},
+		{
+			Name:        "goui_teams_status",
+			Description: "Get the current Microsoft Teams UIA view: app, conversation name/thread, compose box presence, search text and window metadata.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Microsoft Teams window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_teams_chats",
+			Description: "List Microsoft Teams left-rail chats, group/meeting chats, teams, channels and communities with unread, pinned, presence and selected state via UIA.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Microsoft Teams window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Chats()
+			},
+		},
+		{
+			Name:        "goui_teams_open_chat",
+			Description: "Open a Microsoft Teams chat, team or channel by name or left-rail row ID using a background UIA SelectionItem pattern, read its messages, then restore the previously open conversation.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"chat":  desc(pStr, "Chat, team or channel name (or left-rail row automation ID)."),
+				"limit": desc(pInt, "Maximum messages to return, most recent first kept (default 50, 0 = all)."),
+			}, "chat"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenChat(a.str("chat"), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_teams_read_chat",
+			Description: "Read messages from the currently open Microsoft Teams conversation, or open a chat/team/channel by name first and read it.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"chat":  desc(pStr, "Optional chat, team or channel name or row ID."),
+				"limit": desc(pInt, "Maximum messages to return (default 50, 0 = all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.ReadChat(a.str("chat"), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_teams_scroll_messages",
+			Description: "Scroll the open Microsoft Teams conversation up or down with UIA ScrollIntoView on the message at the viewport edge, then return the visible structured messages.",
+			InputSchema: schema(map[string]any{
+				"hwnd":      desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"direction": desc(pStr, "up or down (default up)."),
+				"steps":     desc(pInt, "Number of scroll iterations (default 1)."),
+				"limit":     desc(pInt, "Maximum messages to return (default 50, 0 = all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				dir := a.str("direction")
+				if dir == "" {
+					dir = "up"
+				}
+				return c.ScrollMessages(dir, int(a.num("steps", 1)), int(a.num("limit", 50)))
 			},
 		},
 		{

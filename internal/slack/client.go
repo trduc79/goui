@@ -20,31 +20,64 @@ type Client struct {
 	UIA  *uia.Client
 }
 
+// FindWindow locates the main Slack Desktop window. hwnd may be zero to
+// search, or an existing window handle to use directly. When Slack is running
+// in the system tray its main window still exists but is hidden; FindWindow
+// restores it without activation, just like clicking the tray icon.
 func FindWindow(hwnd uintptr) (uintptr, error) {
 	if hwnd != 0 {
-		if w32.IsWindow(hwnd) {
-			return w32.RootWindow(hwnd), nil
+		if !w32.IsWindow(hwnd) {
+			return 0, fmt.Errorf("Slack window %#x does not exist", hwnd)
 		}
-		return 0, fmt.Errorf("Slack window %#x does not exist", hwnd)
+		h := w32.RootWindow(hwnd)
+		if !w32.IsWindowVisible(h) {
+			w32.ShowWindow(h, w32.SW_SHOWNOACTIVATE)
+			time.Sleep(300 * time.Millisecond)
+		}
+		return h, nil
 	}
-	var found uintptr
+	best := uintptr(0)
+	bestScore := -1
+	bestVisible := false
 	w32.EnumTopLevel(func(h uintptr) bool {
-		process := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
-		title := strings.ToLower(w32.WindowCaption(h))
+		exe := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
+		if exe != "slack.exe" {
+			return true
+		}
 		class := strings.ToLower(w32.ClassName(h))
-		if process == "slack.exe" &&
-			(strings.Contains(title, "slack") ||
-				strings.Contains(class, "chrome_widgetwin")) &&
-			w32.IsWindowVisible(h) {
-			found = h
-			return false
+		title := strings.ToLower(w32.WindowCaption(h))
+		if !strings.Contains(class, "chrome_widgetwin") && !strings.Contains(title, "slack") {
+			return true
+		}
+		visible := w32.IsWindowVisible(h)
+		score := 0
+		if visible {
+			score += 10
+		}
+		if strings.Contains(class, "chrome_widgetwin") {
+			score += 2
+		}
+		if strings.Contains(title, "slack") {
+			score += 2
+		}
+		if title != "" {
+			score++ // a real content window, not an empty helper shell
+		}
+		if score > bestScore {
+			best, bestScore, bestVisible = h, score, visible
 		}
 		return true
 	})
-	if found == 0 {
+	if best == 0 {
 		return 0, errors.New("Slack Desktop window not found")
 	}
-	return w32.RootWindow(found), nil
+	if !bestVisible {
+		// Slack lives in the system tray: restore its main window in the
+		// background. UIA needs a shown window for actions.
+		w32.ShowWindow(best, w32.SW_SHOWNOACTIVATE)
+		time.Sleep(300 * time.Millisecond)
+	}
+	return w32.RootWindow(best), nil
 }
 
 func New(hwnd uintptr) (*Client, error) {

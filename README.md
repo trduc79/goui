@@ -40,6 +40,7 @@ Read this repository in this order:
 | Change screenshot behavior | `internal/automation/screenshot.go` | `internal/w32/screenshot.go` |
 | Change low-level Win32/window APIs | `internal/w32/api.go` and the relevant `w32/*.go` file | matching automation file and tests |
 | Investigate Slack Desktop accessibility parsing | `internal/slack/parse.go` and `internal/slack/types.go` | `internal/uia/uia.go`, `internal/uia/probe_*_test.go` |
+| Investigate Microsoft Teams accessibility parsing | `internal/teams/parse.go` and `internal/teams/types.go` | `internal/teams/probe_test.go`, `internal/uia/uia.go` |
 | Debug raw UI Automation COM behavior | `internal/uia/uia.go` | `internal/uia/probe_*_test.go` |
 | Add or update tests | test file beside the package | `go test ./...` for the final focused verification |
 
@@ -68,10 +69,10 @@ raw Win32 wrappers (internal/w32/*.go)
   it to become foreground, and use `SendInput`. After the action, the queue
   restores the target's previous visible/minimized/maximized state and the
   previous foreground window.
-- `internal/uia` is a separate raw UI Automation COM client. `internal/slack`
-  defines Slack-specific UIA parsing/types. Neither is currently connected to
-  public CLI/MCP tools; use those partitions only for UIA/Slack experiments or
-  future integration work.
+- `internal/uia` is a separate raw UI Automation COM client used by the app
+  adapters. `internal/slack` and `internal/teams` define app-specific UIA
+  parsing/types and back the `goui slack`/`goui teams` CLI commands and the
+  `goui_slack_*`/`goui_teams_*` MCP tools.
 
 ### Common implementation workflow
 
@@ -129,6 +130,44 @@ Slack status, channel, thread, search, and navigation operations also work when
 Slack is minimized. goui temporarily restores the frame with `SW_SHOWNOACTIVATE`
 for UIA access, then immediately re-minimizes it and restores the previous
 foreground window.
+
+If Slack is running in the system tray (its main window hidden), goui detects
+the hidden main window and restores it with `SW_SHOWNOACTIVATE` without
+clicking the tray icon or stealing focus. A fully exited Slack must be started
+manually; goui only finds running processes.
+
+### Microsoft Teams support
+
+Microsoft Teams (the WebView2-based Teams desktop app) exposes its UI through
+Chromium UI Automation. Use the `goui_teams_*` MCP tools or `goui teams` CLI
+commands:
+
+```powershell
+goui teams status
+goui teams chats
+goui teams open --chat "EPAM Ha Noi Office"
+goui teams read [--chat "..."] [--limit 50]
+goui teams scroll --direction up --steps 3
+```
+
+`teams chats` lists chats, group/meeting chats, teams, channels and communities
+from the left rail with unread, pinned, presence and selected state.
+`teams open` selects a row with the UIA SelectionItem pattern, reads the
+conversation and then restores the previously open conversation. `teams read`
+without `--chat` reads the open conversation. `teams scroll` moves the
+virtualized message list with ScrollIntoView on the message at the viewport
+edge.
+
+Teams actions are read-focused: they never type into the compose box or send
+messages. Sidebar/channel navigation can mark unread items read. Open and
+scroll wait until Teams is idle and restore the previous conversation
+afterwards; read-only operations work while Teams is minimized without
+changing its window state.
+
+If Teams is running in the system tray (its main window hidden), goui detects
+the hidden `TeamsWebView` window and restores it with `SW_SHOWNOACTIVATE`
+without clicking the tray icon or stealing focus. A fully exited Teams must be
+started manually; goui only finds running processes.
 
 ### OneNote support
 
@@ -354,6 +393,10 @@ Tools (all prefixed `goui_`):
 | `goui_slack_clear_search` | Clear search and recover to workspace via history fallback |
 | `goui_slack_open_thread_window` | Open a Slack thread permalink in a browser window |
 | `goui_slack_open_message_window` | Open an individual Slack message permalink in a browser window |
+| `goui_teams_status` | Current Teams view/conversation/search/compose state |
+| `goui_teams_chats` | Teams left-rail chats, teams, channels, communities and state |
+| `goui_teams_open_chat` / `goui_teams_read_chat` | Navigate to or read a Teams conversation |
+| `goui_teams_scroll_messages` | Scroll the Teams message list with UIA ScrollIntoView |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on
@@ -374,6 +417,10 @@ workflows.
 - `internal/slack/` — Slack window discovery, UIA actions, snapshot parsers, and
   structured sidebar/channel/thread/search types exposed by `goui slack` and
   `goui_slack_*`.
+- `internal/teams/` — Microsoft Teams window discovery, UIA actions, snapshot
+  parsers, and structured rail/conversation types exposed by `goui teams` and
+  `goui_teams_*`; `probe_test.go` dumps the live UIA tree for adapter
+  development when enabled.
 - `scripts/` — portable-Go setup and the project-local MCP launcher.
 - `.opencode/opencode.json` — project-local OpenCode MCP registration.
 - `bin/` — generated executable output; gitignored and rebuilt by `build.ps1`.
@@ -389,6 +436,9 @@ workflows.
   automation where no visible UI is required.
 - `internal/w32/input_test.go` — chord parsing and input struct layout.
 - `internal/mcp/server_test.go` — initialize/ping/tools protocol and result encoding.
+- `internal/teams/parse_test.go` — Teams rail/conversation/quote/reaction parser
+  fixtures. `internal/teams/probe_test.go` and `live_test.go` are opt-in probes
+  (`GOUITEAMS_PROBE=1` / `GOUITEAMS_LIVE=1`) against a running Teams window.
 - `internal/uia/` has no live probe suite; live Slack behavior should be verified
   with the CLI/MCP tools and unit-tested with pure parser fixtures.
 

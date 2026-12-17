@@ -488,9 +488,9 @@ func CursorPos() (POINT, error) {
 	return p, nil
 }
 
-// WaitForSlackIdle waits until Slack is no longer foreground or until no
-// mouse or keyboard activity has been observed for timeout.
-func WaitForSlackIdle(hwnd uintptr, timeout time.Duration) {
+// WaitForAppIdle waits until the app owning hwnd is no longer foreground or
+// until no mouse or keyboard activity has been observed for timeout.
+func WaitForAppIdle(hwnd uintptr, timeout time.Duration) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
@@ -527,6 +527,10 @@ func WaitForSlackIdle(hwnd uintptr, timeout time.Duration) {
 		<-ticker.C
 	}
 }
+
+// WaitForSlackIdle is kept for the Slack adapter; it is an alias of
+// WaitForAppIdle.
+func WaitForSlackIdle(hwnd uintptr, timeout time.Duration) { WaitForAppIdle(hwnd, timeout) }
 
 // OpenURL opens an external URL with the default Windows shell handler.
 func OpenURL(url string) error {

@@ -422,6 +422,8 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 				"For Slack Desktop, prefer goui_slack_status or goui_slack_channels, then goui_slack_open_channel, goui_slack_read_channel, goui_slack_threads, goui_slack_open_thread, goui_slack_scroll_thread and goui_slack_search. " +
 				"Slack tools use UI Automation patterns in the background and must not send messages or composer text. " +
 				"Mutating Slack tools wait for the Slack window to be inactive or idle for 10 seconds, capture the current view, and restore it afterward; new-window tools open Slack permalinks in the default browser instead of changing Slack Desktop. " +
+				"For Microsoft Teams, prefer goui_teams_status or goui_teams_chats, then goui_teams_open_chat, goui_teams_read_chat and goui_teams_scroll_messages. " +
+				"Teams tools are read-focused UI Automation navigation and must not type into the compose box or send messages; open/scroll waits for Teams to be idle and restores the previously open conversation. " +
 				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
 				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
 				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +
