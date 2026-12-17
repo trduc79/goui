@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"goui/internal/appwin"
 	"goui/internal/uia"
 	"goui/internal/w32"
 )
@@ -20,64 +21,21 @@ type Client struct {
 	UIA  *uia.Client
 }
 
+// mainWindow selects the Microsoft Teams content window. When Teams runs in
+// the system tray its main window is hidden; appwin restores it without
+// activation.
+var mainWindow = appwin.Match{
+	Name:      "Microsoft Teams",
+	Processes: []string{"ms-teams.exe", "teams.exe"},
+	Classes:   []string{"teamswebview", "chrome_widgetwin"},
+	Title:     "microsoft teams",
+}
+
 // FindWindow locates the main Microsoft Teams window. hwnd may be zero to
-// search, or an existing window handle to use directly. When Teams is running
-// in the system tray its main window still exists but is hidden; FindWindow
-// restores it without activation, just like clicking the tray icon.
+// search, or an existing window handle to use directly. A Teams window hidden
+// in the system tray is restored without activation.
 func FindWindow(hwnd uintptr) (uintptr, error) {
-	if hwnd != 0 {
-		if !w32.IsWindow(hwnd) {
-			return 0, fmt.Errorf("Microsoft Teams window %#x does not exist", hwnd)
-		}
-		h := w32.RootWindow(hwnd)
-		if !w32.IsWindowVisible(h) {
-			w32.ShowWindow(h, w32.SW_SHOWNOACTIVATE)
-			time.Sleep(300 * time.Millisecond)
-		}
-		return h, nil
-	}
-	best := uintptr(0)
-	bestScore := -1
-	bestVisible := false
-	w32.EnumTopLevel(func(h uintptr) bool {
-		exe := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
-		if exe != "ms-teams.exe" && exe != "teams.exe" {
-			return true
-		}
-		class := strings.ToLower(w32.ClassName(h))
-		title := strings.ToLower(w32.WindowCaption(h))
-		if !strings.Contains(class, "teamswebview") && !strings.Contains(class, "chrome_widgetwin") {
-			return true
-		}
-		visible := w32.IsWindowVisible(h)
-		score := 0
-		if visible {
-			score += 10
-		}
-		if strings.Contains(class, "teamswebview") {
-			score += 2
-		}
-		if strings.Contains(title, "microsoft teams") {
-			score += 2
-		}
-		if title != "" && title != "microsoft teams" {
-			score++ // a real content window, not a helper shell
-		}
-		if score > bestScore {
-			best, bestScore, bestVisible = h, score, visible
-		}
-		return true
-	})
-	if best == 0 {
-		return 0, errors.New("Microsoft Teams window not found")
-	}
-	if !bestVisible {
-		// Teams lives in the system tray: restore its main window in the
-		// background. UIA needs a shown window for actions.
-		w32.ShowWindow(best, w32.SW_SHOWNOACTIVATE)
-		time.Sleep(300 * time.Millisecond)
-	}
-	return w32.RootWindow(best), nil
+	return appwin.Resolve(hwnd, mainWindow)
 }
 
 func New(hwnd uintptr) (*Client, error) {

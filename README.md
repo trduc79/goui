@@ -196,7 +196,10 @@ unapproved note tabs.
 Minimized OneNote windows are temporarily restored with `SW_SHOWNOACTIVATE`,
 so status, navigation, read, and write operations can use UIA while the app
 remains minimized and no foreground window is changed. The adapter restores the
-minimized state immediately after the operation.
+minimized state immediately after the operation. If OneNote's main window is
+hidden (for example closed to the notification area), it is restored the same
+way without changing the foreground window; when no OneNote window exists at
+all, the app is opened through the `onenote:` protocol.
 
 ## Build
 
@@ -417,6 +420,9 @@ workflows.
 - `internal/slack/` — Slack window discovery, UIA actions, snapshot parsers, and
   structured sidebar/channel/thread/search types exposed by `goui slack` and
   `goui_slack_*`.
+- `internal/appwin/` — shared main-window discovery for app adapters: process,
+  class and title matching, plus system-tray (hidden window) restore that never
+  changes the foreground window.
 - `internal/teams/` — Microsoft Teams window discovery, UIA actions, snapshot
   parsers, and structured rail/conversation types exposed by `goui teams` and
   `goui_teams_*`; `probe_test.go` dumps the live UIA tree for adapter
@@ -436,6 +442,8 @@ workflows.
   automation where no visible UI is required.
 - `internal/w32/input_test.go` — chord parsing and input struct layout.
 - `internal/mcp/server_test.go` — initialize/ping/tools protocol and result encoding.
+- `internal/appwin/appwin_test.go` — candidate scoring for main-window
+  selection (visible vs tray-hidden vs helper windows).
 - `internal/teams/parse_test.go` — Teams rail/conversation/quote/reaction parser
   fixtures. `internal/teams/probe_test.go` and `live_test.go` are opt-in probes
   (`GOUITEAMS_PROBE=1` / `GOUITEAMS_LIVE=1`) against a running Teams window.

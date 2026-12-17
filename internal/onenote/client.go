@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"goui/internal/appwin"
 	"goui/internal/uia"
 	"goui/internal/w32"
 )
@@ -17,65 +18,50 @@ type Client struct {
 	UIA  *uia.Client
 }
 
+// mainWindow selects the OneNote main frame. When OneNote is hidden (tray or
+// closed main window) appwin restores it without activation.
+var mainWindow = appwin.Match{
+	Name:      "OneNote",
+	Processes: []string{"onenote.exe", "onenoteim.exe"},
+	Classes:   []string{"framework::cframe"},
+	Title:     "onenote",
+}
+
 func FindWindow(hwnd uintptr) (uintptr, error) {
 	if hwnd != 0 {
-		if w32.IsWindow(hwnd) {
-			h := w32.RootWindow(hwnd)
-			process := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
-			title := w32.WindowCaption(h)
-			class := w32.ClassName(h)
-			if process == "onenote.exe" && class == "Framework::CFrame" &&
-				strings.Contains(strings.ToLower(title), "onenote") {
-				return h, nil
-			}
-			if process == "onenote.exe" && strings.Contains(strings.ToLower(title), "onenote") {
-				return h, nil
-			}
-			return 0, fmt.Errorf("window %#x is not the OneNote main frame", hwnd)
+		if !w32.IsWindow(hwnd) {
+			return 0, fmt.Errorf("OneNote window %#x does not exist", hwnd)
 		}
-		return 0, fmt.Errorf("OneNote window %#x does not exist", hwnd)
-	}
-	var found uintptr
-	w32.EnumTopLevel(func(h uintptr) bool {
+		h := w32.RootWindow(hwnd)
 		process := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
-		title := strings.ToLower(w32.WindowCaption(h))
+		title := w32.WindowCaption(h)
 		class := w32.ClassName(h)
-		if w32.IsWindowVisible(h) &&
-			(process == "onenote.exe" || process == "onenoteim.exe") &&
-			(class == "Framework::CFrame" || strings.Contains(title, "onenote")) {
-			found = h
-			return false
+		if process == "onenote.exe" && class == "Framework::CFrame" &&
+			strings.Contains(strings.ToLower(title), "onenote") {
+			appwin.RestoreIfHidden(h)
+			return h, nil
 		}
-		return true
-	})
-	if found == 0 {
-		if err := w32.OpenURL("onenote:"); err != nil {
-			return 0, fmt.Errorf("open OneNote: %w", err)
+		if process == "onenote.exe" && strings.Contains(strings.ToLower(title), "onenote") {
+			appwin.RestoreIfHidden(h)
+			return h, nil
 		}
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			w32.EnumTopLevel(func(h uintptr) bool {
-				process := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
-				title := strings.ToLower(w32.WindowCaption(h))
-				class := w32.ClassName(h)
-				if w32.IsWindowVisible(h) &&
-					(process == "onenote.exe" || process == "onenoteim.exe") &&
-					(class == "Framework::CFrame" || strings.Contains(title, "onenote")) {
-					found = h
-					return false
-				}
-				return true
-			})
-			if found != 0 {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
+		return 0, fmt.Errorf("window %#x is not the OneNote main frame", hwnd)
 	}
-	if found == 0 {
-		return 0, errors.New("OneNote window not found; tried the onenote: protocol")
+	found, err := appwin.Find(mainWindow)
+	if err == nil {
+		return found, nil
 	}
-	return w32.RootWindow(found), nil
+	if err := w32.OpenURL("onenote:"); err != nil {
+		return 0, fmt.Errorf("open OneNote: %w", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if found, err := appwin.Find(mainWindow); err == nil {
+			return found, nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return 0, errors.New("OneNote window not found; tried the onenote: protocol")
 }
 
 func New(hwnd uintptr) (*Client, error) {
