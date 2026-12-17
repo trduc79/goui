@@ -419,6 +419,8 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 			instructions := "goui automates Windows applications on the user's desktop. " +
 				"Typical loop: goui_windows or goui_find_window (get hwnd) -> goui_screenshot for what is visible and goui_controls to list controls -> " +
 				"goui_click / goui_type / goui_set_text / goui_key / goui_scroll -> verify with goui_screenshot or goui_controls again. " +
+				"For Slack Desktop, prefer goui_slack_status or goui_slack_channels, then goui_slack_open_channel, goui_slack_read_channel, goui_slack_threads, goui_slack_open_thread, goui_slack_scroll_thread and goui_slack_search. " +
+				"Slack tools use UI Automation patterns in the background and must not send messages or composer text. " +
 				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
 				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
 				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +

@@ -6,10 +6,223 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/slack"
 )
 
 func tools(e *automation.Engine) []tool {
 	ts := []tool{
+		{
+			Name:        "goui_slack_status",
+			Description: "Get the current Slack Desktop UIA view, workspace, channel, thread, search state, and window metadata.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Slack window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_slack_channels",
+			Description: "List Slack sidebar channels, DMs, links, workspaces, sections, unread and selected state via UIA.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Slack window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Channels()
+			},
+		},
+		{
+			Name:        "goui_slack_open_channel",
+			Description: "Open a Slack channel or DM by name or ID using a background UIA Invoke pattern.",
+			InputSchema: schema(map[string]any{
+				"hwnd":    desc(pAnyID, "Optional Slack window handle."),
+				"channel": desc(pStr, "Channel name or ID."),
+			}, "channel"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenChannel(a.str("channel"))
+			},
+		},
+		{
+			Name:        "goui_slack_read_channel",
+			Description: "Read the currently open Slack channel or select a channel by name/ID first.",
+			InputSchema: schema(map[string]any{
+				"hwnd":    desc(pAnyID, "Optional Slack window handle."),
+				"channel": desc(pStr, "Optional channel name or ID."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.ReadChannel(a.str("channel"))
+			},
+		},
+		{
+			Name:        "goui_slack_threads",
+			Description: "List Slack Threads view activity using UIA.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Slack window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Threads()
+			},
+		},
+		{
+			Name:        "goui_slack_open_thread",
+			Description: "Open a Slack thread from a Threads list root timestamp or by invoking the open thread reply-count action.",
+			InputSchema: schema(map[string]any{
+				"hwnd":    desc(pAnyID, "Optional Slack window handle."),
+				"root_ts": desc(pStr, "Optional thread root timestamp."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenThread(a.str("root_ts"))
+			},
+		},
+		{
+			Name:        "goui_slack_read_thread",
+			Description: "Read the currently open Slack thread pane.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Slack window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.ReadThread()
+			},
+		},
+		{
+			Name:        "goui_slack_scroll_thread",
+			Description: "Scroll the open Slack thread by repeatedly applying UIA ScrollIntoView.",
+			InputSchema: schema(map[string]any{
+				"hwnd":      desc(pAnyID, "Optional Slack window handle."),
+				"direction": desc(pStr, "up or down."),
+				"steps":     desc(pInt, "Number of scroll iterations (default 1)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				dir := a.str("direction")
+				if dir == "" {
+					dir = "up"
+				}
+				steps := int(a.num("steps", 1))
+				return c.ScrollThread(dir, steps)
+			},
+		},
+		{
+			Name:        "goui_slack_search",
+			Description: "Open Slack search, set a query, invoke a suggestion, and return structured search results.",
+			InputSchema: schema(map[string]any{
+				"hwnd":    desc(pAnyID, "Optional Slack window handle."),
+				"query":   desc(pStr, "Search query."),
+				"channel": desc(pStr, "Optional in:<channel> filter."),
+			}, "query"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Search(a.str("query"), a.str("channel"))
+			},
+		},
+		{
+			Name:        "goui_slack_open_search_result",
+			Description: "Open a 1-based search result listitem by UIA Invoke.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Slack window handle."),
+				"index": desc(pInt, "1-based search result index."),
+			}, "index"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenSearchResult(int(a.num("index", 1)))
+			},
+		},
+		{
+			Name:        "goui_slack_clear_search",
+			Description: "Clear Slack search results and try Back in history as fallback to restore the workspace.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Slack window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.ClearSearch()
+			},
+		},
 		{
 			Name: "goui_windows",
 			Description: "List top-level windows in Z order with hwnd, title, class, pid, exe, rect, visible/minimized/maximized/foreground/topmost flags. " +

@@ -89,6 +89,31 @@ For a Slack/complex UI investigation:
 3. Use `goui_screenshot` or `screenshot` for visually rendered/custom UI.
 4. Only then inspect `internal/uia` or `internal/slack` for app-specific automation.
 
+### Slack Desktop support
+
+Slack Desktop uses Chromium UI Automation rather than exposed Win32 child
+controls. Use the `goui_slack_*` MCP tools or `goui slack <subcommand>` CLI
+commands for read-focused Slack workflows:
+
+```powershell
+goui slack status
+goui slack channels
+goui slack open --channel data-incidents
+goui slack read --channel data-incidents
+goui slack threads
+goui slack open-thread --root-ts 1234567890.123456
+goui slack scroll-thread --direction up --steps 3
+goui slack search --query "lakehouse-flow#741" --channel data-incidents
+goui slack open-result --index 1
+goui slack clear-search
+```
+
+Slack actions use UIA Invoke/Value/Expand/ScrollItem patterns and do not type
+into the Slack composer or send messages. Sidebar/channel navigation can mark
+unread items read, so agents should prefer already-read channels and restore the
+workspace or Threads view afterward. `goui_slack_clear_search` also attempts
+Back in history as a recovery fallback for a stuck Slack search page.
+
 ## Build
 
 ```powershell
@@ -273,6 +298,15 @@ Tools (all prefixed `goui_`):
 | `goui_wait_window` | Wait for a matching window to appear (default 30 s) |
 | `goui_pin` / `goui_unpin` | Persistent always-foreground pin for the server's lifetime |
 | `goui_status` | Foreground queue status, current pin, current foreground window |
+| `goui_slack_status` | Current Slack view/workspace/channel/thread/search state |
+| `goui_slack_channels` | Slack sidebar channels, DMs, links and unread state |
+| `goui_slack_open_channel` / `goui_slack_read_channel` | Navigate to or read a Slack channel |
+| `goui_slack_threads` | Slack Threads view activity |
+| `goui_slack_open_thread` / `goui_slack_read_thread` | Open or read the Slack thread pane |
+| `goui_slack_scroll_thread` | Scroll a thread with UIA ScrollIntoView |
+| `goui_slack_search` | Set Slack search query and return structured results |
+| `goui_slack_open_search_result` | Invoke a search result |
+| `goui_slack_clear_search` | Clear search and recover to workspace via history fallback |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on
@@ -288,10 +322,11 @@ workflows.
   validation, target resolution, and result encoding.
 - `internal/w32/` — raw Win32 syscall declarations and wrappers for windows,
   controls, messages, input, activation, and capture.
-- `internal/uia/` — raw COM UI Automation client plus manual Slack-oriented probe
-  tests. It is currently independent of the public automation engine.
-- `internal/slack/` — Slack UI Automation snapshot parsers and structured result
-  types. It is not currently wired into the CLI/MCP public surface.
+- `internal/uia/` — raw COM UI Automation client used by Slack and other future
+  app-specific adapters.
+- `internal/slack/` — Slack window discovery, UIA actions, snapshot parsers, and
+  structured sidebar/channel/thread/search types exposed by `goui slack` and
+  `goui_slack_*`.
 - `scripts/` — portable-Go setup and the project-local MCP launcher.
 - `.opencode/opencode.json` — project-local OpenCode MCP registration.
 - `bin/` — generated executable output; gitignored and rebuilt by `build.ps1`.
@@ -307,9 +342,8 @@ workflows.
   automation where no visible UI is required.
 - `internal/w32/input_test.go` — chord parsing and input struct layout.
 - `internal/mcp/server_test.go` — initialize/ping/tools protocol and result encoding.
-- `internal/uia/probe_*_test.go` — manual/live Slack UI probes. Read the named
-  probe that matches the UI state you are debugging rather than running it as
-  a normal general-purpose unit suite.
+- `internal/uia/` has no live probe suite; live Slack behavior should be verified
+  with the CLI/MCP tools and unit-tested with pure parser fixtures.
 
 ## Tests
 

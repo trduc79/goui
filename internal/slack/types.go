@@ -35,7 +35,7 @@ type Workspace struct {
 
 // Sidebar describes the visible Slack workspace sidebar.
 type Sidebar struct {
-	WindowHWND  uint64      `json:"hwnd"`
+	HWND        uint64      `json:"hwnd,omitempty"`
 	WindowTitle string      `json:"window_title,omitempty"`
 	Workspace   string      `json:"workspace,omitempty"`
 	Workspaces  []Workspace `json:"workspaces,omitempty"`
@@ -64,6 +64,7 @@ type View struct {
 	HWND        uint64      `json:"hwnd"`
 	WindowTitle string      `json:"window_title"`
 	Workspace   string      `json:"workspace,omitempty"`
+	Workspaces  []Workspace `json:"workspaces,omitempty"`
 	Tab         string      `json:"tab,omitempty"`
 	View        string      `json:"view"` // channel, threads, search_results, search, other
 	Channel     *ChannelRef `json:"channel,omitempty"`
@@ -137,13 +138,14 @@ type ScrollResult struct {
 
 // SearchResultItem is one message hit in Slack's search results.
 type SearchResultItem struct {
-	Index    int    `json:"index"`
-	Author   string `json:"author,omitempty"`
-	Time     string `json:"time,omitempty"`
-	Context  string `json:"context,omitempty"`
-	Channel  string `json:"channel,omitempty"`
-	InThread bool   `json:"in_thread,omitempty"`
-	Text     string `json:"text"`
+	Index     int    `json:"index"`
+	Author    string `json:"author,omitempty"`
+	Time      string `json:"time,omitempty"`
+	Context   string `json:"context,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	InThread  bool   `json:"in_thread,omitempty"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // SearchResults is the structured result of a Slack search.

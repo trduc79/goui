@@ -487,6 +487,31 @@ func parseReactions(elems []uia.Element, start, end int) []Reaction {
 	return out
 }
 
+// Exported parsing entry points keep Slack integration testable without live UI.
+func ScanSidebar(snap uia.Snapshot, rawFn func(int) []uia.Element) (Sidebar, []sidebarEntry) {
+	return scanSidebar(snap, rawFn)
+}
+
+func ParseView(snap uia.Snapshot, sidebar *Sidebar) View {
+	return parseView(snap, sidebar)
+}
+
+func ParseChannelMessages(elems []uia.Element, ref ChannelRef) ChannelMessages {
+	return parseChannelMessages(elems, ref)
+}
+
+func ParseThreadPane(elems []uia.Element) (Thread, bool) {
+	return parseThreadPane(elems)
+}
+
+func ParseThreadsView(elems []uia.Element, channelNames map[string]string) ThreadsList {
+	return parseThreadsView(elems, channelNames)
+}
+
+func ParseSearchResults(elems []uia.Element, query, effective, channelFilter string) SearchResults {
+	return parseSearchResults(elems, query, effective, channelFilter)
+}
+
 func buildMessageBody(elems []uia.Element, bodyStart, end int) (string, bool) {
 	var b strings.Builder
 	leading := true
@@ -872,6 +897,7 @@ func parseView(snap uia.Snapshot, sidebar *Sidebar) View {
 		out.SearchQuery = modalQuery(elems)
 		return out
 	}
+
 	if th, ok := parseThreadPane(elems); ok {
 		out.ThreadOpen = true
 		ref := th.Thread

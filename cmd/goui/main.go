@@ -22,6 +22,7 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/mcp"
+	"goui/internal/slack"
 )
 
 var version = "0.1.0"
@@ -111,6 +112,9 @@ Foreground queue & pinning:
 
 AI / MCP:
   mcp                          run the MCP stdio server (tools are prefixed goui_)
+  slack <subcommand>           Slack Desktop UIA actions: status, channels,
+                               open, read, threads, open-thread, scroll-thread,
+                               read-thread, search, open-result, clear-search
 
 Other:
   version | --version          print version and commit
@@ -193,6 +197,8 @@ func run() error {
 		return cmdPins(e, rest)
 	case "queue":
 		return cmdQueue(e, rest)
+	case "slack":
+		return cmdSlack(rest)
 	default:
 		return fmt.Errorf("unknown command %q (run 'goui help')", cmd)
 	}
@@ -362,6 +368,113 @@ func (c *controlFlags) query() (*automation.ControlQuery, error) {
 }
 
 // ---- commands ----
+
+func cmdSlack(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui slack <status|channels|open|read|threads|open-thread|scroll-thread|search|open-result|clear-search> [options]")
+	}
+	var hwnd uint64
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("slack " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Slack top-level window handle")
+	var channel, query, direction string
+	var steps, index int
+	fs.StringVar(&channel, "channel", "", "channel name or ID")
+	fs.StringVar(&query, "query", "", "search query")
+	fs.StringVar(&direction, "direction", "up", "thread scroll direction: up or down")
+	fs.IntVar(&steps, "steps", 1, "number of scroll iterations")
+	fs.IntVar(&index, "index", 1, "1-based search result index")
+	var name string
+	fs.StringVar(&name, "name", "", "channel name or ID")
+	var root string
+	fs.StringVar(&root, "root-ts", "", "thread root timestamp")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	client, err := slack.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "channels":
+		v, err := client.Channels()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open":
+		if name == "" {
+			name = channel
+		}
+		v, err := client.OpenChannel(name)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "read":
+		if name == "" {
+			name = channel
+		}
+		v, err := client.ReadChannel(name)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "threads":
+		v, err := client.Threads()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open-thread":
+		v, err := client.OpenThread(root)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "read-thread":
+		v, err := client.ReadThread()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "scroll-thread":
+		v, err := client.ScrollThread(direction, steps)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "search":
+		v, err := client.Search(query, channel)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open-result":
+		v, err := client.OpenSearchResult(index)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "clear-search":
+		v, err := client.ClearSearch()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown slack subcommand %q", sub)
+	}
+}
 
 func cmdWindows(e *automation.Engine, args []string) error {
 	fs := newFlagSet("windows")
