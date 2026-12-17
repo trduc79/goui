@@ -226,6 +226,47 @@ func (c *Client) waitConnection(dev Device, before map[uintptr]w32.WindowInfo) C
 	return res
 }
 
+// connectViaMenu opens the device card's "..." menu and invokes Connect.
+func (c *Client) connectViaMenu(deviceName string) error {
+	snap, err := c.snapshot()
+	if err != nil {
+		return err
+	}
+	idx := findMoreOptions(snap.Elements, deviceName)
+	if idx < 0 {
+		return errors.New("device options button not found")
+	}
+	if err := c.UIA.Invoke(snap.Token, idx); err != nil {
+		return err
+	}
+	time.Sleep(400 * time.Millisecond)
+	menuSnap, err := c.snapshot()
+	if err != nil {
+		return err
+	}
+	mi := findConnectMenuItem(menuSnap.Elements)
+	if mi < 0 {
+		return errors.New("Connect menu item not found")
+	}
+	return c.UIA.Invoke(menuSnap.Token, mi)
+}
+
+// connectViaCardButton invokes the card's direct Connect button.
+func (c *Client) connectViaCardButton(nameOrID string) error {
+	snap, err := c.snapshot()
+	if err != nil {
+		return err
+	}
+	fresh, err := findDevice(parseDevices(snap.Elements), nameOrID)
+	if err != nil {
+		return err
+	}
+	if !fresh.Connectable {
+		return errors.New("device card has no direct Connect button")
+	}
+	return c.UIA.Invoke(snap.Token, fresh.connectIndex)
+}
+
 // Connect opens device by name (or card ID) and starts the remote connection.
 // If the app asks for verification, the prompt is returned unanswered in
 // ConnectResult.Prompt so the caller can ask the user.
@@ -252,28 +293,20 @@ func (c *Client) Connect(nameOrID string) (ConnectResult, error) {
 			dev = fresh
 		}
 	}
-	// Preferred path: the "..." menu -> Connect, which is the app's own
-	// connect action for a device card.
-	if idx := findMoreOptions(snap.Elements, dev.Name); idx >= 0 {
-		if err := c.UIA.Invoke(snap.Token, idx); err == nil {
-			time.Sleep(400 * time.Millisecond)
-			if menuSnap, merr := c.snapshot(); merr == nil {
-				if mi := findConnectMenuItem(menuSnap.Elements); mi >= 0 {
-					if err := c.UIA.Invoke(menuSnap.Token, mi); err == nil {
-						return c.waitConnection(dev, before), nil
-					}
-				}
-			}
-		}
+	// Background-first: the app's own menu action, then the card button.
+	// Neither takes the foreground.
+	method, err := appwin.Prefer(
+		appwin.Step{Method: "menu", Run: func() error { return c.connectViaMenu(dev.Name) }},
+		appwin.Step{Method: "card_button", Run: func() error { return c.connectViaCardButton(nameOrID) }},
+	)
+	if err != nil {
+		return ConnectResult{Device: dev}, fmt.Errorf("connect device %q: %w", dev.Name, err)
 	}
-	// Fallback: the card's direct Connect button.
-	if snap, err = c.snapshot(); err != nil {
-		return ConnectResult{}, err
+	res := c.waitConnection(dev, before)
+	if res.Message == "" {
+		res.Message = "via " + method
+	} else {
+		res.Message += " (via " + method + ")"
 	}
-	if fresh, ferr := findDevice(parseDevices(snap.Elements), nameOrID); ferr == nil && fresh.Connectable {
-		if err := c.UIA.Invoke(snap.Token, fresh.connectIndex); err == nil {
-			return c.waitConnection(fresh, before), nil
-		}
-	}
-	return ConnectResult{Device: dev}, fmt.Errorf("connect action for device %q not found", dev.Name)
+	return res, nil
 }

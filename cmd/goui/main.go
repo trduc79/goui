@@ -24,6 +24,7 @@ import (
 	"goui/internal/mcp"
 	"goui/internal/onenote"
 	"goui/internal/slack"
+	"goui/internal/storageexplorer"
 	"goui/internal/teams"
 	"goui/internal/windowsapp"
 )
@@ -123,6 +124,8 @@ AI / MCP:
                                open, read, scroll
   windowsapp <subcommand>      Windows App (Windows 365/AVD) actions: status,
                                devices, open, connect
+  storageexplorer <subcommand> Azure Storage Explorer actions: status, nodes,
+                               select, properties, blobs
   onenote <subcommand>         OneNote UIA actions: status, open, read, write
 
 Other:
@@ -212,6 +215,8 @@ func run() error {
 		return cmdTeams(rest)
 	case "windowsapp":
 		return cmdWindowsApp(rest)
+	case "storageexplorer":
+		return cmdStorageExplorer(rest)
 	case "onenote":
 		return cmdOneNote(rest)
 	default:
@@ -696,6 +701,107 @@ func cmdWindowsApp(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown windowsapp subcommand %q", sub)
+	}
+}
+
+func cmdStorageExplorer(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui storageexplorer <status|nodes|select|properties|blobs|open-container|filter|sort|break-lease> [options]")
+	}
+	var hwnd uint64
+	var node, filter, prefix, order, blob string
+	var limit int
+	var confirm bool
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("storageexplorer " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Azure Storage Explorer window handle")
+	fs.StringVar(&node, "node", "", "tree node name or id")
+	fs.StringVar(&filter, "filter", "", "blob name filter (case-insensitive substring)")
+	fs.StringVar(&prefix, "prefix", "", "Blob Explorer prefix filter (case-sensitive; empty clears)")
+	fs.StringVar(&order, "order", "desc", "sort order for Last Modified: desc or asc")
+	fs.StringVar(&blob, "blob", "", "blob name")
+	fs.IntVar(&limit, "limit", 0, "maximum results (0 = all)")
+	fs.BoolVar(&confirm, "confirm", false, "confirm a destructive action (break lease)")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	client, err := storageexplorer.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "nodes":
+		v, err := client.Nodes()
+		if err != nil {
+			return err
+		}
+		if limit > 0 && len(v) > limit {
+			v = v[:limit]
+		}
+		return printJSON(v)
+	case "select":
+		if node == "" {
+			return errors.New("--node is required")
+		}
+		v, err := client.SelectNode(node)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "properties":
+		v, err := client.Properties()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "blobs":
+		v, err := client.Blobs(filter, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open-container":
+		if node == "" {
+			return errors.New("--node is required")
+		}
+		v, err := client.OpenContainer(node)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "filter":
+		v, err := client.SetFilter(prefix)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "sort":
+		descending := strings.ToLower(order) != "asc"
+		v, err := client.SortBlobs(descending, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "break-lease":
+		if blob == "" {
+			return errors.New("--blob is required")
+		}
+		v, err := client.BreakLease(blob, confirm)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown storageexplorer subcommand %q", sub)
 	}
 }
 

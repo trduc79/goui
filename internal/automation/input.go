@@ -210,45 +210,7 @@ func postBMClick(hwnd uintptr, double bool) error {
 }
 
 func postMouseClick(hwnd uintptr, x, y int32, button string, double bool) error {
-	lp := makeLParam(x, y)
-	var downMsg, upMsg, dblMsg uint32
-	var downWParam uintptr
-	switch button {
-	case "left":
-		downMsg, upMsg, dblMsg, downWParam = w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP, w32.WM_LBUTTONDBLCLK, w32.MK_LBUTTON
-	case "right":
-		downMsg, upMsg, dblMsg, downWParam = w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP, w32.WM_RBUTTONDBLCLK, w32.MK_RBUTTON
-	case "middle":
-		downMsg, upMsg, dblMsg, downWParam = w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP, w32.WM_MBUTTONDBLCLK, w32.MK_MBUTTON
-	}
-	post := func(msg uint32, wp, lp uintptr) error {
-		if !w32.PostMessage(hwnd, msg, wp, lp) {
-			return fmt.Errorf("PostMessage %#x failed for window %#x", msg, hwnd)
-		}
-		return nil
-	}
-	if err := post(w32.WM_MOUSEMOVE, 0, lp); err != nil {
-		return err
-	}
-	time.Sleep(8 * time.Millisecond)
-	if err := post(downMsg, downWParam, lp); err != nil {
-		return err
-	}
-	time.Sleep(15 * time.Millisecond)
-	if err := post(upMsg, 0, lp); err != nil {
-		return err
-	}
-	if double {
-		time.Sleep(15 * time.Millisecond)
-		if err := post(dblMsg, downWParam, lp); err != nil {
-			return err
-		}
-		time.Sleep(15 * time.Millisecond)
-		if err := post(upMsg, 0, lp); err != nil {
-			return err
-		}
-	}
-	return nil
+	return w32.PostMouseClick(hwnd, x, y, button, double)
 }
 
 // TextResult reports the result of a text-setting/typing action.

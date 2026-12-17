@@ -8,6 +8,7 @@ import (
 	"goui/internal/automation"
 	"goui/internal/onenote"
 	"goui/internal/slack"
+	"goui/internal/storageexplorer"
 	"goui/internal/teams"
 	"goui/internal/windowsapp"
 )
@@ -444,6 +445,191 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.Connect(a.str("device"))
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_status",
+			Description: "Get the Azure Storage Explorer state: selected resource-tree node, active tab, blob path/count, and the Properties panel entries.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_nodes",
+			Description: "List the Azure Storage Explorer resource tree (accounts, containers, subscriptions) with depth, detail, selection and offscreen state.",
+			InputSchema: schema(mergeProps(map[string]any{"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle.")}, map[string]any{
+				"limit": desc(pInt, "Maximum nodes to return (default 0 = all)."),
+			})),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				nodes, err := c.Nodes()
+				if err != nil {
+					return nil, err
+				}
+				if limit := int(a.num("limit", 0)); limit > 0 && len(nodes) > limit {
+					nodes = nodes[:limit]
+				}
+				return nodes, nil
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_select_node",
+			Description: "Select a resource-tree node by name or id with the UIA SelectionItem pattern, read its Properties panel, then restore the previously selected node.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"node": desc(pStr, "Tree node name or id (e.g. a storage account or container)."),
+			}, "node"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.SelectNode(a.str("node"))
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_properties",
+			Description: "Read the Properties panel (label/value pairs) for the current Azure Storage Explorer selection.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Properties()
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_blobs",
+			Description: "List the rows of the active Blob Explorer grid (name, kind, last modified, access tier) with an optional case-insensitive name filter.",
+			InputSchema: schema(map[string]any{
+				"hwnd":   desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"filter": desc(pStr, "Optional blob name substring."),
+				"limit":  desc(pInt, "Maximum rows to return (default 0 = all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Blobs(a.str("filter"), int(a.num("limit", 0)))
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_open_container",
+			Description: "Open an account/container node in the Azure Storage Explorer resource tree and report the tab serving it (reused when the container was already open), blob path and row count.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"node": desc(pStr, "Tree node name or id."),
+			}, "node"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenContainer(a.str("node"))
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_filter_blobs",
+			Description: "Set the Blob Explorer prefix filter (case-sensitive; empty clears it) and return the matching grid rows.",
+			InputSchema: schema(map[string]any{
+				"hwnd":   desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"prefix": desc(pStr, "Prefix filter; empty clears."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.SetFilter(a.str("prefix"))
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_sort_blobs",
+			Description: "Sort the Blob Explorer grid by the Last Modified column (descending by default) by invoking the column header until the row order matches.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"order": desc(pStr, "desc (default) or asc."),
+				"limit": desc(pInt, "Maximum rows to return (default 0 = all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				descending := a.str("order") != "asc"
+				return c.SortBlobs(descending, int(a.num("limit", 0)))
+			},
+		},
+		{
+			Name: "goui_storageexplorer_break_lease",
+			Description: "Break the lease of a blob in Azure Storage Explorer. Without confirm=true it only reports whether Break Lease is available and dismisses the menu; " +
+				"with confirm=true it invokes Break Lease and answers the app's confirmation dialog. Ask the user before confirming.",
+			InputSchema: schema(map[string]any{
+				"hwnd":    desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"blob":    desc(pStr, "Blob name."),
+				"confirm": desc(pBool, "Actually break the lease (default false = check availability only)."),
+			}, "blob"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.BreakLease(a.str("blob"), a.boolean("confirm"))
 			},
 		},
 		{

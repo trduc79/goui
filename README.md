@@ -42,6 +42,7 @@ Read this repository in this order:
 | Investigate Slack Desktop accessibility parsing | `internal/slack/parse.go` and `internal/slack/types.go` | `internal/uia/uia.go`, `internal/uia/probe_*_test.go` |
 | Investigate Microsoft Teams accessibility parsing | `internal/teams/parse.go` and `internal/teams/types.go` | `internal/teams/probe_test.go`, `internal/uia/uia.go` |
 | Investigate Windows App accessibility parsing | `internal/windowsapp/parse.go` and `internal/windowsapp/types.go` | `internal/windowsapp/probe_test.go`, `internal/uia/uia.go` |
+| Investigate Azure Storage Explorer accessibility parsing | `internal/storageexplorer/parse.go` and `internal/storageexplorer/types.go` | `internal/storageexplorer/probe_test.go`, `internal/uia/uia.go` |
 | Debug raw UI Automation COM behavior | `internal/uia/uia.go` | `internal/uia/probe_*_test.go` |
 | Add or update tests | test file beside the package | `go test ./...` for the final focused verification |
 
@@ -92,6 +93,25 @@ For a Slack/complex UI investigation:
 2. Use `goui_controls` or `controls` for exposed Win32 controls.
 3. Use `goui_screenshot` or `screenshot` for visually rendered/custom UI.
 4. Only then inspect `internal/uia` or `internal/slack` for app-specific automation.
+
+### Interaction policy for app adapters
+
+Every app adapter (Slack, Teams, OneNote, Windows App, Storage Explorer, and
+anything added later) follows one priority ladder, encoded in `appwin.Prefer`
+(`internal/appwin/policy.go`):
+
+1. **UIA patterns first** — Invoke, SelectionItem, Value, ExpandCollapse,
+   ScrollItem, Text. These never activate a window or move the mouse.
+2. **Posted Win32 input second** — `WM_KEYDOWN/UP`, `WM_CHAR`, posted mouse
+   messages (`w32.PostMouseClick`, `w32.SendKeyBackground`). Still background.
+3. **Foreground SendInput only when the first two fail** — and only when the
+   caller explicitly opted in (`--foreground` / `foreground: true`), through the
+   serialized foreground queue.
+
+Adapters never take the foreground implicitly: when an app truly requires it,
+the tool returns an error explaining the opt-in instead of switching.
+Temporarily shown windows use `SW_SHOWNOACTIVATE` and are restored afterwards
+along with the previous foreground window.
 
 ### Slack Desktop support
 
@@ -146,7 +166,7 @@ commands:
 ```powershell
 goui teams status
 goui teams chats
-goui teams open --chat "EPAM Ha Noi Office"
+goui teams open --chat "Ha Noi Office"
 goui teams read [--chat "..."] [--limit 50]
 goui teams scroll --direction up --steps 3
 ```
@@ -196,6 +216,52 @@ Connect button). It waits briefly for the remote session window
 presents a credential or certificate prompt, goui returns it **unanswered** as
 `state: "needs_verification"` with the prompt text and buttons: the agent must
 ask the user to verify, and goui never fills in or confirms such prompts.
+
+### Azure Storage Explorer support
+
+Microsoft Azure Storage Explorer (an Electron app) is exposed through the
+`goui_storageexplorer_*` MCP tools and `goui storageexplorer` CLI commands:
+
+```powershell
+goui storageexplorer status
+goui storageexplorer nodes [--limit 50]
+goui storageexplorer select --node sharepoint-mirror
+goui storageexplorer properties
+goui storageexplorer blobs [--filter csv] [--limit 20]
+goui storageexplorer open-container --node sharepoint-mirror
+goui storageexplorer filter --prefix sites::finance2
+goui storageexplorer sort --order desc --limit 10
+goui storageexplorer break-lease --blob "path/to/file.csv"        # availability check
+goui storageexplorer break-lease --blob "path/to/file.csv" --confirm  # actually break
+```
+
+`status` reports the selected resource-tree node, the active tab, the Blob
+Explorer breadcrumb path and row count, plus the Properties panel entries.
+`nodes` lists the resource tree (subscriptions, storage accounts, containers)
+with depth, detail, selection and offscreen state. `select` selects a node with
+the UIA SelectionItem pattern, reads its Properties panel and restores the
+previously selected node. `blobs` reads the active Blob Explorer grid rows
+(name, kind, last modified, access tier).
+
+`open-container` selects an account/container node and reports the tab serving
+it (`tab_reused` when the app reused an existing tab), so the agent knows
+whether a new tab appeared. `filter` sets the Blob Explorer prefix filter
+(case-sensitive, empty clears it) by typing into the filter box; the app's
+prefix search is asynchronous, so it is best-effort, while `blobs --filter`
+filters the loaded rows reliably. `sort` invokes the Last Modified column
+header until the grid order matches the requested direction, which brings the
+newest leased file to the top.
+
+`break-lease` right-clicks the blob row and inspects the context menu's Break
+Lease item: without `--confirm` it only reports whether the action is
+available (a disabled item means the blob has no active lease) and dismisses
+the menu. With `--confirm` it invokes Break Lease and answers the app's
+confirmation dialog. The user must have agreed to breaking the lease first.
+
+Storage Explorer operations are read-focused except `break-lease --confirm`:
+they never delete, upload or edit storage resources, and they use only UIA
+patterns and posted Win32 messages (never the foreground queue). Selecting a
+node can open a tab in the app, and node selection is restored afterwards.
 
 ### OneNote support
 
@@ -432,6 +498,15 @@ Tools (all prefixed `goui_`):
 | `goui_windowsapp_devices` | Windows App device/resource cards |
 | `goui_windowsapp_open` | Start or restore the Windows App |
 | `goui_windowsapp_connect` | Connect to a device by name (prompts returned unanswered) |
+| `goui_storageexplorer_status` | Storage Explorer selection, tab, blob path and properties |
+| `goui_storageexplorer_nodes` | Storage Explorer resource tree |
+| `goui_storageexplorer_select_node` | Select a node, read properties, restore selection |
+| `goui_storageexplorer_properties` | Properties panel of the current selection |
+| `goui_storageexplorer_blobs` | Blob Explorer grid rows with optional filter |
+| `goui_storageexplorer_open_container` | Open/reuse a container tab, report tab and path |
+| `goui_storageexplorer_filter_blobs` | Set the Blob Explorer prefix filter |
+| `goui_storageexplorer_sort_blobs` | Sort by Last Modified (desc default) |
+| `goui_storageexplorer_break_lease` | Check or (with confirm) break a blob lease |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on
@@ -462,6 +537,9 @@ workflows.
 - `internal/windowsapp/` — Windows App (Windows 365/AVD) launch, device card
   parsing, menu-driven connect and verification-prompt surfacing exposed by
   `goui windowsapp` and `goui_windowsapp_*`.
+- `internal/storageexplorer/` — Azure Storage Explorer resource-tree, blob grid
+  and property-panel parsers plus UIA selection exposed by
+  `goui storageexplorer` and `goui_storageexplorer_*`.
 - `scripts/` — portable-Go setup and the project-local MCP launcher.
 - `.opencode/opencode.json` — project-local OpenCode MCP registration.
 - `bin/` — generated executable output; gitignored and rebuilt by `build.ps1`.
@@ -485,6 +563,9 @@ workflows.
 - `internal/windowsapp/parse_test.go` — Windows App device/menu/prompt parser
   fixtures; `live_test.go` and `probe_test.go` are opt-in read-only checks
   (`GOUIWINAPP_LIVE=1` / `GOUIWINAPP_PROBE=1`) against a running Windows App.
+- `internal/storageexplorer/parse_test.go` — Storage Explorer tree depth, blob
+  grid and breadcrumb fixtures; `live_test.go`/`probe_test.go` are opt-in
+  read-only checks (`GOUIASE_LIVE=1` / `GOUIASE_PROBE=1`).
 - `internal/uia/` has no live probe suite; live Slack behavior should be verified
   with the CLI/MCP tools and unit-tested with pure parser fixtures.
 

@@ -36,6 +36,71 @@ var ptrSize = func() int {
 	return 4
 }()
 
+// PostMouseClick posts mouse move/down/up messages to hwnd at client
+// coordinates (x, y) without taking the foreground. double adds a second
+// down/up pair with a double-click message.
+func PostMouseClick(hwnd uintptr, x, y int32, button string, double bool) error {
+	lp := uintptr(uint16(x)) | uintptr(uint16(y))<<16
+	var downMsg, upMsg, dblMsg uint32
+	var downWParam uintptr
+	switch button {
+	case "left":
+		downMsg, upMsg, dblMsg, downWParam = WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON
+	case "right":
+		downMsg, upMsg, dblMsg, downWParam = WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON
+	case "middle":
+		downMsg, upMsg, dblMsg, downWParam = WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, MK_MBUTTON
+	default:
+		return fmt.Errorf("unknown mouse button %q", button)
+	}
+	post := func(msg uint32, wp, lp uintptr) error {
+		if !PostMessage(hwnd, msg, wp, lp) {
+			return fmt.Errorf("PostMessage %#x failed for window %#x", msg, hwnd)
+		}
+		return nil
+	}
+	if err := post(WM_MOUSEMOVE, 0, lp); err != nil {
+		return err
+	}
+	time.Sleep(8 * time.Millisecond)
+	if err := post(downMsg, downWParam, lp); err != nil {
+		return err
+	}
+	time.Sleep(15 * time.Millisecond)
+	if err := post(upMsg, 0, lp); err != nil {
+		return err
+	}
+	if double {
+		time.Sleep(15 * time.Millisecond)
+		if err := post(dblMsg, downWParam, lp); err != nil {
+			return err
+		}
+		time.Sleep(15 * time.Millisecond)
+		if err := post(upMsg, 0, lp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PostText posts WM_CHAR for each rune of text to hwnd, optionally followed by
+// Enter. It does not take the foreground; the target app routes the characters
+// to its focused control.
+func PostText(hwnd uintptr, text string, submit bool) error {
+	for _, r := range text {
+		if !PostMessage(hwnd, WM_CHAR, uintptr(r), 0) {
+			return fmt.Errorf("PostMessage WM_CHAR failed for window %#x", hwnd)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if submit {
+		if err := SendKeyBackground(hwnd, VK_RETURN, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func inputSize() int {
 	if ptrSize == 8 {
 		return 40

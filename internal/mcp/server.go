@@ -426,6 +426,8 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 				"Teams tools are read-focused UI Automation navigation and must not type into the compose box or send messages; open/scroll waits for Teams to be idle and restores the previously open conversation. " +
 				"For the Windows App (Windows 365 / AVD / remote desktop), use goui_windowsapp_open to start or restore the app, goui_windowsapp_devices to list devices, and goui_windowsapp_connect with a device name to start a connection. " +
 				"Windows App tools never answer verification prompts: when a credential/certificate prompt appears it is returned unanswered so you can ask the user to verify it. " +
+				"For Azure Storage Explorer, use goui_storageexplorer_status, goui_storageexplorer_nodes, goui_storageexplorer_select_node, goui_storageexplorer_properties and goui_storageexplorer_blobs; these are read-focused UIA operations and never delete, upload or edit storage resources. " +
+				"goui_storageexplorer_open_container opens/reuses a container tab, goui_storageexplorer_filter_blobs and goui_storageexplorer_sort_blobs drive the prefix filter and Last Modified sort, and goui_storageexplorer_break_lease only checks availability unless confirm=true - ask the user before confirming. " +
 				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
 				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
 				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +
