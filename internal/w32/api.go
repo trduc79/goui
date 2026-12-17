@@ -124,13 +124,14 @@ const (
 	SMTO_ABORTIFHUNG = 0x0002
 	SMTO_NORMAL      = 0x0000
 
-	SW_HIDE       = 0
-	SW_SHOWNORMAL = 1
-	SW_SHOWMIN    = 2
-	SW_MAXIMIZE   = 3
-	SW_SHOW       = 5
-	SW_MINIMIZE   = 6
-	SW_RESTORE    = 9
+	SW_HIDE           = 0
+	SW_SHOWNORMAL     = 1
+	SW_SHOWMIN        = 2
+	SW_MAXIMIZE       = 3
+	SW_SHOWNOACTIVATE = 4
+	SW_SHOW           = 5
+	SW_MINIMIZE       = 6
+	SW_RESTORE        = 9
 
 	SWP_NOSIZE       = 0x0001
 	SWP_NOMOVE       = 0x0002

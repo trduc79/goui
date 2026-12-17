@@ -147,6 +147,11 @@ app through the `onenote:` protocol when no window is found. Writing is blocked
 unless the active tab name contains `[W]`; this prevents writes to read-only or
 unapproved note tabs.
 
+Minimized OneNote windows are temporarily restored with `SW_SHOWNOACTIVATE`,
+so status, navigation, read, and write operations can use UIA while the app
+remains minimized and no foreground window is changed. The adapter restores the
+minimized state immediately after the operation.
+
 ## Build
 
 ```powershell

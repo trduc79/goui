@@ -99,7 +99,25 @@ func (c *Client) snapshot() (uia.Snapshot, error) {
 	return c.UIA.Snapshot(c.HWND)
 }
 
+func (c *Client) keepMinimizedForAutomation() func() {
+	if c == nil || c.HWND == 0 || !w32.IsIconic(c.HWND) {
+		return func() {}
+	}
+	foreground := w32.RootWindow(w32.GetForegroundWindow())
+	w32.ShowWindow(c.HWND, w32.SW_SHOWNOACTIVATE)
+	time.Sleep(300 * time.Millisecond)
+	return func() {
+		w32.ShowWindow(c.HWND, w32.SW_SHOWMIN)
+		if foreground != 0 && foreground != w32.RootWindow(c.HWND) &&
+			w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(c.HWND) {
+			_ = w32.EnsureForeground(foreground, time.Second)
+		}
+	}
+}
+
 func (c *Client) Status() (Status, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return Status{}, err
@@ -232,6 +250,8 @@ func (c *Client) Open(name string, id ...string) (NavigationResult, error) {
 	if name == "" && selectedID == "" {
 		return NavigationResult{}, errors.New("OneNote navigation name is required")
 	}
+	restoreAutomation := c.keepMinimizedForAutomation()
+	defer restoreAutomation()
 	originalForeground := w32.RootWindow(w32.GetForegroundWindow())
 	originalMinimized := w32.IsIconic(c.HWND)
 	originalMaximized := w32.IsZoomed(c.HWND)
@@ -321,6 +341,12 @@ func (c *Client) Open(name string, id ...string) (NavigationResult, error) {
 		target := strings.ToLower(name)
 		if strings.Contains(title, target) {
 			return true
+		}
+		if fresh, err := c.snapshot(); err == nil {
+			status := c.statusFromSnapshot(fresh)
+			if strings.EqualFold(strings.TrimSpace(status.ActiveTab), name) {
+				return true
+			}
 		}
 		runes := []rune(target)
 		prefixLen := 24
@@ -461,6 +487,8 @@ func (c *Client) Open(name string, id ...string) (NavigationResult, error) {
 }
 
 func (c *Client) Read() (Note, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return Note{}, err
@@ -513,6 +541,8 @@ func (c *Client) Write(target, text string, append bool, targetID ...string) (Wr
 	if strings.TrimSpace(text) == "" {
 		return WriteResult{}, errors.New("text is required")
 	}
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	if target != "" {
 		selectedID := ""
 		if len(targetID) > 0 {
