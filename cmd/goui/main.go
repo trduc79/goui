@@ -25,6 +25,7 @@ import (
 	"goui/internal/onenote"
 	"goui/internal/slack"
 	"goui/internal/teams"
+	"goui/internal/windowsapp"
 )
 
 var version = "0.1.0"
@@ -120,6 +121,8 @@ AI / MCP:
                                open-message-window, search, open-result, clear-search
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
                                open, read, scroll
+  windowsapp <subcommand>      Windows App (Windows 365/AVD) actions: status,
+                               devices, open, connect
   onenote <subcommand>         OneNote UIA actions: status, open, read, write
 
 Other:
@@ -207,6 +210,8 @@ func run() error {
 		return cmdSlack(rest)
 	case "teams":
 		return cmdTeams(rest)
+	case "windowsapp":
+		return cmdWindowsApp(rest)
 	case "onenote":
 		return cmdOneNote(rest)
 	default:
@@ -620,6 +625,77 @@ func cmdTeams(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown teams subcommand %q", sub)
+	}
+}
+
+func cmdWindowsApp(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui windowsapp <status|devices|open|connect> [options]")
+	}
+	var hwnd uint64
+	var device string
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("windowsapp " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Windows App window handle")
+	fs.StringVar(&device, "device", "", "device name or card ID")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+
+	switch sub {
+	case "status":
+		c, err := windowsapp.New(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "devices":
+		c, err := windowsapp.New(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Devices()
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			v = []windowsapp.Device{}
+		}
+		return printJSON(v)
+	case "open":
+		c, err := windowsapp.Open(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "connect":
+		if device == "" {
+			return errors.New("--device is required")
+		}
+		c, err := windowsapp.Open(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Connect(device)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown windowsapp subcommand %q", sub)
 	}
 }
 

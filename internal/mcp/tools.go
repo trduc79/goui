@@ -9,6 +9,7 @@ import (
 	"goui/internal/onenote"
 	"goui/internal/slack"
 	"goui/internal/teams"
+	"goui/internal/windowsapp"
 )
 
 func tools(e *automation.Engine) []tool {
@@ -367,6 +368,82 @@ func tools(e *automation.Engine) []tool {
 					dir = "up"
 				}
 				return c.ScrollMessages(dir, int(a.num("steps", 1)), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_windowsapp_status",
+			Description: "Get the Windows App (Windows 365 / Azure Virtual Desktop / remote desktop) window state: selected page, listed devices and any verification prompt currently shown.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Windows App window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := windowsapp.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_windowsapp_devices",
+			Description: "List devices/resource cards in the Windows App (AVD, Cloud PC, remote desktop) with workspace, favorite and connectable state.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Windows App window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := windowsapp.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				devices, err := c.Devices()
+				if devices == nil {
+					devices = []windowsapp.Device{}
+				}
+				return devices, err
+			},
+		},
+		{
+			Name:        "goui_windowsapp_open",
+			Description: "Open the Windows App: start it when it is not running, restore it from the system tray, and return its status. Does not start a remote connection.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Windows App window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := windowsapp.Open(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name: "goui_windowsapp_connect",
+			Description: "Open a device by name (or card ID) in the Windows App and start the remote connection through the device menu's Connect action. " +
+				"If the app asks for verification (credentials, certificate, trust), the prompt is returned UNANSWERED in prompt; ask the user to verify and answer it in the app, then check again.",
+			InputSchema: schema(map[string]any{
+				"hwnd":   desc(pAnyID, "Optional Windows App window handle."),
+				"device": desc(pStr, "Device name (e.g. \"CLP Virtual Workspace\") or AVD-card ID."),
+			}, "device"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := windowsapp.Open(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Connect(a.str("device"))
 			},
 		},
 		{

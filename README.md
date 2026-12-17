@@ -41,6 +41,7 @@ Read this repository in this order:
 | Change low-level Win32/window APIs | `internal/w32/api.go` and the relevant `w32/*.go` file | matching automation file and tests |
 | Investigate Slack Desktop accessibility parsing | `internal/slack/parse.go` and `internal/slack/types.go` | `internal/uia/uia.go`, `internal/uia/probe_*_test.go` |
 | Investigate Microsoft Teams accessibility parsing | `internal/teams/parse.go` and `internal/teams/types.go` | `internal/teams/probe_test.go`, `internal/uia/uia.go` |
+| Investigate Windows App accessibility parsing | `internal/windowsapp/parse.go` and `internal/windowsapp/types.go` | `internal/windowsapp/probe_test.go`, `internal/uia/uia.go` |
 | Debug raw UI Automation COM behavior | `internal/uia/uia.go` | `internal/uia/probe_*_test.go` |
 | Add or update tests | test file beside the package | `go test ./...` for the final focused verification |
 
@@ -168,6 +169,33 @@ If Teams is running in the system tray (its main window hidden), goui detects
 the hidden `TeamsWebView` window and restores it with `SW_SHOWNOACTIVATE`
 without clicking the tray icon or stealing focus. A fully exited Teams must be
 started manually; goui only finds running processes.
+
+### Windows App support
+
+The Windows App (Windows 365 / Azure Virtual Desktop / remote desktop client)
+is exposed through the `goui_windowsapp_*` MCP tools and `goui windowsapp` CLI
+commands:
+
+```powershell
+goui windowsapp status
+goui windowsapp devices
+goui windowsapp open
+goui windowsapp connect --device "CLP Virtual Workspace"
+```
+
+`windowsapp open` starts the packaged app when it is not running (execution
+alias `windows365.exe`, falling back to its `shell:AppsFolder` AUMID) and
+restores its main window from the system tray without stealing the foreground.
+`windowsapp devices` lists the AVD/Cloud PC/remote desktop cards with their
+workspace, favorite and connectable state.
+
+`windowsapp connect --device <name>` scrolls the device card into view, opens
+its `...` menu and invokes **Connect** (falling back to the card's direct
+Connect button). It waits briefly for the remote session window
+(`TscShellContainerClass` / `msrdc.exe`) and reports `session_open`. If the app
+presents a credential or certificate prompt, goui returns it **unanswered** as
+`state: "needs_verification"` with the prompt text and buttons: the agent must
+ask the user to verify, and goui never fills in or confirms such prompts.
 
 ### OneNote support
 
@@ -400,6 +428,10 @@ Tools (all prefixed `goui_`):
 | `goui_teams_chats` | Teams left-rail chats, teams, channels, communities and state |
 | `goui_teams_open_chat` / `goui_teams_read_chat` | Navigate to or read a Teams conversation |
 | `goui_teams_scroll_messages` | Scroll the Teams message list with UIA ScrollIntoView |
+| `goui_windowsapp_status` | Windows App page, devices, verification prompt state |
+| `goui_windowsapp_devices` | Windows App device/resource cards |
+| `goui_windowsapp_open` | Start or restore the Windows App |
+| `goui_windowsapp_connect` | Connect to a device by name (prompts returned unanswered) |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on
@@ -427,6 +459,9 @@ workflows.
   parsers, and structured rail/conversation types exposed by `goui teams` and
   `goui_teams_*`; `probe_test.go` dumps the live UIA tree for adapter
   development when enabled.
+- `internal/windowsapp/` — Windows App (Windows 365/AVD) launch, device card
+  parsing, menu-driven connect and verification-prompt surfacing exposed by
+  `goui windowsapp` and `goui_windowsapp_*`.
 - `scripts/` — portable-Go setup and the project-local MCP launcher.
 - `.opencode/opencode.json` — project-local OpenCode MCP registration.
 - `bin/` — generated executable output; gitignored and rebuilt by `build.ps1`.
@@ -447,6 +482,9 @@ workflows.
 - `internal/teams/parse_test.go` — Teams rail/conversation/quote/reaction parser
   fixtures. `internal/teams/probe_test.go` and `live_test.go` are opt-in probes
   (`GOUITEAMS_PROBE=1` / `GOUITEAMS_LIVE=1`) against a running Teams window.
+- `internal/windowsapp/parse_test.go` — Windows App device/menu/prompt parser
+  fixtures; `live_test.go` and `probe_test.go` are opt-in read-only checks
+  (`GOUIWINAPP_LIVE=1` / `GOUIWINAPP_PROBE=1`) against a running Windows App.
 - `internal/uia/` has no live probe suite; live Slack behavior should be verified
   with the CLI/MCP tools and unit-tested with pure parser fixtures.
 

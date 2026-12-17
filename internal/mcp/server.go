@@ -424,6 +424,8 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 				"Mutating Slack tools wait for the Slack window to be inactive or idle for 10 seconds, capture the current view, and restore it afterward; new-window tools open Slack permalinks in the default browser instead of changing Slack Desktop. " +
 				"For Microsoft Teams, prefer goui_teams_status or goui_teams_chats, then goui_teams_open_chat, goui_teams_read_chat and goui_teams_scroll_messages. " +
 				"Teams tools are read-focused UI Automation navigation and must not type into the compose box or send messages; open/scroll waits for Teams to be idle and restores the previously open conversation. " +
+				"For the Windows App (Windows 365 / AVD / remote desktop), use goui_windowsapp_open to start or restore the app, goui_windowsapp_devices to list devices, and goui_windowsapp_connect with a device name to start a connection. " +
+				"Windows App tools never answer verification prompts: when a credential/certificate prompt appears it is returned unanswered so you can ask the user to verify it. " +
 				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
 				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
 				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +
