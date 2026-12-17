@@ -17,6 +17,7 @@ type fgJob struct {
 	started  time.Time
 	fn       func() error
 	done     chan error
+	restore  bool
 }
 
 // QueueItem describes a queued or running foreground action.
@@ -63,6 +64,16 @@ func NewForegroundQueue(pins *Pins) *ForegroundQueue {
 // to be cancelled. hwnd is the window that must be foreground (0 means use
 // whatever is current).
 func (q *ForegroundQueue) Submit(ctx context.Context, hwnd uintptr, desc string, fn func() error) error {
+	return q.submit(ctx, hwnd, desc, fn, true)
+}
+
+// SubmitForeground keeps foreground activation intentional and does not restore
+// the target afterward. Use this only for the activate/foreground commands.
+func (q *ForegroundQueue) SubmitForeground(ctx context.Context, hwnd uintptr, desc string, fn func() error) error {
+	return q.submit(ctx, hwnd, desc, fn, false)
+}
+
+func (q *ForegroundQueue) submit(ctx context.Context, hwnd uintptr, desc string, fn func() error, restore bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -75,6 +86,7 @@ func (q *ForegroundQueue) Submit(ctx context.Context, hwnd uintptr, desc string,
 		enqueued: time.Now(),
 		fn:       fn,
 		done:     make(chan error, 1),
+		restore:  restore,
 	}
 	q.mu.Lock()
 	q.nextID++
@@ -157,6 +169,31 @@ func (q *ForegroundQueue) run(j *fgJob) error {
 		}
 	}
 	if j.hwnd != 0 {
+		originalForeground := w32.RootWindow(w32.GetForegroundWindow())
+		originalVisible := w32.IsWindowVisible(j.hwnd)
+		originalMinimized := w32.IsIconic(j.hwnd)
+		originalMaximized := w32.IsZoomed(j.hwnd)
+		restore := func() {
+			if j.restore {
+				if originalMinimized {
+					w32.ShowWindow(j.hwnd, w32.SW_SHOWMIN)
+				} else if originalVisible {
+					if originalMaximized {
+						w32.ShowWindow(j.hwnd, w32.SW_MAXIMIZE)
+					} else if w32.IsIconic(j.hwnd) {
+						w32.ShowWindow(j.hwnd, w32.SW_RESTORE)
+					}
+				} else {
+					w32.ShowWindow(j.hwnd, w32.SW_HIDE)
+				}
+				if originalForeground != 0 &&
+					w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(j.hwnd) &&
+					originalForeground != w32.RootWindow(j.hwnd) {
+					_ = w32.EnsureForeground(originalForeground, time.Second)
+				}
+			}
+		}
+		defer restore()
 		if err := w32.EnsureForeground(j.hwnd, 3*time.Second); err != nil {
 			return err
 		}

@@ -145,17 +145,17 @@ func (e *Engine) WindowState(ctx context.Context, hwnd uintptr, action string) (
 	}
 	switch action {
 	case "show":
-		w32.ShowWindow(hwnd, w32.SW_SHOW)
+		w32.ShowWindow(hwnd, w32.SW_SHOWNOACTIVATE)
 	case "hide":
 		w32.ShowWindow(hwnd, w32.SW_HIDE)
 	case "maximize":
 		w32.ShowWindow(hwnd, w32.SW_MAXIMIZE)
 	case "minimize":
-		w32.ShowWindow(hwnd, w32.SW_MINIMIZE)
+		w32.ShowWindow(hwnd, w32.SW_SHOWMIN)
 	case "restore":
 		w32.ShowWindow(hwnd, w32.SW_RESTORE)
 	case "activate", "foreground":
-		if err := e.FG.Submit(ctx, hwnd, "activate window", func() error {
+		if err := e.FG.SubmitForeground(ctx, hwnd, "activate window", func() error {
 			return w32.EnsureForeground(hwnd, 3*time.Second)
 		}); err != nil {
 			return Window{}, err

@@ -65,7 +65,9 @@ raw Win32 wrappers (internal/w32/*.go)
 - Background actions go through Win32 posted/send messages or PrintWindow and
   should not activate or focus the target.
 - Foreground actions go through `ForegroundQueue`, activate the target, wait for
-  it to become foreground, and use `SendInput`.
+  it to become foreground, and use `SendInput`. After the action, the queue
+  restores the target's previous visible/minimized/maximized state and the
+  previous foreground window.
 - `internal/uia` is a separate raw UI Automation COM client. `internal/slack`
   defines Slack-specific UIA parsing/types. Neither is currently connected to
   public CLI/MCP tools; use those partitions only for UIA/Slack experiments or
