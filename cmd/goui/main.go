@@ -22,6 +22,7 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/mcp"
+	"goui/internal/onenote"
 	"goui/internal/slack"
 )
 
@@ -116,6 +117,7 @@ AI / MCP:
                                open, read, threads, open-thread, scroll-thread,
                                read-thread, open-thread-window,
                                open-message-window, search, open-result, clear-search
+  onenote <subcommand>         OneNote UIA actions: status, open, read, write
 
 Other:
   version | --version          print version and commit
@@ -200,6 +202,8 @@ func run() error {
 		return cmdQueue(e, rest)
 	case "slack":
 		return cmdSlack(rest)
+	case "onenote":
+		return cmdOneNote(rest)
 	default:
 		return fmt.Errorf("unknown command %q (run 'goui help')", cmd)
 	}
@@ -369,6 +373,66 @@ func (c *controlFlags) query() (*automation.ControlQuery, error) {
 }
 
 // ---- commands ----
+
+func cmdOneNote(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui onenote <status|open|read|write> [options]")
+	}
+	var hwnd uint64
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("onenote " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "OneNote top-level window handle")
+	var name, text, navigationID string
+	var appendText bool
+	fs.StringVar(&name, "name", "", "notebook, section, page, or tab name")
+	fs.StringVar(&navigationID, "id", "", "navigation candidate ID for duplicate names")
+	fs.StringVar(&text, "text", "", "text to write")
+	fs.BoolVar(&appendText, "append", false, "append instead of replacing page text")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	client, err := onenote.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open":
+		if name == "" && navigationID == "" {
+			return errors.New("--name or --id is required")
+		}
+		v, err := client.Open(name, navigationID)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "read":
+		v, err := client.Read()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "write":
+		if text == "" {
+			return errors.New("--text is required")
+		}
+		v, err := client.Write(name, text, appendText, navigationID)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown onenote subcommand %q", sub)
+	}
+}
 
 func cmdSlack(args []string) error {
 	if len(args) == 0 {

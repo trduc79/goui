@@ -43,15 +43,15 @@ const (
 
 // Pattern IDs (UIAutomationClient.h).
 const (
-	PatternInvoke        = 10000
-	PatternSelection     = 10001
-	PatternValue         = 10002
-	PatternScroll        = 10004
+	PatternInvoke         = 10000
+	PatternSelection      = 10001
+	PatternValue          = 10002
+	PatternScroll         = 10004
 	PatternExpandCollapse = 10005
-	PatternSelectionItem = 10010
-	PatternText          = 10014
-	PatternToggle        = 10015
-	PatternScrollItem    = 10017
+	PatternSelectionItem  = 10010
+	PatternText           = 10014
+	PatternToggle         = 10015
+	PatternScrollItem     = 10017
 )
 
 // Control type IDs (UIAutomationClient.h).
@@ -86,13 +86,13 @@ const (
 
 // Variant type values.
 const (
-	vtEmpty   = 0
-	vtI4      = 3
-	vtR8      = 5
-	vtBSTR    = 8
-	vtBool    = 11
-	vtArray   = 0x2000
-	vtByRef   = 0x4000
+	vtEmpty = 0
+	vtI4    = 3
+	vtR8    = 5
+	vtBSTR  = 8
+	vtBool  = 11
+	vtArray = 0x2000
+	vtByRef = 0x4000
 )
 
 var (
@@ -263,7 +263,7 @@ func (w *worker) init() error {
 	}
 	var auto uintptr
 	hr, _, _ = procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(&clsidCUIAutomation)), 0, 1 /*CLSCTX_INPROC_SERVER*/,
+		uintptr(unsafe.Pointer(&clsidCUIAutomation)), 0, 1, /*CLSCTX_INPROC_SERVER*/
 		uintptr(unsafe.Pointer(&iidIUIAutomation)), uintptr(unsafe.Pointer(&auto)))
 	runtime.KeepAlive(&clsidCUIAutomation)
 	runtime.KeepAlive(&iidIUIAutomation)
@@ -641,6 +641,27 @@ func (c *Client) Select(token int64, index int) error {
 	return err
 }
 
+// IsSelected reports the SelectionItemPattern selected state.
+func (c *Client) IsSelected(token int64, index int) bool {
+	selected := false
+	c.run(func(w *worker) {
+		_ = w.runAction(token, index, func(el uintptr) error {
+			pat, err := getPattern(el, PatternSelectionItem)
+			if err != nil {
+				return err
+			}
+			defer comRelease(pat)
+			var v int32
+			if hr := comCall(pat, 6, uintptr(unsafe.Pointer(&v))); !hrFailed(hr) {
+				selected = v != 0
+			}
+			runtime.KeepAlive(&v)
+			return nil
+		})
+	})
+	return selected
+}
+
 // Toggle performs TogglePattern.Toggle.
 func (c *Client) Toggle(token int64, index int) error {
 	var err error
@@ -825,6 +846,45 @@ func (c *Client) Value(token int64, index int) (string, error) {
 				out = syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(bstr)), int(n)))
 			}
 			procSysFreeString.Call(bstr)
+			return nil
+		})
+	})
+	return out, err
+}
+
+// Text returns the full text exposed by a UI Automation TextPattern element.
+func (c *Client) Text(token int64, index int) (string, error) {
+	var out string
+	var err error
+	c.run(func(w *worker) {
+		err = w.runAction(token, index, func(el uintptr) error {
+			pat, perr := getPattern(el, PatternText)
+			if perr != nil {
+				return perr
+			}
+			defer comRelease(pat)
+
+			var rangePtr uintptr
+			hr := comCall(pat, 3, uintptr(unsafe.Pointer(&rangePtr)))
+			runtime.KeepAlive(&rangePtr)
+			if hrFailed(hr) || rangePtr == 0 {
+				return fmt.Errorf("TextPattern document range failed: %#x", uint32(hr))
+			}
+			defer comRelease(rangePtr)
+
+			var bstr uintptr
+			hr = comCall(rangePtr, 3, uintptr(unsafe.Pointer(&bstr)))
+			runtime.KeepAlive(&bstr)
+			if hrFailed(hr) {
+				return fmt.Errorf("TextRange GetText failed: %#x", uint32(hr))
+			}
+			if bstr != 0 {
+				n, _, _ := procSysStringLen.Call(bstr)
+				if n > 0 {
+					out = syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(bstr)), int(n)))
+				}
+				procSysFreeString.Call(bstr)
+			}
 			return nil
 		})
 	})

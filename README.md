@@ -123,6 +123,30 @@ search, or Threads position is preserved. Thread/message "window" operations
 open the Slack permalink in the default browser rather than changing the Slack
 Desktop main window.
 
+### OneNote support
+
+```powershell
+goui onenote status
+goui onenote open --name "Meeting Notes"
+goui onenote read
+goui onenote write --name "Working notes [W]" --text "Status update"
+goui onenote write --name "Working notes [W]" --text "Follow-up" --append
+```
+
+If a name matches multiple pages, `onenote open` returns an `ambiguous`
+response with `candidates[].id`. Re-run with `--id` to select the exact page:
+
+```powershell
+goui onenote open --name wifi
+goui onenote open --id "listitem:12"
+```
+
+MCP equivalents are `goui_onenote_status`, `goui_onenote_open`,
+`goui_onenote_read`, and `goui_onenote_write`. The OneNote adapter opens the
+app through the `onenote:` protocol when no window is found. Writing is blocked
+unless the active tab name contains `[W]`; this prevents writes to read-only or
+unapproved note tabs.
+
 ## Build
 
 ```powershell

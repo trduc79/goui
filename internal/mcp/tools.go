@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/onenote"
 	"goui/internal/slack"
 )
 
@@ -263,6 +264,84 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.ClearSearch()
+			},
+		},
+		{
+			Name:        "goui_onenote_status",
+			Description: "Open OneNote if needed and return its window, active tab, [W] writability status, tabs, and navigation items.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional OneNote window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := onenote.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_onenote_open",
+			Description: "Navigate OneNote by selecting or invoking a notebook, section, page, or tab by name.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional OneNote window handle."),
+				"name": desc(pStr, "Notebook, section, page, or tab name."),
+				"id":   desc(pStr, "Optional stable navigation candidate ID returned by an ambiguous open."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := onenote.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Open(a.str("name"), a.str("id"))
+			},
+		},
+		{
+			Name:        "goui_onenote_read",
+			Description: "Read the currently open OneNote page through UI Automation.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional OneNote window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := onenote.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Read()
+			},
+		},
+		{
+			Name:        "goui_onenote_write",
+			Description: "Write to a OneNote page only when it is the active tab whose name contains [W]. Optionally navigate to a named tab first.",
+			InputSchema: schema(map[string]any{
+				"hwnd":      desc(pAnyID, "Optional OneNote window handle."),
+				"target":    desc(pStr, "Optional page or tab name to open before writing."),
+				"target_id": desc(pStr, "Optional navigation candidate ID for an ambiguous target."),
+				"text":      desc(pStr, "Text to write."),
+				"append":    desc(pBool, "Append to existing page text instead of replacing it."),
+			}, "text"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := onenote.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Write(a.str("target"), a.str("text"), a.boolean("append"), a.str("target_id"))
 			},
 		},
 		{
