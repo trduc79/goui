@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "goui": {
+        "type": "local",
+        "command": [
+          "powershell.exe",
+          "-NoProfile",
+          "-NoLogo",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "scripts\\Start-GouiMCP.ps1"
+        ],
+        "cwd": ".",
+        "protocol": "legacy"
+      }
+    }
+  }
+}

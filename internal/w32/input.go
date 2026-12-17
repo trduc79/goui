@@ -1,0 +1,320 @@
+//go:build windows
+
+package w32
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"syscall"
+	"time"
+	"unicode/utf16"
+	"unsafe"
+)
+
+const (
+	inputMouse    = 0
+	inputKeyboard = 1
+
+	mouseEventLeftDown   = 0x0002
+	mouseEventLeftUp     = 0x0004
+	mouseEventRightDown  = 0x0008
+	mouseEventRightUp    = 0x0010
+	mouseEventMiddleDown = 0x0020
+	mouseEventMiddleUp   = 0x0040
+	mouseEventWheel      = 0x0800
+
+	keyEventExtended = 0x0001
+	keyEventKeyUp    = 0x0002
+	keyEventUnicode  = 0x0004
+)
+
+var ptrSize = func() int {
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		return 8
+	}
+	return 4
+}()
+
+func inputSize() int {
+	if ptrSize == 8 {
+		return 40
+	}
+	return 28
+}
+
+func newInput(typ uint32) []byte {
+	b := make([]byte, inputSize())
+	binary.LittleEndian.PutUint32(b[0:], typ)
+	return b
+}
+
+func inputUnionOffset() int {
+	if ptrSize == 8 {
+		return 8
+	}
+	return 4
+}
+
+func putMouseInput(b []byte, dx, dy int32, mouseData, flags uint32) {
+	base := inputUnionOffset()
+	binary.LittleEndian.PutUint32(b[base:], uint32(dx))
+	binary.LittleEndian.PutUint32(b[base+4:], uint32(dy))
+	binary.LittleEndian.PutUint32(b[base+8:], mouseData)
+	binary.LittleEndian.PutUint32(b[base+12:], flags)
+}
+
+func putKeyInput(b []byte, vk, scan uint16, flags uint32) {
+	base := inputUnionOffset()
+	binary.LittleEndian.PutUint16(b[base:], vk)
+	binary.LittleEndian.PutUint16(b[base+2:], scan)
+	binary.LittleEndian.PutUint32(b[base+4:], flags)
+}
+
+func putKeyInputAt(b []byte, off int, vk, scan uint16, flags uint32) {
+	base := off + inputUnionOffset()
+	binary.LittleEndian.PutUint32(b[off:], inputKeyboard)
+	binary.LittleEndian.PutUint16(b[base:], vk)
+	binary.LittleEndian.PutUint16(b[base+2:], scan)
+	binary.LittleEndian.PutUint32(b[base+4:], flags)
+}
+
+func sendInput(b []byte) error {
+	return sendInputs(b, len(b), 1)
+}
+
+func sendInputs(b []byte, size, count int) error {
+	r, _, err := procSendInput.Call(uintptr(count), uintptr(pointerOf(b)), uintptr(size))
+	if int(r) != count {
+		return fmt.Errorf("SendInput failed: %v", err)
+	}
+	return nil
+}
+
+func pointerOf(b []byte) uintptr {
+	if len(b) == 0 {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(&b[0]))
+}
+
+// MouseClick moves the real cursor to screen coordinates (x, y) and performs a
+// foreground mouse click using SendInput.
+func MouseClick(x, y int32, button string, double bool) error {
+	if !SetCursorPos(x, y) {
+		return fmt.Errorf("SetCursorPos(%d, %d) failed", x, y)
+	}
+	time.Sleep(15 * time.Millisecond)
+	var down, up uint32
+	switch button {
+	case "", "left":
+		down, up = mouseEventLeftDown, mouseEventLeftUp
+	case "right":
+		down, up = mouseEventRightDown, mouseEventRightUp
+	case "middle":
+		down, up = mouseEventMiddleDown, mouseEventMiddleUp
+	default:
+		return fmt.Errorf("unknown mouse button %q (use left, right or middle)", button)
+	}
+	click := func() error {
+		b := newInput(inputMouse)
+		putMouseInput(b, 0, 0, 0, down)
+		if err := sendInput(b); err != nil {
+			return err
+		}
+		time.Sleep(18 * time.Millisecond)
+		b = newInput(inputMouse)
+		putMouseInput(b, 0, 0, 0, up)
+		return sendInput(b)
+	}
+	if err := click(); err != nil {
+		return err
+	}
+	if double {
+		time.Sleep(70 * time.Millisecond)
+		if err := click(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MouseWheel sends wheel input; delta is in multiples of WHEEL_DELTA (120),
+// positive scrolls up.
+func MouseWheel(delta int32) error {
+	b := newInput(inputMouse)
+	putMouseInput(b, 0, 0, uint32(delta), mouseEventWheel)
+	return sendInput(b)
+}
+
+func mapScan(vk uint16) uint16 {
+	r, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)
+	return uint16(r & 0xff)
+}
+
+// KeyEvent sends a single virtual-key press or release with SendInput.
+func KeyEvent(vk uint16, extended, keyup bool) error {
+	flags := uint32(0)
+	if extended {
+		flags |= keyEventExtended
+	}
+	if keyup {
+		flags |= keyEventKeyUp
+	}
+	b := newInput(inputKeyboard)
+	putKeyInput(b, vk, mapScan(vk), flags)
+	return sendInput(b)
+}
+
+// SendChord presses modifiers and key in order, then releases them in reverse.
+func SendChord(c Chord) error {
+	for _, m := range c.Modifiers {
+		ext := m == VK_LWIN || m == VK_RWIN
+		if err := KeyEvent(m, ext, false); err != nil {
+			return err
+		}
+	}
+	if err := KeyEvent(c.Key, c.Extended, false); err != nil {
+		return err
+	}
+	time.Sleep(12 * time.Millisecond)
+	if err := KeyEvent(c.Key, c.Extended, true); err != nil {
+		return err
+	}
+	for i := len(c.Modifiers) - 1; i >= 0; i-- {
+		m := c.Modifiers[i]
+		ext := m == VK_LWIN || m == VK_RWIN
+		if err := KeyEvent(m, ext, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SendKey sends a single named key press (not a chord).
+func SendKey(vk uint16, extended bool) error {
+	if err := KeyEvent(vk, extended, false); err != nil {
+		return err
+	}
+	time.Sleep(10 * time.Millisecond)
+	return KeyEvent(vk, extended, true)
+}
+
+func sendUnicodeUnit(unit uint16, keyup bool) error {
+	flags := uint32(keyEventUnicode)
+	if keyup {
+		flags |= keyEventKeyUp
+	}
+	b := newInput(inputKeyboard)
+	putKeyInput(b, 0, unit, flags)
+	return sendInput(b)
+}
+
+// sendUnicodeChar posts a complete key-down/key-up pair for one UTF-16 code
+// unit in a single SendInput call so the pair cannot be split or reordered.
+func sendUnicodeChar(unit uint16) error {
+	size := inputSize()
+	b := make([]byte, size*2)
+	putKeyInputAt(b, 0, 0, unit, keyEventUnicode)
+	putKeyInputAt(b, size, 0, unit, keyEventUnicode|keyEventKeyUp)
+	return sendInputs(b, size, 2)
+}
+
+// SendText types literal text using Unicode SendInput events. Newlines become
+// Enter and tabs become Tab. A small pause between characters gives the target
+// application's message loop time to process each keystroke; without it,
+// RichEdit/Notepad and other controls drop or reorder injected characters.
+func SendText(text string) error {
+	for _, r := range text {
+		switch r {
+		case '\n':
+			if err := SendKey(VK_RETURN, false); err != nil {
+				return err
+			}
+			time.Sleep(10 * time.Millisecond)
+		case '\t':
+			if err := SendKey(VK_TAB, false); err != nil {
+				return err
+			}
+			time.Sleep(10 * time.Millisecond)
+		case '\r':
+			// ignore; \r\n is handled by the \n case
+		default:
+			units := utf16.Encode([]rune{r})
+			for _, u := range units {
+				if err := sendUnicodeChar(u); err != nil {
+					return err
+				}
+				time.Sleep(8 * time.Millisecond)
+			}
+		}
+	}
+	return nil
+}
+
+// KeyMessageLParam builds the lParam for WM_KEYDOWN / WM_KEYUP.
+func KeyMessageLParam(vk uint16) uintptr {
+	scan, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)
+	lp := uintptr(1) | (scan&0xff)<<16
+	if isExtendedVK(vk) {
+		lp |= 1 << 24
+	}
+	return lp
+}
+
+func postKeyMessage(hwnd uintptr, vk uint16, extended, keyup bool) error {
+	scan := mapScan(vk)
+	lp := uintptr(1) | uintptr(scan&0xff)<<16
+	if extended {
+		lp |= 1 << 24
+	}
+	msg := uint32(WM_KEYDOWN)
+	if keyup {
+		lp |= 1<<30 | 1<<31
+		msg = WM_KEYUP
+	}
+	if !PostMessage(hwnd, msg, uintptr(vk), lp) {
+		return fmt.Errorf("PostMessage %#x failed for %#x", msg, hwnd)
+	}
+	return nil
+}
+
+// SendKeyBackground posts WM_KEYDOWN / WM_KEYUP to a window.
+func SendKeyBackground(hwnd uintptr, vk uint16, extended bool) error {
+	if err := postKeyMessage(hwnd, vk, extended, false); err != nil {
+		return err
+	}
+	time.Sleep(8 * time.Millisecond)
+	return postKeyMessage(hwnd, vk, extended, true)
+}
+
+// SendChordBackground posts a key chord to a window in the background.
+func SendChordBackground(hwnd uintptr, c Chord) error {
+	for _, m := range c.Modifiers {
+		if err := postKeyMessage(hwnd, m, m == VK_LWIN || m == VK_RWIN, false); err != nil {
+			return err
+		}
+	}
+	if err := postKeyMessage(hwnd, c.Key, c.Extended, false); err != nil {
+		return err
+	}
+	time.Sleep(8 * time.Millisecond)
+	if err := postKeyMessage(hwnd, c.Key, c.Extended, true); err != nil {
+		return err
+	}
+	for i := len(c.Modifiers) - 1; i >= 0; i-- {
+		m := c.Modifiers[i]
+		if err := postKeyMessage(hwnd, m, m == VK_LWIN || m == VK_RWIN, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UTF16Ptr is a helper for APIs needing a NUL-terminated UTF-16 string.
+func UTF16Ptr(s string) (*uint16, error) {
+	return syscall.UTF16PtrFromString(s)
+}
+
+// ErrNoWindow is returned when no window matches a query.
+var ErrNoWindow = errors.New("no matching window")

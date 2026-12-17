@@ -1,0 +1,505 @@
+// Package mcp is a dependency-free Model Context Protocol server (JSON-RPC
+// 2.0 over newline-delimited stdio) that exposes the Windows automation engine
+// as tools for AI agents.
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"goui/internal/automation"
+)
+
+const protocolVersion = "2025-06-18"
+
+// Version is set by cmd/goui.
+var Version = "dev"
+
+type rpcMsg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type args map[string]any
+
+func (a args) has(k string) bool {
+	v, ok := a[k]
+	return ok && v != nil
+}
+
+func (a args) str(k string) string {
+	switch v := a[k].(type) {
+	case string:
+		return v
+	case float64:
+		return fmt.Sprintf("%d", int64(v))
+	}
+	return ""
+}
+
+func (a args) boolean(k string) bool {
+	v, _ := a[k].(bool)
+	return v
+}
+
+func (a args) num(k string, def float64) float64 {
+	if v, ok := a[k].(float64); ok {
+		return v
+	}
+	return def
+}
+
+func parseInt(v any, name string) (int64, error) {
+	switch t := v.(type) {
+	case float64:
+		if t != math.Trunc(t) || t < math.MinInt32 || t > math.MaxUint32 {
+			return 0, fmt.Errorf("%s must be an integer", name)
+		}
+		return int64(t), nil
+	case string:
+		s := strings.TrimSpace(t)
+		base := 10
+		neg := false
+		if strings.HasPrefix(s, "-") {
+			neg = true
+			s = s[1:]
+		}
+		if strings.HasPrefix(strings.ToLower(s), "0x") {
+			base = 16
+			s = s[2:]
+		}
+		n, err := strconv.ParseUint(s, base, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s %q", name, t)
+		}
+		if neg {
+			return -int64(n), nil
+		}
+		return int64(n), nil
+	default:
+		return 0, fmt.Errorf("%s must be a number or string", name)
+	}
+}
+
+func hwndArg(a args, k string) (uintptr, bool, error) {
+	if !a.has(k) {
+		return 0, false, nil
+	}
+	n, err := parseInt(a[k], k)
+	if err != nil {
+		return 0, false, err
+	}
+	if n < 0 {
+		return 0, false, fmt.Errorf("%s must not be negative", k)
+	}
+	return uintptr(uint64(n)), true, nil
+}
+
+func uint32Arg(a args, k string) (uint32, bool, error) {
+	if !a.has(k) {
+		return 0, false, nil
+	}
+	n, err := parseInt(a[k], k)
+	if err != nil {
+		return 0, false, err
+	}
+	if n < 0 || n > math.MaxUint32 {
+		return 0, false, fmt.Errorf("%s is out of range", k)
+	}
+	return uint32(n), true, nil
+}
+
+func int32PtrArg(a args, k string) (*int32, bool, error) {
+	if !a.has(k) {
+		return nil, false, nil
+	}
+	n, err := parseInt(a[k], k)
+	if err != nil {
+		return nil, false, err
+	}
+	if n < math.MinInt32 || n > math.MaxInt32 {
+		return nil, false, fmt.Errorf("%s is out of range", k)
+	}
+	v := int32(n)
+	return &v, true, nil
+}
+
+type tool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+	run         func(a args) (any, error)
+}
+
+// ImageResult is returned by screenshot-like tools: a text metadata block plus
+// a PNG image content block.
+type ImageResult struct {
+	Text string
+	PNG  []byte
+}
+
+func schema(props map[string]any, required ...string) map[string]any {
+	s := map[string]any{"type": "object", "properties": props}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func withProps(base map[string]any, extra map[string]any) map[string]any {
+	m := map[string]any{}
+	for k, v := range base {
+		m[k] = v
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+var (
+	pStr   = map[string]any{"type": "string"}
+	pBool  = map[string]any{"type": "boolean"}
+	pNum   = map[string]any{"type": "number"}
+	pInt   = map[string]any{"type": "integer"}
+	pAnyID = map[string]any{"anyOf": []any{map[string]any{"type": "number"}, map[string]any{"type": "string"}}}
+)
+
+func desc(base map[string]any, d string) map[string]any {
+	m := map[string]any{}
+	for k, v := range base {
+		m[k] = v
+	}
+	m["description"] = d
+	return m
+}
+
+func windowProps() map[string]any {
+	return map[string]any{
+		"window":         desc(pAnyID, `Target shorthand: hwnd ("0x1234"), "title=Notepad", "class=Notepad", "exe=notepad.exe", "pid=1234", or plain title substring.`),
+		"hwnd":           desc(pAnyID, "Window handle (number or string, decimal or 0x hex). Preferred for deterministic actions."),
+		"title":          desc(pStr, "Window title substring (or wildcard with * and ?)."),
+		"exact_title":    desc(pBool, "Require title to match exactly."),
+		"class":          desc(pStr, "Window class name (e.g. Notepad, CabinetWClass)."),
+		"exe":            desc(pStr, "Process executable name (e.g. notepad.exe or notepad)."),
+		"pid":            desc(pNum, "Process id."),
+		"include_hidden": desc(pBool, "Include hidden / untitled windows when matching."),
+	}
+}
+
+func mergeProps(parts ...map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, p := range parts {
+		for k, v := range p {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func controlProps() map[string]any {
+	return map[string]any{
+		"control_hwnd":           desc(pAnyID, "Control handle from goui_controls (decimal or 0x hex)."),
+		"control_text":           desc(pStr, "Control text substring or wildcard (*, ?); '&' accelerators are ignored."),
+		"control_exact_text":     desc(pBool, "Require control text to match exactly."),
+		"control_class":          desc(pStr, "Control Win32 class (Button, Edit, ComboBox, ...)."),
+		"control_type":           desc(pStr, "Control type: button, edit, combobox, listbox, list, tree, text, tab, toolbar, scrollbar, control."),
+		"control_id":             desc(pNum, "Dialog control id (e.g. 1 for IDOK)."),
+		"control_include_hidden": desc(pBool, "Include hidden controls when matching."),
+	}
+}
+
+type windowQueryResult struct {
+	q   automation.WindowQuery
+	err error
+}
+
+func windowQuery(a args) (automation.WindowQuery, error) {
+	var q automation.WindowQuery
+	if s := a.str("window"); s != "" {
+		q = automation.ParseWindowTarget(s)
+	}
+	if h, ok, err := hwndArg(a, "hwnd"); err != nil {
+		return q, err
+	} else if ok {
+		q.HWND = h
+		q.IncludeHidden = true
+	}
+	if s := a.str("title"); s != "" {
+		q.Title = s
+	}
+	if a.boolean("exact_title") {
+		q.ExactTitle = true
+	}
+	if s := a.str("class"); s != "" {
+		q.Class = s
+	}
+	if s := a.str("exe"); s != "" {
+		q.Exe = s
+	}
+	if pid, ok, err := uint32Arg(a, "pid"); err != nil {
+		return q, err
+	} else if ok {
+		q.PID = pid
+	}
+	if a.boolean("include_hidden") {
+		q.IncludeHidden = true
+	}
+	return q, nil
+}
+
+func maybeWindow(e *automation.Engine, a args) (automation.Window, bool, error) {
+	q, err := windowQuery(a)
+	if err != nil {
+		return automation.Window{}, false, err
+	}
+	if q.Empty() {
+		return automation.Window{}, false, nil
+	}
+	w, err := e.ResolveWindow(q)
+	if err != nil {
+		return automation.Window{}, false, err
+	}
+	return w, true, nil
+}
+
+func resolveWindow(e *automation.Engine, a args) (automation.Window, error) {
+	w, ok, err := maybeWindow(e, a)
+	if err != nil {
+		return automation.Window{}, err
+	}
+	if ok {
+		return w, nil
+	}
+	// If a control handle was given, infer the window from its top-level root.
+	if cq, cerr := controlQuery(a); cerr == nil && cq != nil && cq.HWND != 0 {
+		return e.WindowForControl(cq.HWND)
+	}
+	return automation.Window{}, errors.New("a target window is required: provide hwnd, window, title, class, exe or pid (call goui_windows / goui_find_window first)")
+}
+
+func controlQuery(a args) (*automation.ControlQuery, error) {
+	q := automation.ControlQuery{}
+	any := false
+	if h, ok, err := hwndArg(a, "control_hwnd"); err != nil {
+		return nil, err
+	} else if ok {
+		q.HWND = h
+		any = true
+	}
+	if s := a.str("control_text"); s != "" {
+		q.Text = s
+		any = true
+	}
+	if a.boolean("control_exact_text") {
+		q.ExactText = true
+	}
+	if s := a.str("control_class"); s != "" {
+		q.Class = s
+		any = true
+	}
+	if s := a.str("control_type"); s != "" {
+		q.Type = s
+		any = true
+	}
+	if n, ok, err := int32PtrArg(a, "control_id"); err != nil {
+		return nil, err
+	} else if ok {
+		q.ID = *n
+		q.HasID = true
+		any = true
+	}
+	if a.boolean("control_include_hidden") {
+		q.IncludeHidden = true
+	}
+	if !any {
+		return nil, nil
+	}
+	return &q, nil
+}
+
+func resolveActionWindow(e *automation.Engine, a args) (automation.Window, *automation.ControlQuery, error) {
+	cq, err := controlQuery(a)
+	if err != nil {
+		return automation.Window{}, nil, err
+	}
+	w, ok, err := maybeWindow(e, a)
+	if err != nil {
+		return automation.Window{}, nil, err
+	}
+	if ok {
+		return w, cq, nil
+	}
+	if cq != nil && cq.HWND != 0 {
+		w, err := e.WindowForControl(cq.HWND)
+		if err != nil {
+			return automation.Window{}, nil, err
+		}
+		return w, cq, nil
+	}
+	return automation.Window{}, nil, errors.New("a target window is required: provide hwnd, window, title, class, exe or pid (or a control_hwnd)")
+}
+
+func jsonText(v any) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return err.Error()
+	}
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+// Serve runs the MCP server until stdin closes.
+func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
+	ts := tools(e)
+	byName := map[string]tool{}
+	for _, t := range ts {
+		byName[t.Name] = t
+	}
+	var wmu sync.Mutex
+	send := func(id json.RawMessage, result any, rpcErr map[string]any) {
+		m := map[string]any{"jsonrpc": "2.0"}
+		if len(id) > 0 {
+			m["id"] = id
+		} else {
+			m["id"] = nil
+		}
+		if rpcErr != nil {
+			m["error"] = rpcErr
+		} else {
+			m["result"] = result
+		}
+		bs, _ := json.Marshal(m)
+		wmu.Lock()
+		out.Write(append(bs, '\n'))
+		wmu.Unlock()
+	}
+
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	var wg sync.WaitGroup
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var m rpcMsg
+		if err := json.Unmarshal(line, &m); err != nil {
+			send(json.RawMessage("null"), nil, map[string]any{"code": -32700, "message": "parse error"})
+			continue
+		}
+		if len(m.ID) == 0 { // notification
+			continue
+		}
+		switch m.Method {
+		case "initialize":
+			var p struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			v := p.ProtocolVersion
+			if v == "" {
+				v = protocolVersion
+			}
+			instructions := "goui automates Windows applications on the user's desktop. " +
+				"Typical loop: goui_windows or goui_find_window (get hwnd) -> goui_screenshot for what is visible and goui_controls to list controls -> " +
+				"goui_click / goui_type / goui_set_text / goui_key / goui_scroll -> verify with goui_screenshot or goui_controls again. " +
+				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
+				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
+				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +
+				"screenshots use PrintWindow. These work while the target sits behind other windows. " +
+				"Set foreground=true only when background messages do not work for the app: those actions activate the window and use SendInput through a single FIFO queue, " +
+				"and background operations without a target window return an error rather than silently taking the foreground. " +
+				"For multi-step foreground work or to stop the user/other apps stealing focus, call goui_pin on the target window; while pinned, foreground actions on windows from other processes are refused until goui_unpin. " +
+				"goui_screenshot returns a PNG image of the window or screen; use it to read the UI when controls are not exposed. " +
+				"Ask before destructive or irreversible actions (closing unsaved work, purchases, sending messages)."
+			send(m.ID, map[string]any{
+				"protocolVersion": v,
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "goui", "version": Version},
+				"instructions":    instructions,
+			}, nil)
+		case "ping":
+			send(m.ID, map[string]any{}, nil)
+		case "tools/list":
+			send(m.ID, map[string]any{"tools": ts}, nil)
+		case "tools/call":
+			var p struct {
+				Name      string `json:"name"`
+				Arguments args   `json:"arguments"`
+			}
+			if err := json.Unmarshal(m.Params, &p); err != nil {
+				send(m.ID, nil, map[string]any{"code": -32602, "message": "invalid params: " + err.Error()})
+				continue
+			}
+			t, ok := byName[p.Name]
+			if !ok {
+				send(m.ID, nil, map[string]any{"code": -32602, "message": "unknown tool " + p.Name})
+				continue
+			}
+			if p.Arguments == nil {
+				p.Arguments = args{}
+			}
+			wg.Add(1)
+			go func(id json.RawMessage, t tool, a args) {
+				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						send(id, toResult(nil, fmt.Errorf("internal error in %s: %v", t.Name, r)), nil)
+					}
+				}()
+				res, err := t.run(a)
+				send(id, toResult(res, err), nil)
+			}(m.ID, t, p.Arguments)
+		default:
+			send(m.ID, nil, map[string]any{"code": -32601, "message": "method not found: " + m.Method})
+		}
+	}
+	wg.Wait()
+	return sc.Err()
+}
+
+func toResult(res any, err error) map[string]any {
+	if err != nil {
+		return map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": err.Error()}}}
+	}
+	switch v := res.(type) {
+	case ImageResult:
+		content := []any{}
+		if v.Text != "" {
+			content = append(content, map[string]any{"type": "text", "text": v.Text})
+		}
+		if len(v.PNG) > 0 {
+			content = append(content, map[string]any{
+				"type": "image", "mimeType": "image/png",
+				"data": base64.StdEncoding.EncodeToString(v.PNG),
+			})
+		}
+		return map[string]any{"content": content}
+	case string:
+		return map[string]any{"content": []any{map[string]any{"type": "text", "text": v}}}
+	default:
+		return map[string]any{"content": []any{map[string]any{"type": "text", "text": jsonText(res)}}}
+	}
+}
+
+// Log writes to stderr (stdout is the protocol channel).
+func Log(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+
+// Ensure time import is used in future extensions.
+var _ = time.Second

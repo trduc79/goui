@@ -1,0 +1,325 @@
+# goui
+
+Windows GUI automation for AI agents and scripts, written in Go with no
+third-party dependencies. Single static `goui.exe`; exposes a CLI and an MCP
+stdio server.
+
+**Background-first:** finding windows/controls, clicking, setting/typing text,
+sending keys, scrolling, moving/resizing/hiding windows and screenshots all
+work by posting Win32 messages and capturing with PrintWindow — they never take
+the foreground or move the mouse, so they do not interrupt whatever the user is
+doing. Foreground input is opt-in (`--foreground` / `foreground: true`) and is
+serialized through one queue; a pin can hold a window in front for multi-step
+foreground work.
+
+## Agent quick start
+
+Read this repository in this order:
+
+1. `cmd/goui/main.go` — CLI command names, flags, dispatch, version/build metadata,
+   and the `mcp` server entry point.
+2. `internal/mcp/server.go` and `internal/mcp/tools.go` — MCP protocol behavior,
+   tool names/schemas, target resolution, and the initialize instructions exposed
+   to MCP clients.
+3. `internal/automation/` — the implementation behind both CLI and MCP actions.
+   Use `types.go` for result/query shapes, `window.go` for discovery, `controls.go`
+   for control enumeration, and `input.go` for click/type/key behavior.
+4. `internal/w32/` only when changing or debugging the Win32 syscall layer.
+5. Tests beside the implementation — not every probe or package needs to be read
+   for a normal feature change.
+
+### Which partition to read
+
+| Task | Start here | Usually also read |
+| --- | --- | --- |
+| Add or change a CLI command/flag | `cmd/goui/main.go` | `internal/automation/*.go`, `internal/mcp/tools.go` if MCP behavior should match |
+| Add or change an MCP tool | `internal/mcp/tools.go` | `internal/mcp/server.go`, `internal/automation/engine.go`, relevant automation file |
+| Change window/control discovery or matching | `internal/automation/window.go`, `internal/automation/controls.go`, `internal/automation/types.go` | `internal/automation/query.go`, `internal/w32/window.go`, `internal/w32/api.go` |
+| Change click/type/key/scroll behavior | `internal/automation/input.go` | `internal/w32/input.go`, `internal/automation/controls.go` |
+| Change foreground queue or pin behavior | `internal/automation/foreground.go`, `internal/automation/pin.go` | `internal/w32/api.go`, `internal/mcp/tools.go` |
+| Change screenshot behavior | `internal/automation/screenshot.go` | `internal/w32/screenshot.go` |
+| Change low-level Win32/window APIs | `internal/w32/api.go` and the relevant `w32/*.go` file | matching automation file and tests |
+| Investigate Slack Desktop accessibility parsing | `internal/slack/parse.go` and `internal/slack/types.go` | `internal/uia/uia.go`, `internal/uia/probe_*_test.go` |
+| Debug raw UI Automation COM behavior | `internal/uia/uia.go` | `internal/uia/probe_*_test.go` |
+| Add or update tests | test file beside the package | `go test ./...` for the final focused verification |
+
+### Runtime architecture
+
+```text
+CLI (cmd/goui/main.go)
+  or MCP (internal/mcp/server.go + tools.go)
+        |
+        v
+automation.Engine (internal/automation/engine.go)
+  +-- window/control/query/screenshot methods
+  +-- foreground FIFO queue
+  +-- foreground pin manager
+        |
+        v
+raw Win32 wrappers (internal/w32/*.go)
+```
+
+- The CLI and MCP server create a new `automation.Engine` for their process.
+- MCP foreground queue and pin state belong to the long-lived `goui mcp`
+  process; they are **not** shared with a separate CLI process.
+- Background actions go through Win32 posted/send messages or PrintWindow and
+  should not activate or focus the target.
+- Foreground actions go through `ForegroundQueue`, activate the target, wait for
+  it to become foreground, and use `SendInput`.
+- `internal/uia` is a separate raw UI Automation COM client. `internal/slack`
+  defines Slack-specific UIA parsing/types. Neither is currently connected to
+  public CLI/MCP tools; use those partitions only for UIA/Slack experiments or
+  future integration work.
+
+### Common implementation workflow
+
+For a typical automation feature:
+
+1. Add or confirm the public MCP/CLI contract.
+2. Implement or update the behavior in `internal/automation/`.
+3. Use `internal/w32/` only for new Win32 capabilities or syscall fixes.
+4. Add the smallest package-level test that proves the behavior.
+5. Run `go test ./...`; use `.\build.ps1 -SystemGo` or `.\build.ps1` after tests
+   when a real executable needs to be produced.
+
+For a Slack/complex UI investigation:
+
+1. Start with `goui_windows` or the CLI `windows` command to obtain the target hwnd.
+2. Use `goui_controls` or `controls` for exposed Win32 controls.
+3. Use `goui_screenshot` or `screenshot` for visually rendered/custom UI.
+4. Only then inspect `internal/uia` or `internal/slack` for app-specific automation.
+
+## Build
+
+```powershell
+.\build.ps1                 # portable Go downloaded into .tools\ on first run
+.\build.ps1 -SystemGo       # use a Go (1.22+) already on PATH
+```
+
+Output: `bin\goui.exe`. `.tools\` and `bin\` are gitignored. To reuse an
+existing portable toolchain, put it at `.tools\` in the repo root (or make a
+junction to it); `scripts\Use-PortableGo.ps1` is also usable standalone:
+
+```powershell
+. .\scripts\Use-PortableGo.ps1
+go test ./...
+```
+
+## CLI
+
+Run `goui help` for the full list. Output is JSON; all window/control options are
+flags (double-dash and single-dash forms both work).
+
+### Window discovery and inspection (background)
+
+```powershell
+goui windows [-a]                      # visible titled top-level windows (-a: all)
+goui find --title notepad --exe notepad.exe
+goui info --hwnd 0x1234
+goui controls --hwnd 0x1234 --control-type edit
+goui controls --title Notepad --control-text Save
+goui tree --title Notepad
+goui wait --title Notepad --timeout 30s
+```
+
+Window targets: `-w/--window <target>` where target is `0x1234` / `1234`,
+`title=...`, `exact-title=...`, `class=...`, `exe=...`, `pid=...`, or plain
+title text. Structured flags: `--hwnd`, `--title`, `--exact-title`, `--class`,
+`--exe`, `--pid`, `--hidden`.
+
+Control selectors (for actions): `--control <hwnd>`, `--control-text`,
+`--control-exact-text`, `--control-class`, `--control-type`
+(`button`, `edit`, `combobox`, `listbox`, `list`, `tree`, `text`, ...),
+`--control-id`, `--control-hidden`. Text matching is case-insensitive,
+supports `*`/`?`, and ignores button accelerators (`&`).
+
+### Background actions (do not take focus)
+
+```powershell
+goui click --hwnd 0x1234 --control-text "Save"     # BM_CLICK on standard buttons
+goui click --hwnd 0x1234 --x 500 --y 300           # posted mouse messages
+goui click --hwnd 0x1234 --control 0x5678 --button right
+goui settext --hwnd 0x1234 --control 0x5678 --text "hello"
+goui type --hwnd 0x1234 --control 0x5678 --text "hello" [--append] [--submit]
+goui type --hwnd 0x1234 --text "hello"             # single visible edit control
+goui key --hwnd 0x1234 --control 0x5678 --chord "Control+A"
+goui scroll --hwnd 0x1234 --delta -3
+goui screenshot --hwnd 0x1234 -o window.png        # PrintWindow
+goui screenshot --rect 0,0,800,600 -o screen.png   # screen capture
+goui state --hwnd 0x1234 --action hide|show|maximize|minimize|restore|close
+goui move --hwnd 0x1234 --x 100 --y 100 --width 800 --height 600
+```
+
+How background control works:
+
+- **Click:** standard `Button` left clicks use `BM_CLICK` (buttons, checkboxes,
+  radio buttons toggle/fire without focus). Other targets get posted
+  `WM_MOUSEMOVE` / `WM_LBUTTONDOWN|UP` (right/middle likewise), with coordinates
+  converted to the target window's client space.
+- **Type / set text:** `WM_SETTEXT` with optional append. With only a window
+  and no control selector, `type` uses the window's single visible enabled edit
+  control; if there are zero or several edits it returns an error asking for a
+  control selector instead of falling back to the foreground.
+- **Key:** posts `WM_KEYDOWN`/`WM_KEYUP` (chord modifiers pressed/released in
+  order) to the selected control or window. Chord examples: `Enter`, `Escape`,
+  `Tab`, `Control+A`, `Shift+Tab`, `Alt+F4`, `Ctrl++`. A window is required.
+- **Scroll:** posts `WM_MOUSEWHEEL` (`--delta` in notches, default `-3`).
+- **Screenshots:** window capture uses `PrintWindow(PW_RENDERFULLCONTENT)` with
+  a BitBlt fallback; screen capture uses a DIB section. PNG is encoded with
+  stdlib `image/png`.
+
+Background calls with no target window (e.g. `type/--text` or `key` without
+`-w`, `scroll` without `-w`) return an error; they never silently take focus.
+
+### Foreground actions (opt-in, serialized)
+
+```powershell
+goui activate --hwnd 0x1234
+goui click --hwnd 0x1234 --x 500 --y 300 --foreground
+goui type --hwnd 0x1234 --control 0x5678 --text "hello" --foreground
+goui key --hwnd 0x1234 --chord "Control+S" --foreground
+goui scroll --hwnd 0x1234 --delta -3 --foreground
+```
+
+These activate the target window via `SetForegroundWindow`/thread-attach/
+`SwitchToThisWindow`/Alt-tap/synthetic title-bar-click fallbacks, then use
+`SendInput` (Unicode key events for text) through a single FIFO queue. Each job
+waits until its window is actually foreground; 3 s activation timeout. They
+appear in `goui queue` only within the process running them.
+
+### Pin (always in foreground)
+
+```powershell
+goui pin --hwnd 0x1234 [--seconds N]   # runs until Ctrl+C or N seconds
+```
+
+Pinning makes the window topmost and a 75 ms watchdog re-activates it whenever
+another window/process steals focus (windows/dialogs of the same process are
+allowed in front while pinned). While pinned, foreground jobs targeting a
+different process are refused; background actions still run. Unpin restores the
+previous topmost state. Pin and queue state live in the process running them —
+the MCP server is the intended long-lived home; standalone CLI `pin` blocks and
+`unpin` only affects that process.
+
+## MCP server
+
+`goui mcp` speaks MCP (JSON-RPC 2.0, newline-delimited) on stdin/stdout; logs
+and errors go to stderr, stdout is protocol-only.
+
+### OpenCode (configured in this repo)
+
+This repo ships `.opencode/opencode.json`, which registers a project-local
+`goui` MCP server. Restart or reload OpenCode in the repo and the tools appear
+as `goui_*` (in Code Mode: `tools.goui.*`). The launcher
+`scripts\Start-GouiMCP.ps1` resolves `bin\goui.exe` relative to the repo and
+starts `goui mcp` over stdio:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "goui": {
+        "type": "local",
+        "command": [
+          "powershell.exe", "-NoProfile", "-NoLogo",
+          "-ExecutionPolicy", "Bypass",
+          "-File", "scripts\\Start-GouiMCP.ps1"
+        ],
+        "cwd": ".",
+        "protocol": "legacy"
+      }
+    }
+  }
+}
+```
+
+Build first (`.\build.ps1`); the launcher exits with a clear stderr message if
+`bin\goui.exe` is missing. `protocol: "legacy"` skips OpenCode's probe for the
+newer 2026-07-28 revision, which goui does not implement. The pin and
+foreground queue belong to that server process, so one OpenCode connection
+holds the pin for its lifetime.
+
+Example config for other MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "goui": {
+      "command": "Y:\\Documents\\clone\\goui\\bin\\goui.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Tools (all prefixed `goui_`):
+
+| Tool | Purpose |
+| --- | --- |
+| `goui_windows` | List top-level windows (Z order, metadata) |
+| `goui_find_window` | Find windows by `window`/`hwnd`/`title`/`class`/`exe`/`pid` |
+| `goui_window_info` | Details of one window |
+| `goui_controls` | List/filter child controls (`control_type`, `control_text`, ...) |
+| `goui_screenshot` | PNG image content of a window or screen rect (+ optional `save_path`) |
+| `goui_click` | Background click (control, window or x/y); `foreground:true` opts in |
+| `goui_type` | Background WM_SETTEXT (control or single edit) with append/submit; `foreground:true` types via SendInput |
+| `goui_set_text` | Explicit background WM_SETTEXT on a control |
+| `goui_key` | Background posted key chord; `foreground:true` sends via the queue |
+| `goui_scroll` | Background WM_MOUSEWHEEL; `foreground:true` wheel via queue |
+| `goui_activate` | Bring a window to the foreground via the queue |
+| `goui_window_state` | show/hide/maximize/minimize/restore/activate/close |
+| `goui_move_window` | Move/resize |
+| `goui_wait_window` | Wait for a matching window to appear (default 30 s) |
+| `goui_pin` / `goui_unpin` | Persistent always-foreground pin for the server's lifetime |
+| `goui_status` | Foreground queue status, current pin, current foreground window |
+
+Screenshots return a text metadata block plus a base64 `image/png` content
+block. `goui_pin` persists while the MCP server runs; foreground actions on
+other processes are rejected until `goui_unpin` — keep that in mind for mixed
+workflows.
+
+## Layout
+
+- `cmd/goui/` — public executable entry point and CLI dispatch.
+- `internal/automation/` — high-level engine, window/control models, query
+  matching, background/foreground actions, queue, pinning, and screenshots.
+- `internal/mcp/` — newline-delimited JSON-RPC/MCP server, tool schemas, argument
+  validation, target resolution, and result encoding.
+- `internal/w32/` — raw Win32 syscall declarations and wrappers for windows,
+  controls, messages, input, activation, and capture.
+- `internal/uia/` — raw COM UI Automation client plus manual Slack-oriented probe
+  tests. It is currently independent of the public automation engine.
+- `internal/slack/` — Slack UI Automation snapshot parsers and structured result
+  types. It is not currently wired into the CLI/MCP public surface.
+- `scripts/` — portable-Go setup and the project-local MCP launcher.
+- `.opencode/opencode.json` — project-local OpenCode MCP registration.
+- `bin/` — generated executable output; gitignored and rebuilt by `build.ps1`.
+- `.tools/` — downloaded portable Go toolchain; gitignored.
+
+## Test map
+
+- `internal/automation/query_test.go` — window/control glob matching and target parsing.
+- `internal/automation/background_windows_test.go` — off-screen hidden-window
+  integration test for background clicks, text, keys, scroll, move/show/hide,
+  and foreground-queue isolation.
+- `internal/automation/` unit tests cover parser/query behavior and low-level
+  automation where no visible UI is required.
+- `internal/w32/input_test.go` — chord parsing and input struct layout.
+- `internal/mcp/server_test.go` — initialize/ping/tools protocol and result encoding.
+- `internal/uia/probe_*_test.go` — manual/live Slack UI probes. Read the named
+  probe that matches the UI state you are debugging rather than running it as
+  a normal general-purpose unit suite.
+
+## Tests
+
+```powershell
+go test ./...
+```
+
+Includes Win32 unit tests and a hidden-window integration test
+(`internal/automation/background_windows_test.go`) that creates an off-screen
+test window in its own message-loop thread and verifies background button/
+checkbox clicks, WM_SETTEXT/append, posted keys, coordinate mouse clicks,
+wheel scroll, move/hide and that no foreground queue job is ever enqueued.
+It never shows a window or takes focus.

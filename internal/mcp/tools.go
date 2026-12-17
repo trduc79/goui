@@ -1,0 +1,450 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"goui/internal/automation"
+)
+
+func tools(e *automation.Engine) []tool {
+	ts := []tool{
+		{
+			Name: "goui_windows",
+			Description: "List top-level windows in Z order with hwnd, title, class, pid, exe, rect, visible/minimized/maximized/foreground/topmost flags. " +
+				"Use this first to find the application window; then pass its hwnd to other tools.",
+			InputSchema: schema(map[string]any{
+				"all": desc(pBool, "Include hidden and untitled windows (default false: visible titled windows only)."),
+			}),
+			run: func(a args) (any, error) {
+				wins := e.AllWindows(a.boolean("all"))
+				if wins == nil {
+					wins = []automation.Window{}
+				}
+				return wins, nil
+			},
+		},
+		{
+			Name: "goui_find_window",
+			Description: "Find all windows matching selectors (title substring/wildcard, exact_title, class, exe, pid, hwnd). Returns a list of matching windows, foreground first. " +
+				"Criteria are combined with AND. Use goui_windows to discover, or pass hwnd directly when already known.",
+			InputSchema: schema(windowProps()),
+			run: func(a args) (any, error) {
+				q, err := windowQuery(a)
+				if err != nil {
+					return nil, err
+				}
+				wins := e.FindWindows(q)
+				if wins == nil {
+					wins = []automation.Window{}
+				}
+				return map[string]any{"query": q.String(), "count": len(wins), "windows": wins}, nil
+			},
+		},
+		{
+			Name:        "goui_window_info",
+			Description: "Get current details (title, class, exe, pid, rect, state flags) of one window matching the selector, usually hwnd.",
+			InputSchema: schema(windowProps()),
+			run: func(a args) (any, error) {
+				w, err := resolveWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				return w, nil
+			},
+		},
+		{
+			Name: "goui_controls",
+			Description: "List child controls of a window: hwnd, text, class, type, id, rect, visible, enabled, depth, parent. " +
+				"Use control_hwnd directly for goui_click/goui_type/goui_key, or filter with control_text/control_class/control_type/control_id to find a button, edit box, etc. " +
+				"Win32 controls are enumerated (standard dialogs, WinForms, many desktop apps); for apps that draw their own UI use goui_screenshot.",
+			InputSchema: schema(mergeProps(windowProps(), controlProps(), map[string]any{
+				"all":   desc(pBool, "Include hidden controls (default false)."),
+				"limit": desc(pNum, "Maximum controls to return (default 500, 0 = no limit)."),
+			})),
+			run: func(a args) (any, error) {
+				win, err := resolveWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				cq, err := controlQuery(a)
+				if err != nil {
+					return nil, err
+				}
+				q := automation.ControlQuery{}
+				if cq != nil {
+					q = *cq
+				}
+				all := a.boolean("all") || q.IncludeHidden
+				cs, err := e.Controls(win.HWND, q, all)
+				if err != nil {
+					return nil, err
+				}
+				total := len(cs)
+				limit := int(a.num("limit", 500))
+				truncated := false
+				if limit > 0 && len(cs) > limit {
+					cs = cs[:limit]
+					truncated = true
+				}
+				if cs == nil {
+					cs = []automation.Control{}
+				}
+				return map[string]any{
+					"window": win, "total": total, "returned": len(cs),
+					"truncated": truncated, "controls": cs,
+				}, nil
+			},
+		},
+		{
+			Name: "goui_screenshot",
+			Description: "Capture a screenshot and return it as a PNG image plus JSON metadata (width, height, source, rect). " +
+				"With a window selector (hwnd/title/exe/...) it captures that window (PrintWindow, including occluded areas where supported); " +
+				"without one it captures the whole virtual desktop, or the screen rectangle x,y,width,height if all four are given. " +
+				"Optionally save to save_path on disk. Use screenshots to see the current state of apps that do not expose Win32 controls.",
+			InputSchema: schema(mergeProps(windowProps(), map[string]any{
+				"x":         desc(pNum, "Screen rectangle left (requires y, width and height)."),
+				"y":         desc(pNum, "Screen rectangle top."),
+				"width":     desc(pNum, "Screen rectangle width."),
+				"height":    desc(pNum, "Screen rectangle height."),
+				"save_path": desc(pStr, "Optional file path to also save the PNG."),
+			})),
+			run: func(a args) (any, error) {
+				win, hasWin, err := maybeWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				var hwnd uintptr
+				var rect *automation.Rect
+				if hasWin {
+					hwnd = win.HWND
+				} else {
+					anyRect := a.has("x") || a.has("y") || a.has("width") || a.has("height")
+					if anyRect {
+						x, okx, err := int32PtrArg(a, "x")
+						if err != nil {
+							return nil, err
+						}
+						y, oky, err := int32PtrArg(a, "y")
+						if err != nil {
+							return nil, err
+						}
+						w, okw, err := int32PtrArg(a, "width")
+						if err != nil {
+							return nil, err
+						}
+						h, okh, err := int32PtrArg(a, "height")
+						if err != nil {
+							return nil, err
+						}
+						if !okx || !oky || !okw || !okh {
+							return nil, errors.New("screen rectangle requires all of x, y, width and height")
+						}
+						if *w <= 0 || *h <= 0 {
+							return nil, errors.New("width and height must be positive")
+						}
+						rect = &automation.Rect{Left: *x, Top: *y, Right: *x + *w, Bottom: *y + *h}
+					}
+				}
+				res, err := e.Screenshot(hwnd, rect, a.str("save_path"))
+				if err != nil {
+					return nil, err
+				}
+				return ImageResult{Text: jsonText(res), PNG: res.PNG}, nil
+			},
+		},
+		{
+			Name: "goui_click",
+			Description: "Click a control, a window, or screen coordinates. " +
+				"Targets: control_hwnd/control_text/... clicks the control's center; x/y clicks screen coordinates (both required); with only a window it clicks the window client center. " +
+				"Background by default (foreground=false): standard buttons use BM_CLICK, other targets get posted mouse messages (no focus needed). " +
+				"foreground=true activates the target window through the serialized foreground queue and uses real SendInput at the screen point. " +
+				"Note: for background coordinate clicks, x/y are still screen coordinates and are converted to client coordinates of the target window.",
+			InputSchema: schema(mergeProps(windowProps(), controlProps(), map[string]any{
+				"x":          desc(pNum, "Screen x coordinate (requires y)."),
+				"y":          desc(pNum, "Screen y coordinate (requires x)."),
+				"button":     desc(pStr, "left (default), right or middle."),
+				"double":     desc(pBool, "Double click."),
+				"foreground": desc(pBool, "Use the foreground queue and real SendInput."),
+			})),
+			run: func(a args) (any, error) {
+				win, cq, err := resolveActionWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				x, _, err := int32PtrArg(a, "x")
+				if err != nil {
+					return nil, err
+				}
+				y, _, err := int32PtrArg(a, "y")
+				if err != nil {
+					return nil, err
+				}
+				if (x == nil) != (y == nil) {
+					return nil, errors.New("x and y must be provided together")
+				}
+				return e.Click(context.Background(), win.HWND, cq, automation.ClickOptions{
+					Button:     a.str("button"),
+					Double:     a.boolean("double"),
+					Foreground: a.boolean("foreground"),
+					X:          x, Y: y,
+				})
+			},
+		},
+		{
+			Name: "goui_type",
+			Description: "Enter text without touching the foreground by default (foreground=false): with a control selector it replaces the control's text using WM_SETTEXT (append=true appends, submit=true triggers the default/OK button in the background). " +
+				"With only a window it targets that window's single visible edit control; if there is none or several, pass a control selector (call goui_controls with control_type=edit). " +
+				"foreground=true activates the window through the foreground queue, clicks the control if given, selects existing content unless append=true, types with SendInput, and presses Enter if submit=true. " +
+				"Use goui_set_text for an explicit control WM_SETTEXT.",
+			InputSchema: schema(mergeProps(windowProps(), controlProps(), map[string]any{
+				"text":       desc(pStr, "Text to enter."),
+				"append":     desc(pBool, "Append instead of replacing existing text."),
+				"submit":     desc(pBool, "Press Enter / trigger default button afterwards."),
+				"foreground": desc(pBool, "Force foreground SendInput typing through the queue."),
+			}), "text"),
+			run: func(a args) (any, error) {
+				if !a.has("text") {
+					return nil, errors.New("text is required")
+				}
+				cq, err := controlQuery(a)
+				if err != nil {
+					return nil, err
+				}
+				win, ok, err := maybeWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				var hwnd uintptr
+				if ok {
+					hwnd = win.HWND
+				} else if cq != nil && cq.HWND != 0 {
+					w, err := e.WindowForControl(cq.HWND)
+					if err != nil {
+						return nil, err
+					}
+					hwnd = w.HWND
+				} else if cq != nil {
+					return nil, errors.New("a target window is required to resolve a control selector")
+				}
+				return e.TypeText(context.Background(), hwnd, cq, a.str("text"), automation.TypeOptions{
+					Append: a.boolean("append"), Submit: a.boolean("submit"), Foreground: a.boolean("foreground"),
+				})
+			},
+		},
+		{
+			Name: "goui_key",
+			Description: "Send a key chord such as Enter, Escape, Tab, Control+A, Alt+F4, Shift+F5. " +
+				"With a window and foreground=false (default) it posts WM_KEYDOWN/WM_KEYUP to the control (if selected) or window in the background, with no focus change. " +
+				"foreground=true activates the window through the foreground queue and sends the chord with SendInput (with a control selector it first clicks the control to focus it); " +
+				"if no window is given, foreground=true sends to the current foreground window, while foreground=false requires a window.",
+			InputSchema: schema(mergeProps(windowProps(), controlProps(), map[string]any{
+				"key":        desc(pStr, `Key chord, e.g. "Enter", "Control+A", "Alt+F4".`),
+				"chord":      desc(pStr, "Alias for key."),
+				"foreground": desc(pBool, "Use foreground SendInput through the queue."),
+			})),
+			run: func(a args) (any, error) {
+				chord := a.str("key")
+				if chord == "" {
+					chord = a.str("chord")
+				}
+				if chord == "" {
+					return nil, errors.New("key (or chord) is required")
+				}
+				win, cq, err := resolveActionWindow(e, a)
+				if err != nil {
+					// No window target: only send to the current foreground with explicit foreground=true.
+					noWindow := !a.has("window") && !a.has("hwnd") && !a.has("title") && !a.has("class") && !a.has("exe") && !a.has("pid")
+					if noWindow && cq == nil {
+						if !a.boolean("foreground") {
+							return nil, errors.New("a target window is required for background keys; provide hwnd/window/title or set foreground=true to send to the current foreground window")
+						}
+						return e.Key(context.Background(), 0, nil, chord, true)
+					}
+					return nil, err
+				}
+				return e.Key(context.Background(), win.HWND, cq, chord, a.boolean("foreground"))
+			},
+		},
+		{
+			Name:        "goui_set_text",
+			Description: "Set a control's text in the background with WM_SETTEXT (no foreground needed). Requires a window selector and a control selector (prefer control_hwnd). Returns the resulting text read back from the control.",
+			InputSchema: schema(mergeProps(windowProps(), controlProps(), map[string]any{"text": desc(pStr, "New text.")}), "text"),
+			run: func(a args) (any, error) {
+				if !a.has("text") {
+					return nil, errors.New("text is required")
+				}
+				win, cq, err := resolveActionWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				if cq == nil {
+					return nil, errors.New("a control selector is required (control_hwnd, control_text, control_class, control_type or control_id)")
+				}
+				return e.SetText(win.HWND, *cq, a.str("text"))
+			},
+		},
+		{
+			Name:        "goui_activate",
+			Description: "Bring a window to the foreground through the serialized foreground queue (waits until it is actually foreground). Use goui_pin if focus keeps getting stolen.",
+			InputSchema: schema(windowProps()),
+			run: func(a args) (any, error) {
+				win, err := resolveWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				return e.WindowState(context.Background(), win.HWND, "activate")
+			},
+		},
+		{
+			Name:        "goui_window_state",
+			Description: "Change a window's state: show, hide, maximize, minimize, restore, activate (foreground queue) or close (posts WM_CLOSE; ask before closing unsaved work).",
+			InputSchema: schema(mergeProps(windowProps(), map[string]any{
+				"action": desc(pStr, "show | hide | maximize | minimize | restore | activate | close"),
+			}), "action"),
+			run: func(a args) (any, error) {
+				action := a.str("action")
+				if action == "" {
+					return nil, errors.New("action is required")
+				}
+				win, err := resolveWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				return e.WindowState(context.Background(), win.HWND, action)
+			},
+		},
+		{
+			Name:        "goui_move_window",
+			Description: "Move or resize a window. Omitted fields keep their current values.",
+			InputSchema: schema(mergeProps(windowProps(), map[string]any{
+				"x": desc(pNum, "New left position (screen pixels)."), "y": desc(pNum, "New top position."),
+				"width": desc(pNum, "New width."), "height": desc(pNum, "New height."),
+			})),
+			run: func(a args) (any, error) {
+				win, err := resolveWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				x, _, err := int32PtrArg(a, "x")
+				if err != nil {
+					return nil, err
+				}
+				y, _, err := int32PtrArg(a, "y")
+				if err != nil {
+					return nil, err
+				}
+				w, _, err := int32PtrArg(a, "width")
+				if err != nil {
+					return nil, err
+				}
+				h, _, err := int32PtrArg(a, "height")
+				if err != nil {
+					return nil, err
+				}
+				return e.MoveWindow(win.HWND, x, y, w, h)
+			},
+		},
+		{
+			Name: "goui_scroll",
+			Description: "Scroll the mouse wheel. delta is in notches (positive = up, negative = down; default -3). " +
+				"With a window and foreground=false (default) it posts WM_MOUSEWHEEL to the window in the background (no focus change; a window is required). " +
+				"foreground=true moves the cursor to x/y (or the window center / current cursor) and uses SendInput in the foreground queue.",
+			InputSchema: schema(mergeProps(windowProps(), map[string]any{
+				"delta":      desc(pNum, "Wheel notches (default -3)."),
+				"x":          desc(pNum, "Screen x (requires y)."),
+				"y":          desc(pNum, "Screen y (requires x)."),
+				"foreground": desc(pBool, "Use foreground SendInput through the queue."),
+			})),
+			run: func(a args) (any, error) {
+				win, ok, err := maybeWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				var hwnd uintptr
+				if ok {
+					hwnd = win.HWND
+				}
+				x, _, err := int32PtrArg(a, "x")
+				if err != nil {
+					return nil, err
+				}
+				y, _, err := int32PtrArg(a, "y")
+				if err != nil {
+					return nil, err
+				}
+				if (x == nil) != (y == nil) {
+					return nil, errors.New("x and y must be provided together")
+				}
+				return e.Scroll(context.Background(), hwnd, automation.ScrollOptions{
+					Delta: int32(a.num("delta", -3)), Foreground: a.boolean("foreground"), X: x, Y: y,
+				})
+			},
+		},
+		{
+			Name:        "goui_wait_window",
+			Description: "Wait until a window matching the selector exists (polls every 100 ms), returning it. Use after launching an app or triggering a dialog.",
+			InputSchema: schema(mergeProps(windowProps(), map[string]any{
+				"timeout_ms": desc(pNum, "Timeout in milliseconds (default 30000)."),
+			})),
+			run: func(a args) (any, error) {
+				q, err := windowQuery(a)
+				if err != nil {
+					return nil, err
+				}
+				if q.Empty() {
+					return nil, errors.New("a window query is required (title, exe, class, pid, hwnd or window)")
+				}
+				timeout := time.Duration(a.num("timeout_ms", 30000)) * time.Millisecond
+				return e.WaitWindow(context.Background(), q, timeout)
+			},
+		},
+		{
+			Name: "goui_pin",
+			Description: "Pin a window in the foreground: makes it topmost and re-activates it (every 75 ms) whenever another window/process steals focus. " +
+				"Dialogs belonging to the same process are allowed to stay in front. While a window is pinned, foreground actions on windows from other processes are refused until goui_unpin; " +
+				"background actions still work normally. Pinning a new window replaces the previous pin. The pin stays active while this MCP server runs.",
+			InputSchema: schema(windowProps()),
+			run: func(a args) (any, error) {
+				win, err := resolveWindow(e, a)
+				if err != nil {
+					return nil, err
+				}
+				return e.Pins.Pin(win.HWND)
+			},
+		},
+		{
+			Name:        "goui_unpin",
+			Description: "Remove the foreground pin and restore the window's previous topmost state.",
+			InputSchema: schema(nil),
+			run: func(a args) (any, error) {
+				info, ok := e.Pins.Current()
+				if err := e.Pins.Unpin(); err != nil {
+					return nil, err
+				}
+				return map[string]any{"unpinned": ok, "pin": info}, nil
+			},
+		},
+		{
+			Name:        "goui_status",
+			Description: "Show the foreground queue (active/queued actions, totals), the current pin, and the current foreground window.",
+			InputSchema: schema(nil),
+			run: func(a args) (any, error) {
+				out := map[string]any{"queue": e.FG.Status()}
+				if info, ok := e.Pins.Current(); ok {
+					out["pinned"] = info
+				} else {
+					out["pinned"] = nil
+				}
+				if fg, err := e.ForegroundWindow(); err == nil {
+					out["foreground"] = fg
+				} else {
+					out["foreground"] = nil
+				}
+				return out, nil
+			},
+		},
+	}
+	return ts
+}

@@ -1,0 +1,881 @@
+// goui: Windows GUI automation for AI agents and scripts.
+// Find windows and controls, read them, click and type in the background or
+// through a serialized foreground queue, capture screenshots, and pin a window
+// in the foreground. Exposes a CLI and an MCP stdio server.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"os/signal"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"goui/internal/automation"
+	"goui/internal/mcp"
+)
+
+var version = "0.1.0"
+var commit = ""
+
+func buildCommit() string {
+	if commit != "" {
+		return commit
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		rev, dirty := "", false
+		for _, s := range bi.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+		if len(rev) > 8 {
+			rev = rev[:8]
+		}
+		if rev != "" {
+			if dirty {
+				rev += "+local"
+			}
+			return rev
+		}
+	}
+	return "unknown"
+}
+
+const usage = `goui %s - Windows GUI automation for AI agents and scripts.
+
+Usage: goui <command> [flags]
+
+Window discovery:
+  windows [-a]                 list top-level windows (-a = include hidden/untitled)
+  find [window flags]          find windows matching a query (JSON list)
+  info -w <target>             details for one window
+  controls -w <target> [cflags] list child controls (text, class, type, id, rect)
+  tree -w <target>             window + controls with nesting depth
+  wait [window flags] [--timeout 30s]  wait until a matching window appears
+
+Window targeting (all tools):
+  -w, --window <target>        hwnd (0x1234), title=..., exact-title=..., class=...,
+                               exe=... (e.g. notepad.exe), pid=..., or plain title text
+  or structured: --title, --exact-title, --class, --exe, --pid, --hwnd, --hidden
+
+Control targeting flags (click, type, key, settext, controls):
+  --control <hwnd>             control handle
+  --control-text <text>        text substring or wildcard (*, ?)
+  --control-exact-text         exact text match
+  --control-class <class>      Win32 class (Button, Edit, ...)
+  --control-type <type>        button, edit, combobox, listbox, list, tree, text, ...
+  --control-id <n>             dialog control id
+  --control-hidden             include hidden controls
+
+Screen & interaction:
+  screenshot [-w <target>] [-o file.png] [--rect x,y,w,h]
+                               capture a window (PrintWindow) or the screen
+  click [-w <target>] [control flags] [--x X --y Y] [--button left|right|middle]
+        [--double] [--foreground]
+                               background by default; --foreground uses the queue
+  type [-w <target>] [control flags] --text <text> [--append] [--submit]
+       [--foreground]          background WM_SETTEXT (control selector, or the
+                               window's single edit control); --foreground types
+                               with SendInput through the queue
+  key [-w <target>] [control flags] --chord <chord> [--foreground]
+                               background WM_KEYDOWN/WM_KEYUP (e.g. "Enter",
+                               "Control+A", "Alt+F4"); -w is required unless --foreground
+  settext -w <target> [control flags] --text <text>
+  scroll [-w <target>] [--delta <notches>] [--x X --y Y] [--foreground]
+                               background WM_MOUSEWHEEL (-w required) or
+                               foreground wheel via the queue
+  activate -w <target>         bring a window to the foreground (via queue)
+  state -w <target> --action <show|hide|maximize|minimize|restore|activate|close>
+  move -w <target> [--x X] [--y Y] [--width W] [--height H]
+
+Foreground queue & pinning:
+  pin -w <target> [--seconds N] pin a window on top and re-activate it whenever
+                               focus is stolen (runs until Ctrl+C by default)
+  unpin                        remove the pin in this process (MCP server uses
+                               goui_unpin; CLI pin unpins on exit)
+  pins                         show the current pin (this process)
+  queue                        show foreground queue and pin status
+
+AI / MCP:
+  mcp                          run the MCP stdio server (tools are prefixed goui_)
+
+Other:
+  version | --version          print version and commit
+  help                         show this help
+
+Background control is the default and never takes focus or moves the mouse:
+actions post Win32 messages (BM_CLICK, WM_SETTEXT, WM_KEYDOWN/UP,
+WM_MOUSEWHEEL) and work on windows behind other apps. Foreground input is
+opt-in (--foreground / activate / pin), uses SendInput, and is serialized
+through a single FIFO queue. Background commands that need a target window
+return an error rather than silently taking the foreground. Use pin (or the
+goui_pin MCP tool) only when a window must stay in front.
+`
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "goui:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	args := os.Args[1:]
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Printf(usage, version)
+		return nil
+	}
+	cmd := args[0]
+	rest := args[1:]
+	switch cmd {
+	case "version", "--version", "-version", "-v":
+		fmt.Printf("goui %s (%s) %s/%s %s\n", version, buildCommit(), runtime.GOOS, runtime.GOARCH, runtime.Version())
+		return nil
+	case "mcp":
+		mcp.Version = version
+		if commit == "" {
+			mcp.Version = version + " (" + buildCommit() + ")"
+		}
+		e := automation.NewEngine()
+		return mcp.Serve(e, os.Stdin, os.Stdout)
+	}
+
+	e := automation.NewEngine()
+	switch cmd {
+	case "windows":
+		return cmdWindows(e, rest)
+	case "find":
+		return cmdFind(e, rest)
+	case "info":
+		return cmdInfo(e, rest)
+	case "controls":
+		return cmdControls(e, rest)
+	case "tree":
+		return cmdTree(e, rest)
+	case "wait":
+		return cmdWait(e, rest)
+	case "screenshot":
+		return cmdScreenshot(e, rest)
+	case "click":
+		return cmdClick(e, rest)
+	case "type":
+		return cmdType(e, rest)
+	case "key":
+		return cmdKey(e, rest)
+	case "settext":
+		return cmdSetText(e, rest)
+	case "scroll":
+		return cmdScroll(e, rest)
+	case "activate":
+		return cmdActivate(e, rest)
+	case "state":
+		return cmdState(e, rest)
+	case "move":
+		return cmdMove(e, rest)
+	case "pin":
+		return cmdPin(e, rest)
+	case "unpin":
+		return cmdUnpin(e, rest)
+	case "pins":
+		return cmdPins(e, rest)
+	case "queue":
+		return cmdQueue(e, rest)
+	default:
+		return fmt.Errorf("unknown command %q (run 'goui help')", cmd)
+	}
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet("goui "+name, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	return fs
+}
+
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (all options are flags; see 'goui help')", fs.Arg(0))
+	}
+	return nil
+}
+
+const unsetInt = math.MinInt32
+
+func optInt32(v int) *int32 {
+	if v == unsetInt {
+		return nil
+	}
+	x := int32(v)
+	return &x
+}
+
+// ---- window/control flag helpers ----
+
+type windowFlags struct {
+	target     string
+	title      string
+	exactTitle bool
+	class      string
+	exe        string
+	pid        int
+	hwnd       string
+	hidden     bool
+}
+
+func (w *windowFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&w.target, "w", "", "window target")
+	fs.StringVar(&w.target, "window", "", "window target")
+	fs.StringVar(&w.title, "title", "", "window title substring/wildcard")
+	fs.BoolVar(&w.exactTitle, "exact-title", false, "exact window title match")
+	fs.StringVar(&w.class, "class", "", "window class")
+	fs.StringVar(&w.exe, "exe", "", "process executable name")
+	fs.IntVar(&w.pid, "pid", 0, "process id")
+	fs.StringVar(&w.hwnd, "hwnd", "", "window handle (decimal or 0x...)")
+	fs.BoolVar(&w.hidden, "hidden", false, "include hidden/untitled windows")
+}
+
+func (w *windowFlags) query() (automation.WindowQuery, error) {
+	var q automation.WindowQuery
+	if w.target != "" {
+		q = automation.ParseWindowTarget(w.target)
+	}
+	if w.hwnd != "" {
+		h, err := automation.ParseHWND(w.hwnd)
+		if err != nil {
+			return q, err
+		}
+		q.HWND = h
+		q.IncludeHidden = true
+	}
+	if w.title != "" {
+		q.Title = w.title
+	}
+	if w.exactTitle {
+		q.ExactTitle = true
+	}
+	if w.class != "" {
+		q.Class = w.class
+	}
+	if w.exe != "" {
+		q.Exe = w.exe
+	}
+	if w.pid != 0 {
+		q.PID = uint32(w.pid)
+	}
+	if w.hidden {
+		q.IncludeHidden = true
+	}
+	return q, nil
+}
+
+func resolveWindow(e *automation.Engine, w *windowFlags) (automation.Window, error) {
+	q, err := w.query()
+	if err != nil {
+		return automation.Window{}, err
+	}
+	if q.Empty() {
+		return automation.Window{}, errors.New("a target window is required (-w/--window or --title/--class/--exe/--pid/--hwnd)")
+	}
+	return e.ResolveWindow(q)
+}
+
+type controlFlags struct {
+	hwnd      string
+	text      string
+	exactText bool
+	class     string
+	typ       string
+	id        int
+	hidden    bool
+}
+
+func (c *controlFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.hwnd, "control", "", "control handle")
+	fs.StringVar(&c.text, "control-text", "", "control text substring/wildcard")
+	fs.BoolVar(&c.exactText, "control-exact-text", false, "exact control text match")
+	fs.StringVar(&c.class, "control-class", "", "control window class")
+	fs.StringVar(&c.typ, "control-type", "", "control type")
+	fs.IntVar(&c.id, "control-id", unsetInt, "control dialog id")
+	fs.BoolVar(&c.hidden, "control-hidden", false, "include hidden controls")
+}
+
+func (c *controlFlags) query() (*automation.ControlQuery, error) {
+	q := automation.ControlQuery{}
+	any := false
+	if c.hwnd != "" {
+		h, err := automation.ParseHWND(c.hwnd)
+		if err != nil {
+			return nil, err
+		}
+		q.HWND = h
+		any = true
+	}
+	if c.text != "" {
+		q.Text = c.text
+		any = true
+	}
+	if c.exactText {
+		q.ExactText = true
+	}
+	if c.class != "" {
+		q.Class = c.class
+		any = true
+	}
+	if c.typ != "" {
+		q.Type = c.typ
+		any = true
+	}
+	if c.id != unsetInt {
+		q.ID = int32(c.id)
+		q.HasID = true
+		any = true
+	}
+	if c.hidden {
+		q.IncludeHidden = true
+	}
+	if !any {
+		return nil, nil
+	}
+	return &q, nil
+}
+
+// ---- commands ----
+
+func cmdWindows(e *automation.Engine, args []string) error {
+	fs := newFlagSet("windows")
+	var all bool
+	fs.BoolVar(&all, "a", false, "include hidden/untitled windows")
+	fs.BoolVar(&all, "all", false, "include hidden/untitled windows")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	return printJSON(e.AllWindows(all))
+}
+
+func cmdFind(e *automation.Engine, args []string) error {
+	fs := newFlagSet("find")
+	wf := &windowFlags{}
+	wf.register(fs)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	return printJSON(e.FindWindows(q))
+}
+
+func cmdInfo(e *automation.Engine, args []string) error {
+	fs := newFlagSet("info")
+	wf := &windowFlags{}
+	wf.register(fs)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	return printJSON(win)
+}
+
+func cmdControls(e *automation.Engine, args []string) error {
+	fs := newFlagSet("controls")
+	wf := &windowFlags{}
+	wf.register(fs)
+	cf := &controlFlags{}
+	cf.register(fs)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	cq, err := cf.query()
+	if err != nil {
+		return err
+	}
+	q := automation.ControlQuery{}
+	if cq != nil {
+		q = *cq
+	}
+	cs, err := e.Controls(win.HWND, q, q.IncludeHidden)
+	if err != nil {
+		return err
+	}
+	if cs == nil {
+		cs = []automation.Control{}
+	}
+	return printJSON(cs)
+}
+
+func cmdTree(e *automation.Engine, args []string) error {
+	fs := newFlagSet("tree")
+	wf := &windowFlags{}
+	wf.register(fs)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	cs, err := e.Controls(win.HWND, automation.ControlQuery{}, false)
+	if err != nil {
+		return err
+	}
+	if cs == nil {
+		cs = []automation.Control{}
+	}
+	return printJSON(map[string]any{"window": win, "controls": cs})
+}
+
+func cmdWait(e *automation.Engine, args []string) error {
+	fs := newFlagSet("wait")
+	wf := &windowFlags{}
+	wf.register(fs)
+	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	if q.Empty() {
+		return errors.New("a window query is required (e.g. --title Notepad, --exe notepad.exe, -w title=...)")
+	}
+	win, err := e.WaitWindow(context.Background(), q, *timeout)
+	if err != nil {
+		return err
+	}
+	return printJSON(win)
+}
+
+func parseRect(s string) (*automation.Rect, error) {
+	parts := strings.Split(s, ",")
+	if len(parts) != 4 {
+		return nil, fmt.Errorf("invalid rect %q (expected x,y,width,height)", s)
+	}
+	var v [4]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil {
+			return nil, fmt.Errorf("invalid rect %q: %w", s, err)
+		}
+		v[i] = n
+	}
+	if v[2] <= 0 || v[3] <= 0 {
+		return nil, fmt.Errorf("rect width and height must be positive")
+	}
+	r := &automation.Rect{Left: int32(v[0]), Top: int32(v[1]), Right: int32(v[0] + v[2]), Bottom: int32(v[1] + v[3])}
+	return r, nil
+}
+
+func cmdScreenshot(e *automation.Engine, args []string) error {
+	fs := newFlagSet("screenshot")
+	wf := &windowFlags{}
+	wf.register(fs)
+	out := fs.String("o", "screenshot.png", "output PNG file")
+	fs.StringVar(out, "out", "screenshot.png", "output PNG file")
+	rectStr := fs.String("rect", "", "screen rect x,y,width,height")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	var hwnd uintptr
+	if !q.Empty() {
+		win, err := e.ResolveWindow(q)
+		if err != nil {
+			return err
+		}
+		hwnd = win.HWND
+	} else {
+		for _, f := range []string{"title", "exact-title", "class", "exe", "pid", "hwnd"} {
+			if f == "exact-title" || f == "title" {
+				if wasFlagSet(fs, f) {
+					return errors.New("use -w/--window or --title/--exe/--class/--pid/--hwnd with a value")
+				}
+			}
+		}
+	}
+	var rect *automation.Rect
+	if *rectStr != "" {
+		rect, err = parseRect(*rectStr)
+		if err != nil {
+			return err
+		}
+	}
+	res, err := e.Screenshot(hwnd, rect, *out)
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func wasFlagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
+func cmdClick(e *automation.Engine, args []string) error {
+	fs := newFlagSet("click")
+	wf := &windowFlags{}
+	wf.register(fs)
+	cf := &controlFlags{}
+	cf.register(fs)
+	x := fs.Int("x", unsetInt, "screen x coordinate")
+	y := fs.Int("y", unsetInt, "screen y coordinate")
+	button := fs.String("button", "left", "mouse button: left, right, middle")
+	double := fs.Bool("double", false, "double click")
+	fg := fs.Bool("foreground", false, "click in the foreground via the queue")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if (*x == unsetInt) != (*y == unsetInt) {
+		return errors.New("--x and --y must be provided together")
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	var hwnd uintptr
+	if !q.Empty() {
+		win, err := e.ResolveWindow(q)
+		if err != nil {
+			return err
+		}
+		hwnd = win.HWND
+	}
+	cq, err := cf.query()
+	if err != nil {
+		return err
+	}
+	opts := automation.ClickOptions{
+		Button:     *button,
+		Double:     *double,
+		Foreground: *fg,
+		X:          optInt32(*x),
+		Y:          optInt32(*y),
+	}
+	res, err := e.Click(context.Background(), hwnd, cq, opts)
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdType(e *automation.Engine, args []string) error {
+	fs := newFlagSet("type")
+	wf := &windowFlags{}
+	wf.register(fs)
+	cf := &controlFlags{}
+	cf.register(fs)
+	text := fs.String("text", "", "text to type")
+	fs.StringVar(text, "t", "", "text to type")
+	appendText := fs.Bool("append", false, "append instead of replacing")
+	submit := fs.Bool("submit", false, "press Enter afterwards")
+	fg := fs.Bool("foreground", false, "force foreground SendInput typing")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if !wasFlagSet(fs, "text") && !wasFlagSet(fs, "t") {
+		return errors.New("--text is required")
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	var hwnd uintptr
+	if !q.Empty() {
+		win, err := e.ResolveWindow(q)
+		if err != nil {
+			return err
+		}
+		hwnd = win.HWND
+	}
+	cq, err := cf.query()
+	if err != nil {
+		return err
+	}
+	res, err := e.TypeText(context.Background(), hwnd, cq, *text, automation.TypeOptions{
+		Append: *appendText, Submit: *submit, Foreground: *fg,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdKey(e *automation.Engine, args []string) error {
+	fs := newFlagSet("key")
+	wf := &windowFlags{}
+	wf.register(fs)
+	cf := &controlFlags{}
+	cf.register(fs)
+	chord := fs.String("chord", "", "key chord, e.g. Enter, Control+A, Alt+F4")
+	fs.StringVar(chord, "key", "", "key chord")
+	fg := fs.Bool("foreground", false, "send keys in the foreground via the queue")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if *chord == "" {
+		return errors.New("--chord is required")
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	var hwnd uintptr
+	if !q.Empty() {
+		win, err := e.ResolveWindow(q)
+		if err != nil {
+			return err
+		}
+		hwnd = win.HWND
+	}
+	cq, err := cf.query()
+	if err != nil {
+		return err
+	}
+	res, err := e.Key(context.Background(), hwnd, cq, *chord, *fg)
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdSetText(e *automation.Engine, args []string) error {
+	fs := newFlagSet("settext")
+	wf := &windowFlags{}
+	wf.register(fs)
+	cf := &controlFlags{}
+	cf.register(fs)
+	text := fs.String("text", "", "new text")
+	fs.StringVar(text, "t", "", "new text")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if !wasFlagSet(fs, "text") && !wasFlagSet(fs, "t") {
+		return errors.New("--text is required")
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	cq, err := cf.query()
+	if err != nil {
+		return err
+	}
+	if cq == nil {
+		return errors.New("a control selector is required (--control/--control-text/--control-class/...)")
+	}
+	res, err := e.SetText(win.HWND, *cq, *text)
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdScroll(e *automation.Engine, args []string) error {
+	fs := newFlagSet("scroll")
+	wf := &windowFlags{}
+	wf.register(fs)
+	delta := fs.Int("delta", -3, "wheel notches (positive = up, negative = down)")
+	x := fs.Int("x", unsetInt, "screen x coordinate")
+	y := fs.Int("y", unsetInt, "screen y coordinate")
+	fg := fs.Bool("foreground", false, "scroll in the foreground via the queue")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if (*x == unsetInt) != (*y == unsetInt) {
+		return errors.New("--x and --y must be provided together")
+	}
+	q, err := wf.query()
+	if err != nil {
+		return err
+	}
+	var hwnd uintptr
+	if !q.Empty() {
+		win, err := e.ResolveWindow(q)
+		if err != nil {
+			return err
+		}
+		hwnd = win.HWND
+	}
+	res, err := e.Scroll(context.Background(), hwnd, automation.ScrollOptions{
+		Delta: int32(*delta), Foreground: *fg, X: optInt32(*x), Y: optInt32(*y),
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdActivate(e *automation.Engine, args []string) error {
+	fs := newFlagSet("activate")
+	wf := &windowFlags{}
+	wf.register(fs)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	res, err := e.WindowState(context.Background(), win.HWND, "activate")
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdState(e *automation.Engine, args []string) error {
+	fs := newFlagSet("state")
+	wf := &windowFlags{}
+	wf.register(fs)
+	action := fs.String("action", "", "show|hide|maximize|minimize|restore|activate|close")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if *action == "" {
+		return errors.New("--action is required")
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	res, err := e.WindowState(context.Background(), win.HWND, *action)
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdMove(e *automation.Engine, args []string) error {
+	fs := newFlagSet("move")
+	wf := &windowFlags{}
+	wf.register(fs)
+	x := fs.Int("x", unsetInt, "new x")
+	y := fs.Int("y", unsetInt, "new y")
+	width := fs.Int("width", unsetInt, "new width")
+	height := fs.Int("height", unsetInt, "new height")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	res, err := e.MoveWindow(win.HWND, optInt32(*x), optInt32(*y), optInt32(*width), optInt32(*height))
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func cmdPin(e *automation.Engine, args []string) error {
+	fs := newFlagSet("pin")
+	wf := &windowFlags{}
+	wf.register(fs)
+	seconds := fs.Int("seconds", 0, "unpin automatically after N seconds (0 = until Ctrl+C)")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	win, err := resolveWindow(e, wf)
+	if err != nil {
+		return err
+	}
+	info, err := e.Pins.Pin(win.HWND)
+	if err != nil {
+		return err
+	}
+	if err := printJSON(info); err != nil {
+		return err
+	}
+	if *seconds > 0 {
+		time.Sleep(time.Duration(*seconds) * time.Second)
+		_ = e.Pins.Unpin()
+		return nil
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	<-sig
+	signal.Stop(sig)
+	return e.Pins.Unpin()
+}
+
+func cmdUnpin(e *automation.Engine, args []string) error {
+	fs := newFlagSet("unpin")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	info, ok := e.Pins.Current()
+	if err := e.Pins.Unpin(); err != nil {
+		return err
+	}
+	return printJSON(map[string]any{"unpinned": ok, "pin": info})
+}
+
+func cmdPins(e *automation.Engine, args []string) error {
+	fs := newFlagSet("pins")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	info, ok := e.Pins.Current()
+	if !ok {
+		return printJSON(nil)
+	}
+	return printJSON(info)
+}
+
+func cmdQueue(e *automation.Engine, args []string) error {
+	fs := newFlagSet("queue")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	st := e.FG.Status()
+	info, ok := e.Pins.Current()
+	var pin any
+	if ok {
+		pin = info
+	}
+	fgWin, fgErr := e.ForegroundWindow()
+	var fg any
+	if fgErr == nil {
+		fg = fgWin
+	}
+	return printJSON(map[string]any{"queue": st, "pinned": pin, "foreground": fg})
+}
