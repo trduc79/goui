@@ -29,9 +29,13 @@ func FindWindow(hwnd uintptr) (uintptr, error) {
 	}
 	var found uintptr
 	w32.EnumTopLevel(func(h uintptr) bool {
-		if strings.EqualFold(w32.ProcessName(w32.WindowPID(h)), "slack.exe") ||
-			strings.Contains(strings.ToLower(w32.ClassName(h)), "chrome_widgetwin") &&
-				strings.Contains(strings.ToLower(w32.WindowCaption(h)), "slack") {
+		process := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
+		title := strings.ToLower(w32.WindowCaption(h))
+		class := strings.ToLower(w32.ClassName(h))
+		if process == "slack.exe" &&
+			(strings.Contains(title, "slack") ||
+				strings.Contains(class, "chrome_widgetwin")) &&
+			w32.IsWindowVisible(h) {
 			found = h
 			return false
 		}
@@ -62,6 +66,22 @@ func (c *Client) snapshot() (uia.Snapshot, error) {
 		return uia.Snapshot{}, errors.New("Slack client is closed")
 	}
 	return c.UIA.Snapshot(c.HWND)
+}
+
+func (c *Client) keepMinimizedForAutomation() func() {
+	if c == nil || c.HWND == 0 || !w32.IsIconic(c.HWND) {
+		return func() {}
+	}
+	foreground := w32.RootWindow(w32.GetForegroundWindow())
+	w32.ShowWindow(c.HWND, w32.SW_SHOWNOACTIVATE)
+	time.Sleep(300 * time.Millisecond)
+	return func() {
+		w32.ShowWindow(c.HWND, w32.SW_SHOWMIN)
+		if foreground != 0 && foreground != w32.RootWindow(c.HWND) &&
+			w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(c.HWND) {
+			_ = w32.EnsureForeground(foreground, time.Second)
+		}
+	}
 }
 
 func (c *Client) expandSidebarSections(snap uia.Snapshot) uia.Snapshot {
@@ -209,6 +229,8 @@ func (c *Client) RestoreView(state View) error {
 }
 
 func (c *Client) Status() (View, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return View{}, err
@@ -218,6 +240,8 @@ func (c *Client) Status() (View, error) {
 }
 
 func (c *Client) Channels() (Sidebar, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return Sidebar{}, err
@@ -249,6 +273,8 @@ func findEntry(entries []sidebarEntry, nameOrID string) (sidebarEntry, error) {
 }
 
 func (c *Client) OpenChannel(nameOrID string) (ChannelMessages, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return ChannelMessages{}, err
@@ -278,6 +304,8 @@ func (c *Client) OpenChannel(nameOrID string) (ChannelMessages, error) {
 }
 
 func (c *Client) ReadChannel(nameOrID string) (ChannelMessages, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return ChannelMessages{}, err
@@ -304,6 +332,8 @@ func (c *Client) ReadChannel(nameOrID string) (ChannelMessages, error) {
 }
 
 func (c *Client) Threads() (ThreadsList, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return ThreadsList{}, err
@@ -343,6 +373,8 @@ func (c *Client) Threads() (ThreadsList, error) {
 }
 
 func (c *Client) OpenThread(rootTS string) (Thread, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return Thread{}, err
@@ -378,6 +410,8 @@ func (c *Client) OpenThread(rootTS string) (Thread, error) {
 }
 
 func (c *Client) ReadThread() (Thread, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return Thread{}, err
@@ -390,6 +424,8 @@ func (c *Client) ReadThread() (Thread, error) {
 }
 
 func (c *Client) ScrollThread(direction string, steps int) (Thread, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return Thread{}, err
@@ -433,6 +469,8 @@ func (c *Client) ScrollThread(direction string, steps int) (Thread, error) {
 }
 
 func (c *Client) Search(query, channelFilter string) (SearchResults, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return SearchResults{}, err
@@ -505,6 +543,8 @@ func (c *Client) Search(query, channelFilter string) (SearchResults, error) {
 // keeps the Slack Desktop main window untouched and does not use foreground
 // mouse or keyboard input.
 func (c *Client) OpenThreadInNewWindow(channelID, rootTS string) (map[string]any, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return nil, err
@@ -559,6 +599,8 @@ func (c *Client) OpenMessageInNewWindow(channelID, messageTS string) (map[string
 }
 
 func (c *Client) OpenSearchResult(index int) (View, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	state, err := c.PrepareInteraction()
 	if err != nil {
 		return View{}, err
@@ -602,6 +644,8 @@ func (c *Client) OpenSearchResult(index int) (View, error) {
 }
 
 func (c *Client) ClearSearch() (View, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
 	snap, err := c.snapshot()
 	if err != nil {
 		return View{}, err

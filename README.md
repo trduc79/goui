@@ -125,6 +125,11 @@ search, or Threads position is preserved. Thread/message "window" operations
 open the Slack permalink in the default browser rather than changing the Slack
 Desktop main window.
 
+Slack status, channel, thread, search, and navigation operations also work when
+Slack is minimized. goui temporarily restores the frame with `SW_SHOWNOACTIVATE`
+for UIA access, then immediately re-minimizes it and restores the previous
+foreground window.
+
 ### OneNote support
 
 ```powershell
