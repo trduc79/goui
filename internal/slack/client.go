@@ -92,6 +92,75 @@ func (c *Client) waitForSnapshot(timeout time.Duration) (uia.Snapshot, error) {
 	return uia.Snapshot{}, lastErr
 }
 
+// PrepareInteraction captures the current Slack view and waits until Slack is
+// no longer active or has been idle for ten seconds.
+func (c *Client) PrepareInteraction() (View, error) {
+	snap, err := c.snapshot()
+	if err != nil {
+		return View{}, err
+	}
+	sb, _ := c.sidebar(snap)
+	state := ParseView(snap, &sb)
+	w32.WaitForSlackIdle(c.HWND, 10*time.Second)
+	return state, nil
+}
+
+// RestoreView attempts to return Slack to the captured channel/thread/search
+// view without sending messages or moving the user's mouse.
+func (c *Client) RestoreView(state View) error {
+	w32.WaitForSlackIdle(c.HWND, 10*time.Second)
+	w32.SendKeyBackground(c.HWND, w32.VK_ESCAPE, false)
+	time.Sleep(150 * time.Millisecond)
+
+	switch state.View {
+	case "channel":
+		if state.Channel != nil && state.Channel.Name != "" {
+			snap, err := c.snapshot()
+			if err == nil {
+				_, entries := c.sidebar(snap)
+				if entry, e := findEntry(entries, state.Channel.Name); e == nil {
+					_ = c.UIA.Invoke(snap.Token, entry.InvokeIndex)
+					time.Sleep(300 * time.Millisecond)
+				}
+			}
+		}
+	case "threads":
+		snap, err := c.snapshot()
+		if err == nil {
+			for i, e := range snap.Elements {
+				if e.Type == "treeitem" && strings.EqualFold(e.Name, "Threads") ||
+					e.Type == "button" && strings.Contains(e.ClassName, "p-channel_sidebar__link") &&
+						strings.EqualFold(e.Name, "Threads") {
+					_ = c.UIA.Invoke(snap.Token, i)
+					time.Sleep(300 * time.Millisecond)
+					break
+				}
+			}
+		}
+	case "search", "search_results":
+		_, _ = c.ClearSearch()
+	}
+
+	if state.ThreadOpen && state.Thread != nil && state.Thread.ChannelName != "" {
+		snap, err := c.snapshot()
+		if err == nil {
+			_, entries := c.sidebar(snap)
+			if entry, e := findEntry(entries, state.Thread.ChannelName); e == nil {
+				_ = c.UIA.Invoke(snap.Token, entry.InvokeIndex)
+				time.Sleep(300 * time.Millisecond)
+			}
+			snap, _ = c.snapshot()
+			for i, e := range snap.Elements {
+				if e.Type == "button" && strings.Contains(e.ClassName, "c-message__reply_count") {
+					_ = c.UIA.Expand(snap.Token, i, true)
+					break
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Client) Status() (View, error) {
 	snap, err := c.snapshot()
 	if err != nil {
@@ -132,6 +201,11 @@ func findEntry(entries []sidebarEntry, nameOrID string) (sidebarEntry, error) {
 }
 
 func (c *Client) OpenChannel(nameOrID string) (ChannelMessages, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return ChannelMessages{}, err
+	}
+	defer c.RestoreView(state)
 	snap, err := c.snapshot()
 	if err != nil {
 		return ChannelMessages{}, err
@@ -179,6 +253,11 @@ func (c *Client) ReadChannel(nameOrID string) (ChannelMessages, error) {
 }
 
 func (c *Client) Threads() (ThreadsList, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return ThreadsList{}, err
+	}
+	defer c.RestoreView(state)
 	snap, err := c.snapshot()
 	if err != nil {
 		return ThreadsList{}, err
@@ -209,6 +288,11 @@ func (c *Client) Threads() (ThreadsList, error) {
 }
 
 func (c *Client) OpenThread(rootTS string) (Thread, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return Thread{}, err
+	}
+	defer c.RestoreView(state)
 	snap, err := c.snapshot()
 	if err != nil {
 		return Thread{}, err
@@ -245,6 +329,11 @@ func (c *Client) ReadThread() (Thread, error) {
 }
 
 func (c *Client) ScrollThread(direction string, steps int) (Thread, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return Thread{}, err
+	}
+	defer c.RestoreView(state)
 	if steps <= 0 {
 		steps = 1
 	}
@@ -283,6 +372,11 @@ func (c *Client) ScrollThread(direction string, steps int) (Thread, error) {
 }
 
 func (c *Client) Search(query, channelFilter string) (SearchResults, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return SearchResults{}, err
+	}
+	defer c.RestoreView(state)
 	snap, err := c.snapshot()
 	if err != nil {
 		return SearchResults{}, err
@@ -346,7 +440,69 @@ func (c *Client) Search(query, channelFilter string) (SearchResults, error) {
 	return ParseSearchResults(snap.Elements, query, effective, channelFilter), nil
 }
 
+// OpenThreadInNewWindow opens a Slack permalink in the default browser. This
+// keeps the Slack Desktop main window untouched and does not use foreground
+// mouse or keyboard input.
+func (c *Client) OpenThreadInNewWindow(channelID, rootTS string) (map[string]any, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return nil, err
+	}
+	defer c.RestoreView(state)
+
+	snap, err := c.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	if channelID == "" && state.Channel != nil {
+		channelID = state.Channel.ID
+	}
+	if channelID == "" && state.Thread != nil {
+		channelID = state.Thread.ChannelID
+	}
+	if rootTS == "" && state.Thread != nil {
+		rootTS = state.Thread.RootTS
+	}
+	if channelID == "" || rootTS == "" {
+		return nil, errors.New("channel ID and message/thread timestamp are required")
+	}
+
+	host := "app.slack.com"
+	for _, e := range snap.Elements {
+		name := strings.TrimSpace(e.Name)
+		if strings.HasPrefix(name, "https://") {
+			rest := strings.TrimPrefix(name, "https://")
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				host = rest[:slash]
+				if strings.HasSuffix(host, ".slack.com") {
+					break
+				}
+			}
+		}
+	}
+	permalink := fmt.Sprintf("https://%s/archives/%s/p%s", host, channelID, strings.ReplaceAll(rootTS, ".", ""))
+	if err := w32.OpenURL(permalink); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"opened":     true,
+		"permalink":  permalink,
+		"channel_id": channelID,
+		"thread_ts":  rootTS,
+	}, nil
+}
+
+// OpenMessageInNewWindow opens an individual message permalink in the default browser.
+func (c *Client) OpenMessageInNewWindow(channelID, messageTS string) (map[string]any, error) {
+	return c.OpenThreadInNewWindow(channelID, messageTS)
+}
+
 func (c *Client) OpenSearchResult(index int) (View, error) {
+	state, err := c.PrepareInteraction()
+	if err != nil {
+		return View{}, err
+	}
+	defer c.RestoreView(state)
 	snap, err := c.snapshot()
 	if err != nil {
 		return View{}, err

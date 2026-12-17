@@ -65,8 +65,8 @@ func TestServeProtocol(t *testing.T) {
 	}
 
 	tools, _ := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 28 {
-		t.Errorf("got %d tools, want 28", len(tools))
+	if len(tools) != 30 {
+		t.Errorf("got %d tools, want 30", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tv := range tools {
@@ -84,6 +84,11 @@ func TestServeProtocol(t *testing.T) {
 	for _, want := range []string{"goui_slack_status", "goui_slack_channels", "goui_slack_open_channel", "goui_slack_read_channel", "goui_slack_threads", "goui_slack_open_thread", "goui_slack_read_thread", "goui_slack_scroll_thread", "goui_slack_search", "goui_slack_open_search_result", "goui_slack_clear_search"} {
 		if !names[want] {
 			t.Errorf("missing Slack tool %s", want)
+		}
+	}
+	for _, want := range []string{"goui_slack_open_thread_window", "goui_slack_open_message_window"} {
+		if !names[want] {
+			t.Errorf("missing Slack window tool %s", want)
 		}
 	}
 

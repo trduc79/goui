@@ -421,6 +421,7 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 				"goui_click / goui_type / goui_set_text / goui_key / goui_scroll -> verify with goui_screenshot or goui_controls again. " +
 				"For Slack Desktop, prefer goui_slack_status or goui_slack_channels, then goui_slack_open_channel, goui_slack_read_channel, goui_slack_threads, goui_slack_open_thread, goui_slack_scroll_thread and goui_slack_search. " +
 				"Slack tools use UI Automation patterns in the background and must not send messages or composer text. " +
+				"Mutating Slack tools wait for the Slack window to be inactive or idle for 10 seconds, capture the current view, and restore it afterward; new-window tools open Slack permalinks in the default browser instead of changing Slack Desktop. " +
 				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
 				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
 				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +

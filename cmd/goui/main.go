@@ -114,7 +114,8 @@ AI / MCP:
   mcp                          run the MCP stdio server (tools are prefixed goui_)
   slack <subcommand>           Slack Desktop UIA actions: status, channels,
                                open, read, threads, open-thread, scroll-thread,
-                               read-thread, search, open-result, clear-search
+                               read-thread, open-thread-window,
+                               open-message-window, search, open-result, clear-search
 
 Other:
   version | --version          print version and commit
@@ -389,6 +390,8 @@ func cmdSlack(args []string) error {
 	fs.StringVar(&name, "name", "", "channel name or ID")
 	var root string
 	fs.StringVar(&root, "root-ts", "", "thread root timestamp")
+	var messageTS string
+	fs.StringVar(&messageTS, "message-ts", "", "individual message timestamp")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
@@ -443,6 +446,18 @@ func cmdSlack(args []string) error {
 		return printJSON(v)
 	case "read-thread":
 		v, err := client.ReadThread()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open-thread-window":
+		v, err := client.OpenThreadInNewWindow(channel, root)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open-message-window":
+		v, err := client.OpenMessageInNewWindow(channel, messageTS)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,7 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
 
 	procEnumWindows              = user32.NewProc("EnumWindows")
 	procEnumChildWindows         = user32.NewProc("EnumChildWindows")
@@ -50,6 +52,7 @@ var (
 	procSendMessageTimeoutW      = user32.NewProc("SendMessageTimeoutW")
 	procGetCursorPos             = user32.NewProc("GetCursorPos")
 	procSetCursorPos             = user32.NewProc("SetCursorPos")
+	procGetAsyncKeyState         = user32.NewProc("GetAsyncKeyState")
 	procMapVirtualKeyW           = user32.NewProc("MapVirtualKeyW")
 	procKeybdEvent               = user32.NewProc("keybd_event")
 	procSendInput                = user32.NewProc("SendInput")
@@ -65,6 +68,7 @@ var (
 	procGetWindowDC              = user32.NewProc("GetWindowDC")
 	procReleaseDC                = user32.NewProc("ReleaseDC")
 	procPrintWindow              = user32.NewProc("PrintWindow")
+	procShellExecuteW            = shell32.NewProc("ShellExecuteW")
 
 	procGetCurrentThreadID         = kernel32.NewProc("GetCurrentThreadId")
 	procOpenProcess                = kernel32.NewProc("OpenProcess")
@@ -481,6 +485,60 @@ func CursorPos() (POINT, error) {
 		return p, errors.New("GetCursorPos failed")
 	}
 	return p, nil
+}
+
+// WaitForSlackIdle waits until Slack is no longer foreground or until no
+// mouse or keyboard activity has been observed for timeout.
+func WaitForSlackIdle(hwnd uintptr, timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	root := RootWindow(hwnd)
+	lastPos, _ := CursorPos()
+	idleSince := time.Now()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		fg := GetForegroundWindow()
+		if fg == 0 || RootWindow(fg) != root {
+			return
+		}
+		pos, err := CursorPos()
+		if err == nil && (pos.X != lastPos.X || pos.Y != lastPos.Y) {
+			lastPos = pos
+			idleSince = time.Now()
+		}
+		keyDown := false
+		for vk := uintptr(8); vk <= 0x5F; vk++ {
+			r, _, _ := procGetAsyncKeyState.Call(vk)
+			if r&0x8000 != 0 {
+				keyDown = true
+				break
+			}
+		}
+		if keyDown {
+			idleSince = time.Now()
+		}
+		if time.Since(idleSince) >= timeout {
+			return
+		}
+		<-ticker.C
+	}
+}
+
+// OpenURL opens an external URL with the default Windows shell handler.
+func OpenURL(url string) error {
+	u16, err := syscall.UTF16PtrFromString(url)
+	if err != nil {
+		return err
+	}
+	r, _, callErr := procShellExecuteW.Call(0, 0, uintptr(unsafe.Pointer(u16)), 0, 0, 1)
+	runtime.KeepAlive(u16)
+	if r <= 32 {
+		return fmt.Errorf("ShellExecuteW(%q) failed: %v", url, callErr)
+	}
+	return nil
 }
 
 func SetCursorPos(x, y int32) bool {

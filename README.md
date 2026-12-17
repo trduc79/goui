@@ -106,6 +106,8 @@ goui slack scroll-thread --direction up --steps 3
 goui slack search --query "lakehouse-flow#741" --channel data-incidents
 goui slack open-result --index 1
 goui slack clear-search
+goui slack open-thread-window --channel C0... --root-ts 1234567890.123456
+goui slack open-message-window --channel C0... --message-ts 1234567890.123456
 ```
 
 Slack actions use UIA Invoke/Value/Expand/ScrollItem patterns and do not type
@@ -113,6 +115,13 @@ into the Slack composer or send messages. Sidebar/channel navigation can mark
 unread items read, so agents should prefer already-read channels and restore the
 workspace or Threads view afterward. `goui_slack_clear_search` also attempts
 Back in history as a recovery fallback for a stuck Slack search page.
+
+Slack navigation waits until the Slack window is no longer active or has been
+idle for 10 seconds. Before a mutating UIA operation, goui captures the current
+Slack view and attempts to restore it afterward, so the user's channel, thread,
+search, or Threads position is preserved. Thread/message "window" operations
+open the Slack permalink in the default browser rather than changing the Slack
+Desktop main window.
 
 ## Build
 
@@ -307,6 +316,8 @@ Tools (all prefixed `goui_`):
 | `goui_slack_search` | Set Slack search query and return structured results |
 | `goui_slack_open_search_result` | Invoke a search result |
 | `goui_slack_clear_search` | Clear search and recover to workspace via history fallback |
+| `goui_slack_open_thread_window` | Open a Slack thread permalink in a browser window |
+| `goui_slack_open_message_window` | Open an individual Slack message permalink in a browser window |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on

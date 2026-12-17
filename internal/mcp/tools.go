@@ -12,6 +12,48 @@ import (
 func tools(e *automation.Engine) []tool {
 	ts := []tool{
 		{
+			Name:        "goui_slack_open_thread_window",
+			Description: "Open a Slack thread permalink in the default browser/new window without changing or taking focus from the Slack Desktop main window.",
+			InputSchema: schema(map[string]any{
+				"hwnd":    desc(pAnyID, "Optional Slack window handle."),
+				"channel": desc(pStr, "Optional Slack channel ID."),
+				"root_ts": desc(pStr, "Optional thread root timestamp."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenThreadInNewWindow(a.str("channel"), a.str("root_ts"))
+			},
+		},
+		{
+			Name:        "goui_slack_open_message_window",
+			Description: "Open an individual Slack message permalink in the default browser/new window without changing the Slack Desktop main window.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Slack window handle."),
+				"channel":    desc(pStr, "Optional Slack channel ID."),
+				"message_ts": desc(pStr, "Message timestamp."),
+			}, "message_ts"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := slack.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.OpenMessageInNewWindow(a.str("channel"), a.str("message_ts"))
+			},
+		},
+		{
 			Name:        "goui_slack_status",
 			Description: "Get the current Slack Desktop UIA view, workspace, channel, thread, search state, and window metadata.",
 			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Slack window handle.")}),
