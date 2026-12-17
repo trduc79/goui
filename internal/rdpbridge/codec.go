@@ -48,13 +48,22 @@ const (
 
 var errTruncated = errors.New("rdpbridge: truncated message")
 
-// Hello is the helper's opening message: who and where it is, and which
-// carriers/capabilities it can offer. Caps is a bitset the caller defines.
+// Hello is the helper's opening message: who and where it is, which
+// carriers/capabilities it can offer, and a random session Token. Caps is a
+// bitset the caller defines.
 type Hello struct {
-	Host string
-	User string
-	Caps uint16
-	Ver  uint8
+	Host  string
+	User  string
+	Caps  uint16
+	Ver   uint8
+	Token string
+}
+
+// HelloAck is the host's reply. Echoing Token back - over the AEAD-encrypted
+// link - proves the host holds the shared key and binds the session id.
+type HelloAck struct {
+	Nonce uint32
+	Token string
 }
 
 // Exec is one command for the in-session helper. Arg carries the single string
@@ -79,6 +88,15 @@ func (m Hello) Encode() []byte {
 	b = binary.LittleEndian.AppendUint16(b, m.Caps)
 	b = appendStr(b, m.Host)
 	b = appendStr(b, m.User)
+	b = appendStr(b, m.Token)
+	return b
+}
+
+// Encode returns the compact wire form of a HelloAck.
+func (m HelloAck) Encode() []byte {
+	b := []byte{OpHelloAck}
+	b = binary.AppendUvarint(b, uint64(m.Nonce))
+	b = appendStr(b, m.Token)
 	return b
 }
 
@@ -123,7 +141,20 @@ func DecodeHello(msg []byte) (Hello, error) {
 	h.Caps = r.uint16()
 	h.Host = r.str()
 	h.User = r.str()
+	h.Token = r.str()
 	return h, r.err
+}
+
+// DecodeHelloAck parses a HelloAck produced by HelloAck.Encode.
+func DecodeHelloAck(msg []byte) (HelloAck, error) {
+	r := reader{b: msg}
+	if op, _ := r.byte(); op != OpHelloAck {
+		return HelloAck{}, errors.New("rdpbridge: not a hello_ack")
+	}
+	var a HelloAck
+	a.Nonce = uint32(r.uvarint())
+	a.Token = r.str()
+	return a, r.err
 }
 
 // DecodeExec parses an Exec produced by Exec.Encode.
