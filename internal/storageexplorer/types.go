@@ -77,3 +77,23 @@ type LeaseResult struct {
 	Prompt      *Prompt `json:"prompt,omitempty"`
 	Message     string  `json:"message,omitempty"`
 }
+
+// TreeItem is one entry found by Tree.
+type TreeItem struct {
+	Path         string `json:"path"` // container-relative path
+	Name         string `json:"name"`
+	Kind         string `json:"kind,omitempty"`
+	Dir          bool   `json:"dir,omitempty"`
+	LastModified string `json:"last_modified,omitempty"`
+	AccessTier   string `json:"access_tier,omitempty"`
+}
+
+// TreeResult is a recursive listing under a path.
+type TreeResult struct {
+	StartPath          string     `json:"start_path"`
+	EndPath            string     `json:"end_path,omitempty"`
+	Items              []TreeItem `json:"items"`
+	DirectoriesVisited int        `json:"directories_visited"`
+	Truncated          bool       `json:"truncated,omitempty"`
+	Restored           bool       `json:"restored"`
+}

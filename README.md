@@ -233,6 +233,8 @@ goui storageexplorer filter --prefix sites::finance2
 goui storageexplorer sort --order desc --limit 10
 goui storageexplorer break-lease --blob "path/to/file.csv"        # availability check
 goui storageexplorer break-lease --blob "path/to/file.csv" --confirm  # actually break
+goui storageexplorer navigate --path sharepoint-mirror/write
+goui storageexplorer tree --path sharepoint-mirror [--depth 3] [--limit 500]
 ```
 
 `status` reports the selected resource-tree node, the active tab, the Blob
@@ -257,6 +259,29 @@ Lease item: without `--confirm` it only reports whether the action is
 available (a disabled item means the blob has no active lease) and dismisses
 the menu. With `--confirm` it invokes Break Lease and answers the app's
 confirmation dialog. The user must have agreed to breaking the lease first.
+
+`navigate` types a path into the Blob Explorer address bar and waits for the
+breadcrumb to match. `tree` walks everything under a path (empty = current
+directory) depth-first, opening directory rows, and returns each entry with
+its full path, kind, last modified and access tier; the original path is
+restored afterwards. `--depth` limits descent (-1 = all) and `--limit`
+(default 500, `0` = all) caps the result; the same limit semantics apply to
+`blobs` and `nodes`.
+
+Assumptions in the tree/navigate implementation (not fully live-verified):
+
+- Directory rows are opened by invoking the row element with the UIA Invoke
+  pattern. The container used during development had no directory rows, so
+  recursion below the current level is covered by unit tests with fixtures,
+  not by a live walk.
+- The address bar accepts the breadcrumb path text; suffix paths are matched
+  as a suffix of the resulting breadcrumb. Only navigating to the current
+  path was verified live.
+- Per-row metadata is limited to the grid's default columns (name, kind, last
+  modified, access tier). Size, content type or lease status would require
+  changing the app's column layout, which goui does not do.
+- Directory rows are assumed to use kind `directory` or `folder`; both are
+  treated as directories.
 
 Storage Explorer operations are read-focused except `break-lease --confirm`:
 they never delete, upload or edit storage resources, and they use only UIA
@@ -507,6 +532,8 @@ Tools (all prefixed `goui_`):
 | `goui_storageexplorer_filter_blobs` | Set the Blob Explorer prefix filter |
 | `goui_storageexplorer_sort_blobs` | Sort by Last Modified (desc default) |
 | `goui_storageexplorer_break_lease` | Check or (with confirm) break a blob lease |
+| `goui_storageexplorer_navigate` | Type a path into the Blob Explorer address bar |
+| `goui_storageexplorer_tree` | Recursive folder/file listing with metadata |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on

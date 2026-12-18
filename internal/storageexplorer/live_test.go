@@ -5,6 +5,7 @@ package storageexplorer
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -125,6 +126,40 @@ func TestLiveOpenContainerCurrent(t *testing.T) {
 	logJSON(t, "container", res)
 	if res.ActiveTab == "" {
 		t.Error("no active tab detected")
+	}
+}
+
+func TestLiveNavigateCurrent(t *testing.T) {
+	c := liveClient(t)
+	cur, err := c.CurrentPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur == "" {
+		t.Skip("no Blob Explorer path")
+	}
+	got, err := c.Navigate(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logJSON(t, "navigated", got)
+	if !strings.EqualFold(strings.Trim(got, "/"), strings.Trim(cur, "/")) {
+		t.Errorf("path = %q, want %q", got, cur)
+	}
+}
+
+func TestLiveTreeCurrent(t *testing.T) {
+	c := liveClient(t)
+	res, err := c.Tree("", 0, 10) // current directory only
+	if err != nil {
+		t.Fatal(err)
+	}
+	logJSON(t, "tree", res)
+	if len(res.Items) == 0 {
+		t.Error("no items listed")
+	}
+	if !res.Restored {
+		t.Error("path not restored")
 	}
 }
 
