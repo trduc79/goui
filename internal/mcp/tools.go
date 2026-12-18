@@ -468,7 +468,7 @@ func tools(e *automation.Engine) []tool {
 			Name:        "goui_storageexplorer_nodes",
 			Description: "List the Azure Storage Explorer resource tree (accounts, containers, subscriptions) with depth, detail, selection and offscreen state.",
 			InputSchema: schema(mergeProps(map[string]any{"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle.")}, map[string]any{
-				"limit": desc(pInt, "Maximum nodes to return (default 0 = all)."),
+				"limit": desc(pInt, "Maximum nodes to return (default 500, 0 = all)."),
 			})),
 			run: func(a args) (any, error) {
 				hwnd, _, err := hwndArg(a, "hwnd")
@@ -484,7 +484,7 @@ func tools(e *automation.Engine) []tool {
 				if err != nil {
 					return nil, err
 				}
-				if limit := int(a.num("limit", 0)); limit > 0 && len(nodes) > limit {
+				if limit := int(a.num("limit", 500)); limit > 0 && len(nodes) > limit {
 					nodes = nodes[:limit]
 				}
 				return nodes, nil
@@ -533,7 +533,7 @@ func tools(e *automation.Engine) []tool {
 			InputSchema: schema(map[string]any{
 				"hwnd":   desc(pAnyID, "Optional Azure Storage Explorer window handle."),
 				"filter": desc(pStr, "Optional blob name substring."),
-				"limit":  desc(pInt, "Maximum rows to return (default 0 = all)."),
+				"limit":  desc(pInt, "Maximum rows to return (default 500, 0 = all)."),
 			}),
 			run: func(a args) (any, error) {
 				hwnd, _, err := hwndArg(a, "hwnd")
@@ -545,7 +545,7 @@ func tools(e *automation.Engine) []tool {
 					return nil, err
 				}
 				defer c.Close()
-				return c.Blobs(a.str("filter"), int(a.num("limit", 0)))
+				return c.Blobs(a.str("filter"), int(a.num("limit", 500)))
 			},
 		},
 		{
@@ -594,7 +594,7 @@ func tools(e *automation.Engine) []tool {
 			InputSchema: schema(map[string]any{
 				"hwnd":  desc(pAnyID, "Optional Azure Storage Explorer window handle."),
 				"order": desc(pStr, "desc (default) or asc."),
-				"limit": desc(pInt, "Maximum rows to return (default 0 = all)."),
+				"limit": desc(pInt, "Maximum rows to return (default 500, 0 = all)."),
 			}),
 			run: func(a args) (any, error) {
 				hwnd, _, err := hwndArg(a, "hwnd")
@@ -607,7 +607,7 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				descending := a.str("order") != "asc"
-				return c.SortBlobs(descending, int(a.num("limit", 0)))
+				return c.SortBlobs(descending, int(a.num("limit", 500)))
 			},
 		},
 		{
@@ -630,6 +630,53 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.BreakLease(a.str("blob"), a.boolean("confirm"))
+			},
+		},
+		{
+			Name:        "goui_storageexplorer_navigate",
+			Description: "Type a path into the Blob Explorer address bar and wait until it opens. The path may be a suffix of the breadcrumb (e.g. a container/subdirectory).",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"path": desc(pStr, "Blob Explorer path (suffix of container/…/directory)."),
+			}, "path"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				p, err := c.Navigate(a.str("path"))
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"path": p}, nil
+			},
+		},
+		{
+			Name: "goui_storageexplorer_tree",
+			Description: "Recursively list all folders/files under a Blob Explorer path with metadata (kind, last modified, access tier, full path). " +
+				"The original path is restored afterwards. Depth-first walk; directories are opened by invoking their grid row.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Azure Storage Explorer window handle."),
+				"path":  desc(pStr, "Path suffix to start from (empty = current directory)."),
+				"depth": desc(pInt, "Maximum directory depth (-1 = all, default)."),
+				"limit": desc(pInt, "Maximum items (default 500, 0 = all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := storageexplorer.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Tree(a.str("path"), int(a.num("depth", -1)), int(a.num("limit", 500)))
 			},
 		},
 		{

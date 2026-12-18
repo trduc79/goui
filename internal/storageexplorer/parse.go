@@ -381,3 +381,69 @@ func addUniqueStrings(list []string, s string) []string {
 	}
 	return append(list, s)
 }
+
+func joinPath(base, name string) string {
+	base = strings.Trim(strings.TrimSpace(base), "/")
+	name = strings.Trim(strings.TrimSpace(name), "/")
+	switch {
+	case base == "":
+		return name
+	case name == "":
+		return base
+	}
+	return base + "/" + name
+}
+
+func isDirKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "directory", "folder", "dir":
+		return true
+	}
+	return false
+}
+
+// walk lists start and every directory below it depth-first. maxDepth is the
+// maximum number of directory levels to descend (-1 = unlimited); limit caps
+// the number of items (0 = unlimited). list returns the rows of one directory.
+func walk(start string, maxDepth, limit int, list func(string) ([]Blob, error)) TreeResult {
+	res := TreeResult{StartPath: start, Items: []TreeItem{}}
+	visited := map[string]bool{}
+	var visit func(path string, depth int)
+	visit = func(path string, depth int) {
+		if visited[path] {
+			return
+		}
+		visited[path] = true
+		res.DirectoriesVisited++
+		rows, err := list(path)
+		if err != nil {
+			return
+		}
+		for _, b := range rows {
+			if strings.TrimSpace(b.Name) == "" {
+				continue
+			}
+			item := TreeItem{
+				Path:         joinPath(path, b.Name),
+				Name:         b.Name,
+				Kind:         b.Kind,
+				Dir:          isDirKind(b.Kind),
+				LastModified: b.LastModified,
+				AccessTier:   b.AccessTier,
+			}
+			res.Items = append(res.Items, item)
+			if limit > 0 && len(res.Items) >= limit {
+				res.Truncated = true
+				return
+			}
+			if item.Dir && (maxDepth < 0 || depth < maxDepth) {
+				visit(item.Path, depth+1)
+				if res.Truncated {
+					return
+				}
+			}
+		}
+	}
+	visit(start, 0)
+	return res
+}

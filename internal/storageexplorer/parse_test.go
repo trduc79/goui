@@ -3,6 +3,7 @@
 package storageexplorer
 
 import (
+	"os"
 	"testing"
 
 	"goui/internal/uia"
@@ -94,5 +95,67 @@ func TestParseBlobPathAndTab(t *testing.T) {
 	}
 	if tab := activeTab(elems); tab != "sharepoint-mirror" {
 		t.Fatalf("tab = %q", tab)
+	}
+}
+
+func TestJoinPath(t *testing.T) {
+	tests := [][3]string{
+		{"", "a", "a"},
+		{"c", "a", "c/a"},
+		{"c/", "/a", "c/a"},
+		{"c", "", "c"},
+	}
+	for _, tt := range tests {
+		if got := joinPath(tt[0], tt[1]); got != tt[2] {
+			t.Errorf("joinPath(%q, %q) = %q, want %q", tt[0], tt[1], got, tt[2])
+		}
+	}
+}
+
+func TestWalk(t *testing.T) {
+	tree := map[string][]Blob{
+		"c": {
+			{Name: "a.txt", Kind: "blob", LastModified: "2026-01-01 1:00"},
+			{Name: "dir1", Kind: "directory"},
+			{Name: "b.txt", Kind: "blob"},
+		},
+		"c/dir1": {
+			{Name: "nested.txt", Kind: "blob", AccessTier: "Hot"},
+			{Name: "dir2", Kind: "directory"},
+		},
+		"c/dir1/dir2": {{Name: "deep.txt", Kind: "blob"}},
+	}
+	list := func(p string) ([]Blob, error) { return tree[p], nil }
+
+	res := walk("c", -1, 0, list)
+	want := []string{"c/a.txt", "c/dir1", "c/dir1/nested.txt", "c/dir1/dir2", "c/dir1/dir2/deep.txt", "c/b.txt"}
+	if len(res.Items) != len(want) {
+		t.Fatalf("items = %+v", res.Items)
+	}
+	for i, w := range want {
+		if res.Items[i].Path != w {
+			t.Errorf("item %d = %q, want %q", i, res.Items[i].Path, w)
+		}
+	}
+	if res.DirectoriesVisited != 3 || res.Truncated {
+		t.Fatalf("visited=%d truncated=%v", res.DirectoriesVisited, res.Truncated)
+	}
+	if res.Items[2].AccessTier != "Hot" || !res.Items[1].Dir {
+		t.Errorf("metadata missing: %+v", res.Items[2])
+	}
+
+	res = walk("c", 0, 0, list) // no descent
+	if len(res.Items) != 3 || res.DirectoriesVisited != 1 {
+		t.Fatalf("depth 0: items=%d visited=%d", len(res.Items), res.DirectoriesVisited)
+	}
+
+	res = walk("c", -1, 2, list) // truncation
+	if len(res.Items) != 2 || !res.Truncated {
+		t.Fatalf("limit: items=%d truncated=%v", len(res.Items), res.Truncated)
+	}
+
+	res = walk("c", -1, 0, func(p string) ([]Blob, error) { return nil, os.ErrNotExist })
+	if len(res.Items) != 0 || res.DirectoriesVisited != 1 {
+		t.Fatalf("error handling: %+v", res)
 	}
 }

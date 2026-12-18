@@ -256,6 +256,133 @@ func (c *Client) OpenContainer(nameOrID string) (ContainerResult, error) {
 	return res, nil
 }
 
+// CurrentPath returns the Blob Explorer breadcrumb path (container/.../dir).
+func (c *Client) CurrentPath() (string, error) {
+	snap, err := c.snapshot()
+	if err != nil {
+		return "", err
+	}
+	return parseBlobPath(snap.Elements), nil
+}
+
+// Navigate types path into the Blob Explorer address bar and waits until the
+// breadcrumb matches (exactly or as a suffix). It restores a minimized window
+// while working.
+func (c *Client) Navigate(path string) (string, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+	return c.navigate(path)
+}
+
+func (c *Client) navigate(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return c.CurrentPath()
+	}
+	snap, err := c.snapshot()
+	if err != nil {
+		return "", err
+	}
+	barIdx := -1
+	for i, e := range snap.Elements {
+		if e.Type == "button" && e.Name == "address bar" {
+			barIdx = i
+			break
+		}
+	}
+	if barIdx < 0 {
+		return "", errors.New("Blob Explorer address bar not found")
+	}
+	editIdx := -1
+	var edit uia.Element
+	for j := barIdx + 1; j < len(snap.Elements) && j < barIdx+30; j++ {
+		if snap.Elements[j].Type == "edit" {
+			editIdx, edit = j, snap.Elements[j]
+			break
+		}
+	}
+	if editIdx < 0 {
+		return "", errors.New("Blob Explorer address edit not found")
+	}
+	pt := w32.POINT{X: edit.Rect.X + 20, Y: edit.Rect.Y + edit.Rect.Height/2}
+	pos, err := w32.ScreenToClient(c.HWND, pt)
+	if err != nil {
+		return "", err
+	}
+	if err := w32.PostMouseClick(c.HWND, pos.X, pos.Y, "left", false); err != nil {
+		return "", err
+	}
+	time.Sleep(250 * time.Millisecond)
+	for i := 0; i < 120; i++ {
+		_ = w32.SendKeyBackground(c.HWND, w32.VK_BACK, false)
+	}
+	if err := w32.PostText(c.HWND, path, true); err != nil {
+		return "", err
+	}
+	want := strings.ToLower(strings.Trim(path, "/"))
+	deadline := time.Now().Add(12 * time.Second)
+	current := ""
+	for time.Now().Before(deadline) {
+		time.Sleep(400 * time.Millisecond)
+		if snap, err = c.snapshot(); err != nil {
+			continue
+		}
+		current = parseBlobPath(snap.Elements)
+		cur := strings.ToLower(strings.Trim(current, "/"))
+		if cur == want || strings.HasSuffix(cur, "/"+want) || (want != "" && strings.HasSuffix(want, cur)) {
+			return current, nil
+		}
+	}
+	return current, fmt.Errorf("path %q did not open (current %q)", path, current)
+}
+
+// Tree lists everything under path recursively (path is a suffix of the Blob
+// Explorer path; empty means the current directory). maxDepth limits directory
+// descent (-1 = unlimited) and limit caps items (0 = unlimited). The original
+// path is restored afterwards.
+func (c *Client) Tree(path string, maxDepth, limit int) (TreeResult, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+	orig, err := c.CurrentPath()
+	if err != nil {
+		return TreeResult{}, err
+	}
+	start := orig
+	if strings.TrimSpace(path) != "" {
+		if start, err = c.navigate(path); err != nil {
+			return TreeResult{}, err
+		}
+	}
+	cache := map[string][]Blob{}
+	list := func(p string) ([]Blob, error) {
+		if rows, ok := cache[p]; ok {
+			return rows, nil
+		}
+		if cur, _ := c.CurrentPath(); !strings.EqualFold(cur, p) {
+			if _, err := c.navigate(p); err != nil {
+				return nil, err
+			}
+		}
+		snap, err := c.snapshot()
+		if err != nil {
+			return nil, err
+		}
+		rows := parseBlobs(snap.Elements)
+		cache[p] = rows
+		return rows, nil
+	}
+	res := walk(start, maxDepth, limit, list)
+	res.EndPath, _ = c.CurrentPath()
+	if !strings.EqualFold(orig, res.EndPath) {
+		if _, err := c.navigate(orig); err == nil {
+			res.Restored = true
+		}
+	} else {
+		res.Restored = true
+	}
+	return res, nil
+}
+
 // SetFilter sets the Blob Explorer prefix filter (case-sensitive) by focusing
 // the filter box and typing into it, then returns the matching rows. An empty
 // prefix clears the filter. The app filters on typed input, not on a

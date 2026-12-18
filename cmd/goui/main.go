@@ -125,7 +125,8 @@ AI / MCP:
   windowsapp <subcommand>      Windows App (Windows 365/AVD) actions: status,
                                devices, open, connect
   storageexplorer <subcommand> Azure Storage Explorer actions: status, nodes,
-                               select, properties, blobs
+                               select, properties, blobs, open-container,
+                               navigate, tree, filter, sort, break-lease
   onenote <subcommand>         OneNote UIA actions: status, open, read, write
 
 Other:
@@ -709,8 +710,8 @@ func cmdStorageExplorer(args []string) error {
 		return errors.New("usage: goui storageexplorer <status|nodes|select|properties|blobs|open-container|filter|sort|break-lease> [options]")
 	}
 	var hwnd uint64
-	var node, filter, prefix, order, blob string
-	var limit int
+	var node, filter, prefix, order, blob, path string
+	var limit, depth int
 	var confirm bool
 	sub := args[0]
 	rest := args[1:]
@@ -721,7 +722,9 @@ func cmdStorageExplorer(args []string) error {
 	fs.StringVar(&prefix, "prefix", "", "Blob Explorer prefix filter (case-sensitive; empty clears)")
 	fs.StringVar(&order, "order", "desc", "sort order for Last Modified: desc or asc")
 	fs.StringVar(&blob, "blob", "", "blob name")
-	fs.IntVar(&limit, "limit", 0, "maximum results (0 = all)")
+	fs.StringVar(&path, "path", "", "Blob Explorer path suffix")
+	fs.IntVar(&limit, "limit", 500, "maximum results (0 = all)")
+	fs.IntVar(&depth, "depth", -1, "maximum directory depth for tree (-1 = all)")
 	fs.BoolVar(&confirm, "confirm", false, "confirm a destructive action (break lease)")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
@@ -765,6 +768,21 @@ func cmdStorageExplorer(args []string) error {
 		return printJSON(v)
 	case "blobs":
 		v, err := client.Blobs(filter, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "navigate":
+		if path == "" {
+			return errors.New("--path is required")
+		}
+		v, err := client.Navigate(path)
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]any{"path": v})
+	case "tree":
+		v, err := client.Tree(path, depth, limit)
 		if err != nil {
 			return err
 		}
