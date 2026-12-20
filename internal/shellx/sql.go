@@ -266,7 +266,7 @@ type sqlTokenState struct {
 // SQL runs one read-only SELECT.
 func (s *Service) SQL(ctx context.Context, arg string) ([]byte, error) {
 	t0 := time.Now()
-	ent := auditEntry{Op: "sql", Family: "sql", ArgsSHA: sha(arg)}
+	ent := auditEntry{Op: "sql", Family: "sql", ArgsSHA: argSHA(ctx, arg)}
 	var req shellreq.SQLReq
 	var err error
 	var out []byte

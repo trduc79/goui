@@ -78,7 +78,7 @@ var psPolicyRe = regexp.MustCompile(`(?i)running scripts is disabled|is not digi
 // PS runs one PowerShell script as the helper's user.
 func (s *Service) PS(ctx context.Context, arg string) ([]byte, error) {
 	t0 := time.Now()
-	ent := auditEntry{Op: "ps", Family: "ps", Verb: "script", ArgsSHA: sha(arg)}
+	ent := auditEntry{Op: "ps", Family: "ps", Verb: "script", ArgsSHA: argSHA(ctx, arg)}
 	rep, err := s.ps(ctx, arg, &ent, t0)
 	ent.MS = time.Since(t0).Milliseconds()
 	if err != nil {

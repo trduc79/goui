@@ -696,6 +696,8 @@ Deviations from the plan as written:
 - MCP tools are not added (Phase 2).
 
 ### Phase 2: ADF and SQL recipes, jobs
+Step 2c (done): jobs (`internal/shellx/jobs.go`), op 0x2A, `goui remote job`, `-wait` on every
+call, helper flags `-shell-wait/-shell-jobs/-shell-job-timeout/-shell-keep`.
 Step 2b (done): the sql family (`internal/shellx/sql*.go`), op 0x28 with a compact form,
 `goui remote sql` and the `sql.*` recipes. The template uses the guard copied from godisktalk,
 read-only intent, a rolled-back transaction, aliases from `GOUI_SQL_<ALIAS>_*`, and the three
@@ -712,8 +714,10 @@ installed on the development machine).
 - [x] SQL: copy the guard and its tests, the PS/.NET template, the
       `GOUI_SQL_<ALIAS>_*` settings, the three auth modes, op 0x28 and the SQL
       recipes, redaction.
-- [ ] Jobs: wait-or-detach, the spool, retention, `job` op 0x2A, `-follow` on the
-      host, hub-friendly polling.
+- [x] Jobs: wait-or-detach, the spool, retention, `job` op 0x2A, hub-friendly polling
+      (`job get -wait`). Deviation: no `-follow` flag on the host (`job get -wait 90` is the
+      same with one round trip); results are stored as the shaped reply (256 KB / 5000 rows),
+      not as the full unbounded output.
 - [ ] MCP tools.
 - [ ] Done when `adf runs -s Failed` (50 runs) comes back in under 10 s and
       `adf acts #id` works from a short ID. `sql top` honors caps and redaction. A

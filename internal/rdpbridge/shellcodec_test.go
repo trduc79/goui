@@ -242,3 +242,43 @@ func TestSQLCompactRoundTrip(t *testing.T) {
 		t.Error("ExecSQL is not a shell op")
 	}
 }
+
+func TestJobAndWaitCompactRoundTrip(t *testing.T) {
+	for _, req := range []shellreq.JobReq{
+		{Op: shellreq.JobList},
+		{Op: shellreq.JobGet, ID: 7, Where: []string{"status=Failed", "s>60"}, Sort: "-start", From: 20, Opts: shellreq.Opts{Wait: 90, MaxRows: 50, Cols: []string{"run"}}},
+		{Op: shellreq.JobCancel, ID: 65535},
+		{Op: shellreq.JobDrop},
+	} {
+		arg := mustJSON(t, req)
+		b, ok := encodeJob(arg)
+		if !ok {
+			t.Fatalf("%+v: not compact", req)
+		}
+		back, err := decodeJob(b)
+		if err != nil || !sameShellArg(ExecJob, arg, back) {
+			t.Errorf("round trip: %s -> %s (%v)", arg, back, err)
+		}
+	}
+	b, _ := encodeJob(mustJSON(t, shellreq.JobReq{Op: shellreq.JobGet, ID: 7, Opts: shellreq.Opts{Wait: 90}}))
+	if len(b) > 12 {
+		t.Errorf("job get 7 -wait 90 is %d bytes", len(b))
+	}
+	if _, ok := encodeJob(mustJSON(t, shellreq.JobReq{Op: "explode"})); ok {
+		t.Error("unknown op encoded")
+	}
+	// wait travels with every az call too.
+	arg := mustJSON(t, shellreq.AzReq{Args: []string{"datafactory", "list"}, Opts: shellreq.Opts{Wait: 60}})
+	enc, ok := encodeAz(arg)
+	if !ok {
+		t.Fatal("az with wait not compact")
+	}
+	if back, err := decodeAz(enc); err != nil || !sameShellArg(ExecAz, arg, back) {
+		t.Errorf("az wait round trip: %s %v", back, err)
+	}
+	for _, b := range [][]byte{nil, {0, 0}, {0, 99}, {0, 3, 0, 0}} {
+		if _, err := expandArg(ExecJob, b); err == nil {
+			t.Errorf("expandArg accepted % x", b)
+		}
+	}
+}

@@ -37,6 +37,13 @@ type Config struct {
 	SQLMaxTimeout time.Duration // longest a call may ask for (100s)
 	SQLReadRows   int           // rows read from the server (2000); a call can ask for up to 5000
 
+	// Jobs: a call longer than JobWait goes on in the background.
+	JobWait     time.Duration // default 15s
+	JobTimeout  time.Duration // longest a job may run (30m)
+	Jobs        int           // jobs running at once (2)
+	JobKeep     time.Duration // how long a finished job is kept (24h)
+	JobMaxBytes int64         // total size of kept results (500 MB)
+
 	MaxBytes int // default byte budget of a reply (6 KB)
 	MaxRows  int // default row limit of a reply (200)
 	// CaptureMax is how much output of one command is read before the rest is
@@ -90,6 +97,7 @@ type Service struct {
 	audit *auditLog
 	start time.Time
 
+	jobs   *jobStore
 	runAz  azRunner
 	runSQL sqlRunner
 	now    func() time.Time // tests set it
@@ -117,6 +125,21 @@ func New(cfg Config) (*Service, error) {
 	case "off", "hash", "full":
 	default:
 		return nil, fmt.Errorf("-shell-audit must be off, hash or full, not %q", cfg.Audit)
+	}
+	if cfg.JobWait <= 0 {
+		cfg.JobWait = 15 * time.Second
+	}
+	if cfg.JobTimeout <= 0 {
+		cfg.JobTimeout = 30 * time.Minute
+	}
+	if cfg.Jobs <= 0 {
+		cfg.Jobs = 2
+	}
+	if cfg.JobKeep <= 0 {
+		cfg.JobKeep = 24 * time.Hour
+	}
+	if cfg.JobMaxBytes <= 0 {
+		cfg.JobMaxBytes = 500 << 20
 	}
 	if cfg.Dir == "" {
 		home, err := os.UserHomeDir()
@@ -155,6 +178,8 @@ func New(cfg Config) (*Service, error) {
 		audit: &auditLog{path: filepath.Join(cfg.Dir, "audit.jsonl"), mode: cfg.Audit},
 		start: time.Now(),
 	}
+	s.jobs = newJobStore(filepath.Join(cfg.Dir, "jobs"), cfg.Jobs)
+	s.jobs.gc(cfg.JobKeep, cfg.JobMaxBytes)
 	s.runAz = s.defaultAzRunner()
 	s.runSQL = s.defaultSQLRunner()
 	return s, nil
@@ -205,6 +230,8 @@ func (s *Service) Describe() []string {
 			}
 		}
 	}
+	out = append(out, fmt.Sprintf("shell jobs: a call goes to the background after %v (at most %d at once, stopped after %v, kept %v)",
+		s.cfg.JobWait, s.cfg.Jobs, s.cfg.JobTimeout, s.cfg.JobKeep))
 	out = append(out, fmt.Sprintf("shell: reply budget %d bytes / %d rows, audit %s in %s, redact %v",
 		s.cfg.MaxBytes, s.cfg.MaxRows, s.cfg.Audit, s.cfg.Dir, s.cfg.Redact))
 	return out

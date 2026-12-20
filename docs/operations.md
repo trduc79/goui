@@ -31,7 +31,9 @@
 | `-shell-ps-clm` | off | run `ps` scripts in Constrained Language mode |
 | `-shell-audit` | hash | audit log: `hash` (hash of the request), `full`, `off` |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` results |
-| `-shell-dir` | `~/goui/shell` | context file and audit log |
+| `-shell-dir` | `~/goui/shell` | context file, audit log, stored job results |
+| `-shell-wait` | 15s | how long a call waits before it becomes a background job (a call can ask for up to 100s) |
+| `-shell-jobs`, `-shell-job-timeout`, `-shell-keep` | 2, 30m, 24h | jobs running at once, longest job, how long finished jobs are kept |
 | `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
 | `-module`, `-quiet` | defaults | must equal the host's |
 | `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
@@ -42,7 +44,7 @@ still hears goodbye while a result is unacked.
 
 ## Host (`goui remote <sub>`)
 Subcommands: keygen, ping, apps, snapshot, act, teams (status, chats, open,
-read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx`, `adf`, `sql` (shell.md), hub, paste.
+read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx`, `adf`, `sql`, `job` (shell.md), hub, paste.
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
 `-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),

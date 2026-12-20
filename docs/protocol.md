@@ -71,6 +71,12 @@ are used only when the round trip is exact and shorter, like the other ops.
 Examples: `datafactory pipeline list -g @rg --factory-name @df` 76 -> 12 bytes;
 `ctx show` 13 -> 2.
 
+Job requests (op 0x2A, `shellreq.JobReq`): options, an op code (1 list, 2 status, 3 get,
+4 cancel, 5 drop), id, from, sort, sum, where strings. `job get 7 -wait 90` is 9 bytes. Every
+shell request can carry `wait` (options flag 0x80, seconds). A reply with a `job` field holds
+the id of the stored full result; a reply `{"job":7,"state":"run","ms":15000}` is a call that
+went to the background. `job`, `state` and `verb` were appended to the jsonb key table.
+
 SQL requests (op 0x28, `shellreq.SQLReq`): options, host alias, database, query text,
 timeout, parameter count and parameters, all length-prefixed strings.
 

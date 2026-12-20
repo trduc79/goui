@@ -193,6 +193,40 @@ Not verified against a real SQL Server on the development machine (none is insta
 the template's value conversion was tested with real PowerShell on a `DataTable`, and the
 connection path up to a refused connection. Check with `goui remote sql "SELECT 1"` first.
 
+## Jobs: long calls and big results
+`az`, `sql`, `ps` and the recipes wait up to 15 seconds for the answer (`-wait N`, at most
+100; helper flag `-shell-wait`). A call that takes longer goes on in the background and
+the reply is just `job 7 is run on the helper`, so the screen link is not blocked and the
+billboard does not stay yellow:
+
+```
+goui remote adf runs since=30d               # slow: "job 7 is run"
+goui remote job get 7 -wait 90               # waits on the helper (one round trip), then shows it
+goui remote job list                         # the last 20 jobs: id, state, verb, age, rows
+goui remote job cancel 7                     # stops it (the whole process tree)
+```
+
+A result that did not fit the reply budget is kept too, and the summary line says so
+(`-- 13 of 50 rows [job 8]: ... goui remote job get 8 -from 13`). Reading it again
+costs no new az or SQL call: the helper filters the stored result.
+
+```
+goui remote job get 8 -from 13 -max-rows 40
+goui remote job get 8 -where status=Failed -where s>60 -sort -start -cols pipeline,start,msg
+goui remote job get 8 -sum s -where status=Succeeded
+```
+`-where` takes `col=value` (case-insensitive), `col!=value`, `col~text` (contains), `col>n`,
+`col<n`; `-sort col` or `-sort -col`; `-sum col`; for a text result only `-from` (a line number)
+applies. `job get` with no number means the latest job; `job drop` removes one.
+
+Details: a job runs with the large budget (256 KB, 5000 rows) and its reply is stored in
+`<shell-dir>\jobs\<id>`; at most 2 run at once (`-shell-jobs`, the rest queue as `wait`), a
+job is stopped after 30 minutes (`-shell-job-timeout`), finished jobs are removed after 24
+hours or when the folder passes 500 MB (`-shell-keep`). Rows past the large budget are not
+stored: the result says `more`, and big data needs a narrower query. A restart of the helper
+marks running jobs `lost`. The result is stored on the remote only, never sent unasked, and
+the audit log hashes the request as the host sent it.
+
 ## `goui remote ps` (free PowerShell, high risk)
 ```
 goui remote ps -c "<script>" [-p name=value ...] [-as text|table|json] [options]

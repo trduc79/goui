@@ -249,3 +249,26 @@ func TestPlanSQL(t *testing.T) {
 		t.Error("bad alias accepted")
 	}
 }
+
+func TestPlanJob(t *testing.T) {
+	c, err := planShellCall("job", []string{"get", "7"}, shellCLI{where: []string{"status=Failed"}, sort: "-start", from: 20, wait: 90})
+	if err != nil || c.op != rdpbridge.ExecJob {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for _, want := range []string{`"op":"get"`, `"id":7`, `"where":["status=Failed"]`, `"sort":"-start"`, `"from":20`, `"wait":90`} {
+		if !strings.Contains(c.arg, want) {
+			t.Errorf("arg lacks %s: %s", want, c.arg)
+		}
+	}
+	if c, err = planShellCall("job", nil, shellCLI{}); err != nil || !strings.Contains(c.arg, `"op":"list"`) {
+		t.Errorf("default: %+v %v", c, err)
+	}
+	for _, args := range [][]string{{"nope"}, {"get", "x"}, {"get", "0"}, {"get", "70000"}, {"list", "1"}, {"get", "1", "2"}} {
+		if _, err := planShellCall("job", args, shellCLI{}); err == nil {
+			t.Errorf("job %v accepted", args)
+		}
+	}
+	if _, err := planShellCall("az", []string{"account", "list"}, shellCLI{wait: 101}); err == nil {
+		t.Error("wait 101 accepted")
+	}
+}

@@ -310,7 +310,7 @@ func checkParam(p recipeParam, v string) (string, error) {
 // Recipe runs one built-in recipe.
 func (s *Service) Recipe(ctx context.Context, arg string) ([]byte, error) {
 	t0 := time.Now()
-	ent := auditEntry{Op: "recipe", Family: "az", ArgsSHA: sha(arg)}
+	ent := auditEntry{Op: "recipe", Family: "az", ArgsSHA: argSHA(ctx, arg)}
 	rep, err := s.recipe(ctx, arg, &ent, t0)
 	ent.MS = time.Since(t0).Milliseconds()
 	if err != nil {

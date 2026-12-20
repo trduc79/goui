@@ -168,7 +168,7 @@ func (s *Service) defaultAzRunner() azRunner {
 // Az runs one allowlisted, read-only az command and returns the reply document.
 func (s *Service) Az(ctx context.Context, arg string) ([]byte, error) {
 	t0 := time.Now()
-	ent := auditEntry{Op: "az", Family: "az", ArgsSHA: sha(arg)}
+	ent := auditEntry{Op: "az", Family: "az", ArgsSHA: argSHA(ctx, arg)}
 	rep, err := s.az(ctx, arg, &ent, t0)
 	ent.MS = time.Since(t0).Milliseconds()
 	if err != nil {

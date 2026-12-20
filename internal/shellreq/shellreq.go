@@ -33,6 +33,9 @@ type Opts struct {
 	Cols     []string `json:"cols,omitempty"`     // only these columns, in this order
 	Cell     int      `json:"cell,omitempty"`     // longest text cell, in characters
 	As       string   `json:"as,omitempty"`       // ps: text, table or json
+	// Wait is how many seconds the host waits for the answer before the call goes
+	// on in the background as a job (helper default 15, at most 100).
+	Wait int `json:"wait,omitempty"`
 }
 
 // AzReq is one Azure CLI command. Args are the words after "az": the command
@@ -70,6 +73,30 @@ type SQLReq struct {
 type RecipeReq struct {
 	Name string   `json:"name"`
 	Args []string `json:"args,omitempty"`
+	Opts
+}
+
+// Job operations (the helper keeps the result of a call that took longer than
+// the wait, or that was cut short by the caller's budget).
+const (
+	JobList   = "list"
+	JobStatus = "status"
+	JobGet    = "get"
+	JobCancel = "cancel"
+	JobDrop   = "drop"
+)
+
+// JobReq works on a job. get reshapes the stored result without running anything
+// again: Where holds "col=value", "col!=value", "col~text" (contains), "col>n" and
+// "col<n"; Sort is a column, "-col" for descending; From skips rows (or lines of a
+// text result); Sum adds up one column. Opts.Wait makes get wait for a running job.
+type JobReq struct {
+	Op    string   `json:"op"`
+	ID    int      `json:"id,omitempty"`
+	Where []string `json:"where,omitempty"`
+	Sort  string   `json:"sort,omitempty"`
+	From  int      `json:"from,omitempty"`
+	Sum   string   `json:"sum,omitempty"`
 	Opts
 }
 

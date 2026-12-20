@@ -18,13 +18,14 @@ import (
 	"goui/internal/shellx"
 )
 
-// goui remote az | ps | ctx | adf | sql | recipe: shell commands run by the helper in the remote
+// goui remote az | ps | ctx | adf | sql | recipe | job: shell commands run by the helper in the remote
 // session (the helper must have been started with -shell; see docs/shell.md).
 //
 //	goui remote ctx show | set rg=rg-data df=adf-prod | unset df
 //	goui remote az [options] <az arguments>        e.g. datafactory pipeline list -g @rg --factory-name @df
 //	goui remote adf runs since=24h status=Failed   (recipes: adf -list)
 //	goui remote sql [-host rpt] "SELECT TOP 5 * FROM dbo.Txs"   |   sql tables orders   (read-only)
+//	goui remote job list | get [id] -wait 90 -where status=Failed -sort -start | cancel [id] | drop [id]
 //	goui remote ps [options] -c "<script>" | -f script.ps1 [-p name=value ...]
 //
 // Requests are kept as small as possible (the screen link is slow): "@rg" is a
@@ -44,6 +45,11 @@ type shellCLI struct {
 	asCSV  bool
 	out    string
 
+	wait    int // seconds before the call becomes a job
+	where   []string
+	sort    string
+	from    int
+	sum     string
 	host    string // sql: server alias
 	db      string
 	timeout int    // sql: seconds
@@ -80,9 +86,9 @@ func (c shellCLI) opts() (shellreq.Opts, error) {
 	if err != nil {
 		return shellreq.Opts{}, err
 	}
-	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as}
-	if o.MaxRows < 0 || o.Cell < 0 {
-		return o, errors.New("-max-rows and -cell cannot be negative")
+	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as, Wait: c.wait}
+	if o.MaxRows < 0 || o.Cell < 0 || o.Wait < 0 || o.Wait > 100 {
+		return o, errors.New("-max-rows and -cell cannot be negative, and -wait is 0..100 seconds")
 	}
 	if c.cols != "" {
 		for _, col := range strings.Split(c.cols, ",") {
@@ -187,6 +193,42 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		opts.As = ""
 		arg, err := marshalArg(shellreq.RecipeReq{Name: name, Args: args[1:], Opts: opts})
 		return remoteCall{op: rdpbridge.ExecRecipe, arg: arg, render: render}, err
+
+	case "job":
+		req := shellreq.JobReq{Op: shellreq.JobList}
+		if len(args) > 0 {
+			req.Op = args[0]
+		}
+		switch req.Op {
+		case shellreq.JobList:
+			if len(args) > 1 {
+				return remoteCall{}, errors.New("usage: goui remote job list")
+			}
+		case shellreq.JobStatus, shellreq.JobGet, shellreq.JobCancel, shellreq.JobDrop:
+			if len(args) > 2 {
+				return remoteCall{}, fmt.Errorf("usage: goui remote job %s [id]   (no id: the latest job)", req.Op)
+			}
+			if len(args) == 2 {
+				id, err := strconv.Atoi(strings.TrimPrefix(args[1], "#"))
+				if err != nil || id < 1 || id > 65535 {
+					return remoteCall{}, fmt.Errorf("job: %q is not a job number", args[1])
+				}
+				req.ID = id
+			}
+		default:
+			return remoteCall{}, fmt.Errorf("job: unknown action %q (list, status, get, cancel, drop)", req.Op)
+		}
+		opts, err := c.opts()
+		if err != nil {
+			return remoteCall{}, err
+		}
+		opts.As = ""
+		req.Opts, req.Where, req.Sort, req.From, req.Sum = opts, c.where, c.sort, c.from, c.sum
+		if c.from < 0 {
+			return remoteCall{}, errors.New("-from cannot be negative")
+		}
+		arg, err := marshalArg(req)
+		return remoteCall{op: rdpbridge.ExecJob, arg: arg, render: render}, err
 
 	case "sql":
 		opts, err := c.opts()
@@ -355,12 +397,22 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.BoolVar(&cli.raw, "raw", false, "do not shorten times, ids or long text")
 		fs.BoolVar(&cli.fullIDs, "full-ids", false, "keep GUIDs whole instead of #short ids")
 		fs.IntVar(&cli.cell, "cell", 0, "longest text cell in characters (default 160)")
+		fs.IntVar(&cli.wait, "wait", 0, "seconds to wait for the answer before the call goes on as a background job (helper default 15, at most 100); job get -wait waits for a running job")
 		fs.BoolVar(&cli.asJSON, "json", false, "print the helper's reply as JSON")
 		fs.BoolVar(&cli.asCSV, "csv", false, "print CSV")
 		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
 	}
 	if sub == "adf" || sub == "recipe" || sub == "sql" {
 		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
+	}
+	if sub == "job" {
+		fs.Func("where", "keep rows where column=value, column!=value, column~text, column>n or column<n; repeatable", func(v string) error {
+			cli.where = append(cli.where, v)
+			return nil
+		})
+		fs.StringVar(&cli.sort, "sort", "", "order by this column (-column for descending)")
+		fs.IntVar(&cli.from, "from", 0, "skip this many rows (or lines of a text result)")
+		fs.StringVar(&cli.sum, "sum", "", "add up this column")
 	}
 	if sub == "sql" {
 		fs.StringVar(&cli.host, "host", "", "server alias (default: the context value sql)")

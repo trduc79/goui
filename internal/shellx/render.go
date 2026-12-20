@@ -25,6 +25,8 @@ type View struct {
 	N      int        // rows (or lines) in the whole result
 	More   bool       // the helper left some out
 	MS     int64      // how long the helper took
+	Job    int        // the helper keeps the whole result as this job
+	State  string     // with no rows: the job is still going (wait, run)
 }
 
 var shortTimeRe = regexp.MustCompile(`^\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$`)
@@ -34,19 +36,25 @@ func ParseReply(data []byte) (*View, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var m struct {
-		Text *string  `json:"text"`
-		Cols []string `json:"cols"`
-		Rows [][]any  `json:"rows"`
-		N    int      `json:"n"`
-		More bool     `json:"more"`
-		Y    int      `json:"y"`
-		TZ   string   `json:"tz"`
-		MS   int64    `json:"ms"`
+		Job   int      `json:"job"`
+		State string   `json:"state"`
+		Text  *string  `json:"text"`
+		Cols  []string `json:"cols"`
+		Rows  [][]any  `json:"rows"`
+		N     int      `json:"n"`
+		More  bool     `json:"more"`
+		Y     int      `json:"y"`
+		TZ    string   `json:"tz"`
+		MS    int64    `json:"ms"`
 	}
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("the helper's reply is not a shell reply: %v", err)
 	}
-	v := &View{N: m.N, More: m.More, MS: m.MS}
+	v := &View{N: m.N, More: m.More, MS: m.MS, Job: m.Job}
+	if m.Job > 0 && m.State != "" && m.Text == nil && m.Cols == nil {
+		v.State = m.State
+		return v, nil
+	}
 	if m.Text != nil {
 		v.IsText, v.Text = true, *m.Text
 		return v, nil
@@ -87,6 +95,10 @@ func cellText(v any) string {
 
 // WriteTable prints an aligned text table (or the text of a text reply).
 func (v *View) WriteTable(w io.Writer) error {
+	if v.State != "" {
+		_, err := fmt.Fprintf(w, "job %d is %s on the helper\n", v.Job, v.State)
+		return err
+	}
 	if v.IsText {
 		_, err := fmt.Fprintln(w, v.Text)
 		return err
@@ -174,7 +186,17 @@ func (v *View) Summary() string {
 	if v.MS > 0 {
 		took = fmt.Sprintf(", %.1fs on the helper", float64(v.MS)/1000)
 	}
+	job := ""
+	if v.Job > 0 {
+		job = fmt.Sprintf(" [job %d]", v.Job)
+	}
 	switch {
+	case v.State != "":
+		return fmt.Sprintf("-- job %d is %s: wait for it with  goui remote job get %d -wait 90  (job list, job cancel %d)", v.Job, v.State, v.Job, v.Job)
+	case v.More && v.Job > 0 && !v.IsText:
+		return fmt.Sprintf("-- %d of %d rows%s: the rest is kept on the helper; read it with  goui remote job get %d -from %d  (also -where col=val|col~text|col>n, -sort col, -cols, -sum col)%s", len(v.Rows), v.N, job, v.Job, len(v.Rows), took)
+	case v.IsText && v.More && v.Job > 0:
+		return fmt.Sprintf("-- output cut: %d lines in all%s: goui remote job get %d -from <line> shows more%s", v.N, job, v.Job, took)
 	case v.IsText && v.More:
 		return fmt.Sprintf("-- output cut: %d lines in all (raise -max-bytes, or have the script select less)%s", v.N, took)
 	case v.IsText:
@@ -182,5 +204,5 @@ func (v *View) Summary() string {
 	case v.More:
 		return fmt.Sprintf("-- %d of %d rows (more were left out: raise -max-rows / -max-bytes, pick -cols, or filter with --query)%s", len(v.Rows), v.N, took)
 	}
-	return fmt.Sprintf("-- %d rows%s", len(v.Rows), took)
+	return fmt.Sprintf("-- %d rows%s%s", len(v.Rows), job, took)
 }

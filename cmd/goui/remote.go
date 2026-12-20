@@ -10,9 +10,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	goexec "os/exec"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,16 +233,17 @@ func registerShellOps(exec *rdpbridge.Executor) {
 	}
 	cfg := shellSvc.Config()
 	if cfg.Has("az") {
-		reg("az", rdpbridge.ExecAz, shellSvc.Az)
+		reg("az", rdpbridge.ExecAz, shellSvc.Jobbed("az", shellSvc.Az))
 	}
 	if cfg.Has("ps") {
-		reg("ps", rdpbridge.ExecPS, shellSvc.PS)
+		reg("ps", rdpbridge.ExecPS, shellSvc.Jobbed("ps", shellSvc.PS))
 	}
 	if cfg.Has("sql") {
-		reg("sql", rdpbridge.ExecSQL, shellSvc.SQL)
+		reg("sql", rdpbridge.ExecSQL, shellSvc.Jobbed("sql", shellSvc.SQL))
 	}
 	if cfg.Has("az") || cfg.Has("sql") {
-		reg("recipe", rdpbridge.ExecRecipe, shellSvc.Recipe)
+		reg("recipe", rdpbridge.ExecRecipe, shellSvc.Jobbed("recipe", shellSvc.Recipe))
+		reg("job", rdpbridge.ExecJob, shellSvc.Job)
 	}
 	reg("ctx", rdpbridge.ExecCtx, shellSvc.Ctx)
 }
@@ -331,7 +332,11 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&shellCfg.PSTTL, "shell-ps-ttl", 60*time.Minute, "the ps family switches itself off this long after the helper starts (0 = never)")
 	fs.BoolVar(&shellCfg.PSCLM, "shell-ps-clm", false, "run ps scripts in PowerShell's ConstrainedLanguage mode")
 	fs.StringVar(&shellCfg.Audit, "shell-audit", "hash", "audit log of shell calls in <shell-dir>\\audit.jsonl: hash (argument hashes only), full (also the az arguments and script text) or off")
-	fs.BoolVar(&shellCfg.Redact, "shell-redact", true, "mask payment card numbers and e-mail addresses in ps output")
+	fs.BoolVar(&shellCfg.Redact, "shell-redact", true, "mask payment card numbers and e-mail addresses in ps and sql output")
+	fs.DurationVar(&shellCfg.JobWait, "shell-wait", 15*time.Second, "how long the host waits for a shell call before it goes on in the background as a job (a call can ask for another wait, at most 100s)")
+	fs.IntVar(&shellCfg.Jobs, "shell-jobs", 2, "background shell jobs running at once; more wait in a queue")
+	fs.DurationVar(&shellCfg.JobTimeout, "shell-job-timeout", 30*time.Minute, "a job running longer than this is stopped")
+	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
 	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
 	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
@@ -518,7 +523,7 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" {
+	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {

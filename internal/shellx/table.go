@@ -34,6 +34,7 @@ type Table struct {
 
 // tableReply is the wire form of a table.
 type tableReply struct {
+	Job  int      `json:"job,omitempty"` // the job that holds the whole result
 	Cols []string `json:"cols"`
 	Rows [][]any  `json:"rows"`
 	N    int      `json:"n"`
@@ -45,6 +46,7 @@ type tableReply struct {
 
 // textReply is the wire form of plain text output.
 type textReply struct {
+	Job  int    `json:"job,omitempty"` // the job that holds the whole result
 	Text string `json:"text"`
 	N    int    `json:"n"` // lines in the whole output
 	More bool   `json:"more,omitempty"`

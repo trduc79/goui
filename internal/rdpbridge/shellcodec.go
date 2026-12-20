@@ -71,6 +71,7 @@ const (
 	optCols
 	optCell
 	optAs
+	optWait // 0x80
 )
 
 var shortIDTokenRe = regexp.MustCompile(`^#[0-9a-f]{8}$`)
@@ -132,6 +133,12 @@ func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
 	if ac != 0 {
 		flags |= optAs
 	}
+	if o.Wait < 0 {
+		return nil, false
+	}
+	if o.Wait > 0 {
+		flags |= optWait
+	}
 	b = append(b, flags)
 	if flags&optMaxBytes != 0 {
 		b = binary.AppendUvarint(b, uint64(o.MaxBytes))
@@ -150,6 +157,9 @@ func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
 	}
 	if flags&optAs != 0 {
 		b = append(b, ac)
+	}
+	if flags&optWait != 0 {
+		b = binary.AppendUvarint(b, uint64(o.Wait))
 	}
 	return b, true
 }
@@ -185,6 +195,9 @@ func (r *reader) opts() shellreq.Opts {
 			r.fail()
 		}
 		o.As = as
+	}
+	if flags&optWait != 0 {
+		o.Wait = int(r.uvarint())
 	}
 	return o
 }
@@ -335,6 +348,65 @@ func decodeSQL(b []byte) (string, error) {
 	return string(out), err
 }
 
+var jobOps = []string{"", shellreq.JobList, shellreq.JobStatus, shellreq.JobGet, shellreq.JobCancel, shellreq.JobDrop}
+
+// encodeJob: options, op code, uvarint id, uvarint from, sort, sum, where count and strings.
+func encodeJob(arg string) ([]byte, bool) {
+	var a shellreq.JobReq
+	if strictUnmarshal(arg, &a) != nil || a.ID < 0 || a.From < 0 || len(a.Where) > 16 {
+		return nil, false
+	}
+	code := byte(0)
+	for i, op := range jobOps {
+		if i > 0 && op == a.Op {
+			code = byte(i)
+		}
+	}
+	if code == 0 {
+		return nil, false
+	}
+	b, ok := appendOpts(nil, a.Opts)
+	if !ok {
+		return nil, false
+	}
+	b = append(b, code)
+	b = binary.AppendUvarint(b, uint64(a.ID))
+	b = binary.AppendUvarint(b, uint64(a.From))
+	b = appendStr(b, a.Sort)
+	b = appendStr(b, a.Sum)
+	b = binary.AppendUvarint(b, uint64(len(a.Where)))
+	for _, w := range a.Where {
+		b = appendStr(b, w)
+	}
+	return b, true
+}
+
+func decodeJob(b []byte) (string, error) {
+	r := reader{b: b}
+	a := shellreq.JobReq{Opts: r.opts()}
+	c, _ := r.byte()
+	if c == 0 || int(c) >= len(jobOps) {
+		return "", errTruncated
+	}
+	a.Op = jobOps[c]
+	a.ID = int(r.uvarint())
+	a.From = int(r.uvarint())
+	a.Sort = r.str()
+	a.Sum = r.str()
+	n := r.uvarint()
+	if n > 16 {
+		return "", errTruncated
+	}
+	for i := uint64(0); i < n; i++ {
+		a.Where = append(a.Where, r.str())
+	}
+	if r.err != nil || len(r.b) != 0 {
+		return "", errTruncated
+	}
+	out, err := json.Marshal(a)
+	return string(out), err
+}
+
 func decodeAz(b []byte) (string, error) {
 	r := reader{b: b}
 	a := shellreq.AzReq{Opts: r.opts()}
@@ -437,6 +509,9 @@ func sameShellArg(op uint8, a, b string) bool {
 	switch op {
 	case ExecAz:
 		var x, y shellreq.AzReq
+		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+	case ExecJob:
+		var x, y shellreq.JobReq
 		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 	case ExecSQL:
 		var x, y shellreq.SQLReq
