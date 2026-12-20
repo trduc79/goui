@@ -69,7 +69,9 @@ func TestScriptCacheBytesOnTheLink(t *testing.T) {
 	first, h, _ := c.shorten(rdpbridge.ExecPS, arg)
 	c.sent(h)
 	second, _, _ := c.shorten(rdpbridge.ExecPS, arg)
-	w := func(a string) int { return len(rdpbridge.Pack(rdpbridge.Exec{ID: 1, Op: rdpbridge.ExecPS, Arg: a}.Encode())) }
+	w := func(a string) int {
+		return len(rdpbridge.Pack(rdpbridge.Exec{ID: 1, Op: rdpbridge.ExecPS, Arg: a}.Encode()))
+	}
 	t.Logf("script %d B: first call %d B on the link, repeat %d B (inline JSON %d, hash JSON %d)", len(script), w(first), w(second), len(first), len(second))
 	if w(second)*2 > w(first) {
 		t.Errorf("the repeat (%d B) is not much smaller than the first call (%d B)", w(second), w(first))
