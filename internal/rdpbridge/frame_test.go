@@ -11,6 +11,8 @@ func TestFrameRoundTrip(t *testing.T) {
 		{Ver: frameVersion, Flags: flagData, Seq: 65535, Ack: 7, Payload: bytes.Repeat([]byte{0xAB}, 4096)},
 		{Ver: frameVersion, Flags: flagData, Seq: 2, Payload: nil}, // empty data payload
 		{Ver: frameVersion, Seq: 0, Ack: 42},                       // pure ack
+		{Ver: frameVersion},                                        // ack of nothing
+		{Ver: frameVersion, Flags: flagData | flagPoll, Seq: 1 << 27, Ack: 1 << 20, Payload: []byte{1}}, // big numbers, piggybacked ack
 	}
 	for i, in := range cases {
 		got, err := decodeFrame(encodeFrame(in))
@@ -32,33 +34,34 @@ func TestFrameRoundTrip(t *testing.T) {
 func TestFrameDecodeErrors(t *testing.T) {
 	good := encodeFrame(Frame{Ver: frameVersion, Flags: flagData, Seq: 3, Payload: []byte("payload")})
 
-	if _, err := decodeFrame(good[:headerLen+trailerLen-1]); err != ErrShortFrame {
+	if _, err := decodeFrame(good[:checkLen]); err != ErrShortFrame {
 		t.Fatalf("short: got %v", err)
 	}
 
 	badMagic := append([]byte(nil), good...)
-	badMagic[0] = 'X'
+	badMagic[0] = 'G'
 	if _, err := decodeFrame(badMagic); err != ErrBadMagic {
 		t.Fatalf("magic: got %v", err)
 	}
 
-	badVer := append([]byte(nil), good...)
-	badVer[2] = 99
-	if _, err := decodeFrame(badVer); err != ErrBadVersion {
-		t.Fatalf("version: got %v", err)
-	}
 
 	// A single bit flip anywhere in the payload must be caught by the CRC.
 	corrupt := append([]byte(nil), good...)
-	corrupt[headerLen+2] ^= 0x10
+	corrupt[3] ^= 0x10
 	if _, err := decodeFrame(corrupt); err != ErrBadCRC {
 		t.Fatalf("crc: got %v", err)
 	}
 
-	// Truncating the payload (length field now disagrees) is a length error.
+	// A cut-off frame fails its check.
 	shortLen := append([]byte(nil), good...)
 	shortLen = shortLen[:len(shortLen)-1]
-	if _, err := decodeFrame(shortLen); err != ErrBadLength {
-		t.Fatalf("length: got %v", err)
+	if _, err := decodeFrame(shortLen); err != ErrBadCRC {
+		t.Fatalf("truncated: got %v", err)
+	}
+
+	// An ack frame must not carry anything after its fields.
+	ack := encodeFrame(Frame{Ack: 5})
+	if len(ack) != 1+1+checkLen {
+		t.Fatalf("ack frame is %d bytes, want %d", len(ack), 1+1+checkLen)
 	}
 }

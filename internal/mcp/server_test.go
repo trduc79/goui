@@ -65,8 +65,8 @@ func TestServeProtocol(t *testing.T) {
 	}
 
 	tools, _ := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 54 {
-		t.Errorf("got %d tools, want 54", len(tools))
+	if len(tools) != 59 {
+		t.Errorf("got %d tools, want 59", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tv := range tools {
@@ -76,7 +76,7 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("tool %v missing inputSchema", tm["name"])
 		}
 	}
-	for _, want := range []string{"goui_windows", "goui_find_window", "goui_controls", "goui_screenshot", "goui_click", "goui_type", "goui_key", "goui_set_text", "goui_pin", "goui_unpin", "goui_status", "goui_wait_window"} {
+	for _, want := range []string{"goui_windows", "goui_find_window", "goui_controls", "goui_screenshot", "goui_click", "goui_type", "goui_key", "goui_set_text", "goui_pin", "goui_unpin", "goui_status", "goui_wait_window", "goui_remotedesktop_connect", "goui_teams_snapshot"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}

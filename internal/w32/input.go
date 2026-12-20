@@ -101,6 +101,41 @@ func PostText(hwnd uintptr, text string, submit bool) error {
 	return nil
 }
 
+// PostPasteText types multi-line text into hwnd in the background: each UTF-16
+// code unit is posted as WM_CHAR (so the target's keyboard layout does not
+// reinterpret it), "\n" and "\r\n" become Enter and "\t" becomes Tab. delay is
+// the pause after each character. It stops early when stop returns true.
+func PostPasteText(hwnd uintptr, text string, delay time.Duration, stop func() bool) error {
+	for i, r := range text {
+		if stop != nil && stop() {
+			return errors.New("paste cancelled")
+		}
+		switch r {
+		case '\r':
+			if i+1 < len(text) && text[i+1] == '\n' {
+				continue // the \n that follows sends Enter
+			}
+			fallthrough
+		case '\n':
+			if err := SendKeyBackground(hwnd, VK_RETURN, false); err != nil {
+				return err
+			}
+		case '\t':
+			if err := SendKeyBackground(hwnd, VK_TAB, false); err != nil {
+				return err
+			}
+		default:
+			for _, u := range utf16.Encode([]rune{r}) {
+				if !PostMessage(hwnd, WM_CHAR, uintptr(u), 1) {
+					return fmt.Errorf("PostMessage WM_CHAR failed for window %#x", hwnd)
+				}
+			}
+		}
+		time.Sleep(delay)
+	}
+	return nil
+}
+
 func inputSize() int {
 	if ptrSize == 8 {
 		return 40
@@ -289,7 +324,12 @@ func sendUnicodeChar(unit uint16) error {
 // Enter and tabs become Tab. A small pause between characters gives the target
 // application's message loop time to process each keystroke; without it,
 // RichEdit/Notepad and other controls drop or reorder injected characters.
-func SendText(text string) error {
+func SendText(text string) error { return SendTextDelay(text, 8*time.Millisecond) }
+
+// SendTextDelay is SendText with a chosen pause after each character. A longer
+// pause is safer for a remote desktop client that can drop keys sent too fast;
+// a shorter one types faster.
+func SendTextDelay(text string, perChar time.Duration) error {
 	for _, r := range text {
 		switch r {
 		case '\n':
@@ -310,7 +350,7 @@ func SendText(text string) error {
 				if err := sendUnicodeChar(u); err != nil {
 					return err
 				}
-				time.Sleep(8 * time.Millisecond)
+				time.Sleep(perChar)
 			}
 		}
 	}

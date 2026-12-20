@@ -6,23 +6,27 @@ import (
 	"hash/crc32"
 )
 
-// Frame is the link-layer PDU. It is deliberately tiny: a fixed 14-byte header,
-// an optional payload (already compact and, when a Sealer is set, encrypted),
-// and a 4-byte CRC32 so the lossy screen/keyboard carriers can detect damage
-// before anything tries to decrypt or parse it.
+// Frame is the link-layer PDU. It is deliberately tiny, because on the optical
+// link every byte the host sends is typed as 1.6 characters and every byte the
+// helper sends takes room in a small code. A frame is a flag byte, the fields
+// the flags announce, the payload (already compact and, when a Sealer is set,
+// encrypted) and a 3-byte check so the lossy screen/keyboard carriers can detect
+// damage before anything tries to decrypt or parse it.
 //
-// Wire layout (big-endian):
+// Wire layout:
 //
-//	0  magic   'G' 'B'
-//	2  ver     uint8
-//	3  flags   uint8   (bit0 = carries a data payload; else a pure ack)
-//	4  seq     uint32  (sender's frame number; also the AEAD nonce input)
-//	8  ack     uint32  (cumulative ack of the peer's last in-order frame)
-//	12 len     uint16  (payload length)
-//	14 payload [len]
-//	.. crc32   uint32  (IEEE, over bytes 0 .. 14+len)
+//	0  tag     uint8   high nibble 0xB (marks this format), low nibble = flags:
+//	                   bit0 data payload follows, bit1 poll (answer now),
+//	                   bit2 an ack field follows
+//	1  seq     uvarint (only when bit0: the sender's frame number; also the AEAD nonce input)
+//	.. ack     uvarint (only when bit2: cumulative ack of the peer's last in-order frame)
+//	.. payload [rest]  (only when bit0; its length is what is left before the check)
+//	.. check   3 bytes (low 24 bits of the IEEE CRC32 over everything before, big-endian)
+//
+// A pure acknowledgement is therefore 5-6 bytes, and a data frame adds 5-7 bytes
+// to its payload.
 type Frame struct {
-	Ver     uint8
+	Ver     uint8 // always frameVersion; kept so callers read the same
 	Flags   frameFlag
 	Seq     uint32
 	Ack     uint32
@@ -33,76 +37,103 @@ type frameFlag uint8
 
 const (
 	flagData frameFlag = 1 << 0 // frame carries a delivered message payload
+	// flagPoll asks the receiver to answer with a cumulative ack now. A sender
+	// bursting several frames sets it on the last one only, so the receiver
+	// stays quiet until the burst ends and then reports how far it got.
+	flagPoll frameFlag = 1 << 1
+	// flagAck marks a frame that carries an ack field. encodeFrame sets it
+	// whenever Ack is not zero; decodeFrame strips it from Flags.
+	flagAck frameFlag = 1 << 2
 
-	frameVersion = 1
-	magic0       = 'G'
-	magic1       = 'B'
-	headerLen    = 14
-	trailerLen   = 4
+	frameVersion = 2
+	frameTag     = 0xB0
+	checkLen     = 3
+
+	// frameOverhead is the most a frame adds to its payload: tag, a 4-byte seq
+	// varint and the check. Used to size chunks to a code.
+	frameOverhead = 1 + 4 + checkLen
 
 	// MaxPayload is the largest payload a single frame can carry. Larger
-	// messages are chunked by a higher layer (milestone 3+).
+	// messages are chunked by a higher layer.
 	MaxPayload = 1<<16 - 1
 )
 
 // Frame encode/decode errors. All decode errors mean "drop this frame"; the
 // link layer recovers by retransmission.
 var (
-	ErrShortFrame = errors.New("rdpbridge: frame shorter than header+crc")
-	ErrBadMagic   = errors.New("rdpbridge: bad frame magic")
+	ErrShortFrame = errors.New("rdpbridge: frame shorter than tag+check")
+	ErrBadMagic   = errors.New("rdpbridge: bad frame tag")
 	ErrBadVersion = errors.New("rdpbridge: unsupported frame version")
 	ErrBadLength  = errors.New("rdpbridge: frame length mismatch")
-	ErrBadCRC     = errors.New("rdpbridge: frame crc mismatch")
+	ErrBadCRC     = errors.New("rdpbridge: frame check mismatch")
 )
 
 func (f Frame) isData() bool { return f.Flags&flagData != 0 }
 
-// encodeFrame serializes a frame including its trailing CRC32.
+func checkOf(b []byte) [checkLen]byte {
+	c := crc32.ChecksumIEEE(b)
+	return [checkLen]byte{byte(c >> 16), byte(c >> 8), byte(c)}
+}
+
+// encodeFrame serializes a frame including its trailing check.
 func encodeFrame(f Frame) []byte {
-	n := headerLen + len(f.Payload) + trailerLen
-	b := make([]byte, n)
-	b[0] = magic0
-	b[1] = magic1
-	b[2] = f.Ver
-	b[3] = byte(f.Flags)
-	binary.BigEndian.PutUint32(b[4:], f.Seq)
-	binary.BigEndian.PutUint32(b[8:], f.Ack)
-	binary.BigEndian.PutUint16(b[12:], uint16(len(f.Payload)))
-	copy(b[headerLen:], f.Payload)
-	crc := crc32.ChecksumIEEE(b[:headerLen+len(f.Payload)])
-	binary.BigEndian.PutUint32(b[headerLen+len(f.Payload):], crc)
-	return b
+	flags := f.Flags &^ flagAck
+	if f.Ack != 0 {
+		flags |= flagAck
+	}
+	b := make([]byte, 0, 1+2*binary.MaxVarintLen32+len(f.Payload)+checkLen)
+	b = append(b, frameTag|byte(flags&0x0F))
+	if f.isData() {
+		b = binary.AppendUvarint(b, uint64(f.Seq))
+	}
+	if flags&flagAck != 0 {
+		b = binary.AppendUvarint(b, uint64(f.Ack))
+	}
+	if f.isData() {
+		b = append(b, f.Payload...)
+	}
+	c := checkOf(b)
+	return append(b, c[:]...)
 }
 
 // decodeFrame parses and verifies a frame. A non-nil error means the bytes are
 // damaged or foreign and must be discarded.
 func decodeFrame(b []byte) (Frame, error) {
-	if len(b) < headerLen+trailerLen {
+	if len(b) < 1+checkLen {
 		return Frame{}, ErrShortFrame
 	}
-	if b[0] != magic0 || b[1] != magic1 {
+	if b[0]&0xF0 != frameTag {
 		return Frame{}, ErrBadMagic
 	}
-	ver := b[2]
-	if ver != frameVersion {
-		return Frame{}, ErrBadVersion
-	}
-	plen := int(binary.BigEndian.Uint16(b[12:]))
-	if len(b) != headerLen+plen+trailerLen {
-		return Frame{}, ErrBadLength
-	}
-	want := binary.BigEndian.Uint32(b[headerLen+plen:])
-	if got := crc32.ChecksumIEEE(b[:headerLen+plen]); got != want {
+	body, tail := b[:len(b)-checkLen], b[len(b)-checkLen:]
+	if want := checkOf(body); want[0] != tail[0] || want[1] != tail[1] || want[2] != tail[2] {
 		return Frame{}, ErrBadCRC
 	}
-	f := Frame{
-		Ver:   ver,
-		Flags: frameFlag(b[3]),
-		Seq:   binary.BigEndian.Uint32(b[4:]),
-		Ack:   binary.BigEndian.Uint32(b[8:]),
+	flags := frameFlag(b[0] & 0x0F)
+	f := Frame{Ver: frameVersion, Flags: flags &^ flagAck}
+	rest := body[1:]
+	if flags&flagData != 0 {
+		v, n := binary.Uvarint(rest)
+		if n <= 0 || v > 1<<32-1 {
+			return Frame{}, ErrBadLength
+		}
+		f.Seq = uint32(v)
+		rest = rest[n:]
 	}
-	if plen > 0 {
-		f.Payload = append([]byte(nil), b[headerLen:headerLen+plen]...)
+	if flags&flagAck != 0 {
+		v, n := binary.Uvarint(rest)
+		if n <= 0 || v > 1<<32-1 {
+			return Frame{}, ErrBadLength
+		}
+		f.Ack = uint32(v)
+		rest = rest[n:]
+	}
+	if flags&flagData != 0 {
+		if len(rest) > 0 {
+			f.Payload = append([]byte(nil), rest...)
+		}
+	} else if len(rest) != 0 {
+		return Frame{}, ErrBadLength
 	}
 	return f, nil
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/signal"
@@ -26,6 +27,7 @@ import (
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
+	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -121,9 +123,27 @@ AI / MCP:
                                read-thread, open-thread-window,
                                open-message-window, search, open-result, clear-search
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
-                               open, read, scroll
+                               open, read, scroll, snapshot (read-only UI
+                               tree to a JSON file; run inside a remote session)
   windowsapp <subcommand>      Windows App (Windows 365/AVD) actions: status,
                                devices, open, connect
+  helper serve                 run INSIDE a remote session: shows the link billboard
+                               and serves allowlisted read-only operations
+  dashboard [-addr localhost:8787]  web page of host/helper performance and logs,
+                               read from the run records both sides write; start it
+                               any time, on either machine
+  remote hub [-stop|-status]   the one background process that holds the helper session;
+                               "goui remote ..." starts it by itself, runs commands through
+                               it one at a time and reuses the open session (-direct skips it)
+  remote <subcommand>          talk to that helper over the session: keygen,
+                               ping, apps, snapshot -app <name> (teams, slack,
+                               onenote, storageexplorer); needs GOUI_LINK_KEY
+  remote paste [-hotkey Ctrl+Alt+Shift+V] [-limit 1000] [-delay 5ms]
+                               local listener: the hotkey types the clipboard
+                               text into the foreground remote session (for
+                               when clipboard sharing fails); no helper needed
+  remotedesktop <subcommand>   Remote Desktop Connection (mstsc.exe) actions:
+                               status, recent, open, connect
   storageexplorer <subcommand> Azure Storage Explorer actions: status, nodes,
                                select, properties, blobs, open-container,
                                navigate, tree, filter, sort, break-lease
@@ -216,6 +236,14 @@ func run() error {
 		return cmdTeams(rest)
 	case "windowsapp":
 		return cmdWindowsApp(rest)
+	case "remotedesktop":
+		return cmdRemoteDesktop(rest)
+	case "helper":
+		return cmdHelper(rest)
+	case "remote":
+		return cmdRemote(rest)
+	case "dashboard":
+		return cmdDashboard(rest)
 	case "storageexplorer":
 		return cmdStorageExplorer(rest)
 	case "onenote":
@@ -225,8 +253,10 @@ func run() error {
 	}
 }
 
-func printJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+func printJSON(v any) error { return printJSONTo(os.Stdout, v) }
+
+func printJSONTo(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
@@ -571,9 +601,11 @@ func cmdSlack(args []string) error {
 	}
 }
 
-func cmdTeams(args []string) error {
+func cmdTeams(args []string) error { return runTeams(args, os.Stdout) }
+
+func runTeams(args []string, w io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui teams <status|chats|open|read|scroll> [options]")
+		return errors.New("usage: goui teams <status|chats|open|read|scroll|search|clear-search|snapshot> [options]")
 	}
 	var hwnd uint64
 	sub := args[0]
@@ -586,8 +618,37 @@ func cmdTeams(args []string) error {
 	fs.IntVar(&limit, "limit", 50, "maximum messages to return (0 = all)")
 	fs.StringVar(&direction, "direction", "up", "message scroll direction: up or down")
 	fs.IntVar(&steps, "steps", 1, "number of scroll iterations")
+	var query, searchTab string
+	fs.StringVar(&query, "query", "", "search: text to search for")
+	fs.StringVar(&searchTab, "tab", "Messages", "search: results tab to read (People, Messages, Files, Communities)")
+	var snapOut string
+	var snapMax int
+	fs.StringVar(&snapOut, "o", "", "snapshot output file (default in %LOCALAPPDATA%\\goui)")
+	fs.IntVar(&snapMax, "max", teams.DefaultSnapshotMax, "snapshot: maximum number of elements to write")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
+	}
+	if sub == "snapshot" {
+		// Read-only: writes the UI tree to a file and prints only a summary, so
+		// chat text is not echoed to the terminal.
+		snap, err := teams.TakeSnapshot(uintptr(hwnd), snapMax)
+		if err != nil {
+			return err
+		}
+		path := snapOut
+		if path == "" {
+			path = teams.DefaultSnapshotPath()
+		}
+		if err := teams.SaveSnapshot(path, snap); err != nil {
+			return err
+		}
+		return printJSONTo(w, map[string]any{
+			"path":          path,
+			"element_count": snap.ElementCount,
+			"written":       len(snap.Elements),
+			"truncated":     snap.Truncated,
+			"window":        snap.Title,
+		})
 	}
 	client, err := teams.New(uintptr(hwnd))
 	if err != nil {
@@ -601,13 +662,13 @@ func cmdTeams(args []string) error {
 		if err != nil {
 			return err
 		}
-		return printJSON(v)
+		return printJSONTo(w, v)
 	case "chats":
 		v, err := client.Chats()
 		if err != nil {
 			return err
 		}
-		return printJSON(v)
+		return printJSONTo(w, v)
 	case "open":
 		if chat == "" {
 			return errors.New("--chat is required")
@@ -616,19 +677,31 @@ func cmdTeams(args []string) error {
 		if err != nil {
 			return err
 		}
-		return printJSON(v)
+		return printJSONTo(w, v)
 	case "read":
 		v, err := client.ReadChat(chat, limit)
 		if err != nil {
 			return err
 		}
-		return printJSON(v)
+		return printJSONTo(w, v)
 	case "scroll":
 		v, err := client.ScrollMessages(direction, steps, limit)
 		if err != nil {
 			return err
 		}
-		return printJSON(v)
+		return printJSONTo(w, v)
+	case "search":
+		v, err := client.Search(query, searchTab, limit)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "clear-search":
+		v, err := client.ClearSearch()
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
 	default:
 		return fmt.Errorf("unknown teams subcommand %q", sub)
 	}
@@ -702,6 +775,77 @@ func cmdWindowsApp(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown windowsapp subcommand %q", sub)
+	}
+}
+
+func cmdRemoteDesktop(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui remotedesktop <status|recent|open|connect> [options]")
+	}
+	var hwnd uint64
+	var computer string
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("remotedesktop " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Remote Desktop Connection window handle")
+	fs.StringVar(&computer, "computer", "", "computer name or IP address")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+
+	switch sub {
+	case "status":
+		c, err := remotedesktop.New(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "recent":
+		c, err := remotedesktop.New(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.RecentComputers()
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			v = []string{}
+		}
+		return printJSON(v)
+	case "open":
+		c, err := remotedesktop.Open(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "connect":
+		if computer == "" {
+			return errors.New("--computer is required")
+		}
+		c, err := remotedesktop.Open(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		v, err := c.Connect(computer)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown remotedesktop subcommand %q", sub)
 	}
 }
 

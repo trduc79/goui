@@ -7,7 +7,12 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 )
+
+// ErrSessionBye is returned by HelperServe when the host says goodbye, so the
+// helper frees the session at once instead of waiting for the idle timeout.
+var ErrSessionBye = errors.New("rdpbridge: host said goodbye")
 
 // This is the command plane (milestone 4): a handshake that binds a session id,
 // an allowlist-gated executor that the in-session helper runs commands through,
@@ -35,8 +40,34 @@ type ExecFunc func(ctx context.Context, arg string) ([]byte, error)
 
 // Executor is the helper's allowlist: only registered opcodes may run.
 type Executor struct {
-	mu  sync.RWMutex
-	ops map[uint8]ExecFunc
+	mu      sync.RWMutex
+	ops     map[uint8]ExecFunc
+	running atomic.Int32 // commands in progress; the idle timeout waits for them
+	lastEnd atomic.Int64 // unix nanoseconds when the last result reached the host (or the command failed)
+
+	working     atomic.Int32 // commands executing now (not counting sending their results)
+	onWork      func(working bool)
+	taskTimeout time.Duration
+}
+
+// SetWorkHook registers f to be called when the executor starts working (a
+// command begins) and when it goes idle again. The helper uses it to turn the
+// billboard's code yellow while a task runs. Set it before serving.
+func (e *Executor) SetWorkHook(f func(working bool)) { e.onWork = f }
+
+// SetTaskTimeout limits how long one command may run: its context is cancelled
+// after d. Zero means no limit. Set it before serving.
+func (e *Executor) SetTaskTimeout(d time.Duration) { e.taskTimeout = d }
+
+// LastFinished returns when the helper last finished with the host: the last
+// result delivered to it, or the last command if that was not delivered; the
+// zero time if there has been none.
+func (e *Executor) LastFinished() time.Time {
+	n := e.lastEnd.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
 }
 
 // NewExecutor returns an empty allowlist. Register the operations the helper is
@@ -51,12 +82,30 @@ func (e *Executor) Register(op uint8, fn ExecFunc) {
 }
 
 func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error) {
+	e.running.Add(1)
+	if e.working.Add(1) == 1 && e.onWork != nil {
+		e.onWork(true)
+	}
+	defer func() {
+		if e.working.Add(-1) == 0 && e.onWork != nil {
+			e.onWork(false)
+		}
+		e.lastEnd.Store(time.Now().UnixNano())
+		e.running.Add(-1)
+	}()
+	if e.taskTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.taskTimeout)
+		defer cancel()
+	}
 	e.mu.RLock()
 	fn := e.ops[op]
 	e.mu.RUnlock()
 	if fn == nil {
 		return nil, ErrOpNotAllowed
 	}
+	t0 := time.Now()
+	defer func() { Stats.Since("helper.task", t0) }()
 	return fn(ctx, arg)
 }
 
@@ -136,10 +185,32 @@ func HelperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (sid st
 	return info.Token, nil
 }
 
+// resultSendLimit bounds how long the helper keeps trying to deliver one result.
+const resultSendLimit = 60 * time.Second
+
 // HelperServe runs the command loop until ctx is done or the pipe fails,
 // dispatching each exec through the Executor and replying with a Result.
 func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 	h := newHelperState(exec)
+	// Results are sent from a goroutine, so this loop keeps reading while one is
+	// on its way. Otherwise a result whose last acknowledgement never arrives
+	// (the host closed first) would leave the helper deaf to the host's goodbye
+	// and to every later command.
+	sendCtx, cancelSend := context.WithCancel(ctx)
+	defer cancelSend()
+	var sendDone chan error // result in flight; nil when none
+	waitSend := func() error {
+		if sendDone == nil {
+			return nil
+		}
+		select {
+		case err := <-sendDone:
+			sendDone = nil
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	for {
 		raw, err := pipe.ReceiveMessage(ctx)
 		if err != nil {
@@ -150,6 +221,10 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 			continue
 		}
 		op, _ := OpcodeOf(msg)
+		if op == OpBye {
+			cancelSend() // the host has what it needs: stop sending
+			return ErrSessionBye
+		}
 		if op != OpExec {
 			continue // ignore anything that is not a command
 		}
@@ -157,9 +232,25 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		if err != nil {
 			continue
 		}
-		if err := pipe.SendMessage(ctx, h.handle(ctx, e)); err != nil {
-			return err
+		// The previous result must be out before the next command's result goes.
+		if err := waitSend(); err != nil {
+			Logf("helper: result delivery failed: %v", err)
 		}
+		reply := h.handle(ctx, e)
+		// Delivering the result can take seconds over the optical link. The idle
+		// time runs from when the host has received it, so the session counts as
+		// busy while it is sent, but only for a bounded time.
+		exec.running.Add(1)
+		done := make(chan error, 1)
+		sendDone = done
+		go func() {
+			sctx, c := context.WithTimeout(sendCtx, resultSendLimit)
+			defer c()
+			err := pipe.SendMessage(sctx, reply)
+			exec.lastEnd.Store(time.Now().UnixNano())
+			exec.running.Add(-1)
+			done <- err
+		}()
 	}
 }
 
@@ -177,10 +268,42 @@ type HostSession struct {
 	nextID  uint32
 	mu      sync.Mutex
 	waiters map[uint32]chan Result
+	onClose []func()
 
 	errOnce sync.Once
 	err     error
+
+	// SendTimeout, when set, bounds how long Call may take to deliver a command
+	// (not to get its result). A session kept open between commands can have been
+	// closed by the helper meanwhile; this makes that show up in seconds as a
+	// *NotSentError instead of waiting for the whole call timeout.
+	SendTimeout time.Duration
+
+	release func() // gives the user's window back; set by ConnectHost
 }
+
+// NotSentError reports that a command was not delivered to the helper, so the
+// caller may reconnect and send it again. (If only the last acknowledgement was
+// lost the helper may already have run it, so retry only commands that are safe
+// to repeat or only on a session that was kept open.)
+type NotSentError struct{ Err error }
+
+func (e *NotSentError) Error() string { return "command not delivered: " + e.Err.Error() }
+func (e *NotSentError) Unwrap() error { return e.Err }
+
+// SetRelease registers what Release does.
+func (s *HostSession) SetRelease(f func()) { s.release = f }
+
+// Release gives the user's own window back after a command, without ending the
+// session. The next command brings the remote session forward again.
+func (s *HostSession) Release() {
+	if s.release != nil {
+		s.release()
+	}
+}
+
+// Alive reports whether the session has not been closed or failed.
+func (s *HostSession) Alive() bool { return s.ctx.Err() == nil }
 
 // HostConnect waits for the helper's Hello, offers it to allow (which may reject
 // it), replies with a HelloAck, and returns a session ready for Call. allow may
@@ -222,14 +345,43 @@ func HostConnect(ctx context.Context, pipe *MessagePipe, allow func(Hello) bool)
 // SID returns the session id bound at handshake.
 func (s *HostSession) SID() string { return s.sid }
 
-// Close stops the session's receive loop.
+// Close says goodbye to the helper, so it frees the session at once, and stops
+// the session's receive loop. The goodbye is best effort: if it cannot be
+// delivered the helper falls back to its idle timeout.
 func (s *HostSession) Close() error {
+	gb := time.Now()
+	defer func() { Stats.Since("goodbye", gb) }()
+	bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
+	if err := s.pipe.SendMessage(bctx, Pack([]byte{OpBye})); err != nil {
+		Logf("host: goodbye sent, no acknowledgement (%v)", err)
+	} else {
+		Logf("host: goodbye sent")
+	}
+	bcancel()
 	s.cancel()
+	s.mu.Lock()
+	hooks := s.onClose
+	s.onClose = nil
+	s.mu.Unlock()
+	for _, f := range hooks {
+		f()
+	}
 	return nil
+}
+
+// OnClose registers f to run once when the session is closed, after the link
+// has stopped. Hooks run in registration order.
+func (s *HostSession) OnClose(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onClose = append(s.onClose, f)
 }
 
 // Call sends one command and waits for its correlated Result.
 func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, error) {
+	if err := waitWhilePaused(ctx); err != nil {
+		return Result{}, err
+	}
 	id := atomic.AddUint32(&s.nextID, 1)
 	ch := make(chan Result, 1)
 	s.mu.Lock()
@@ -241,11 +393,24 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 		s.mu.Unlock()
 	}()
 
-	if err := s.pipe.SendMessage(ctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	t0 := time.Now()
+	sctx := ctx
+	if s.SendTimeout > 0 {
+		var c context.CancelFunc
+		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
+		defer c()
+	}
+	if err := s.pipe.SendMessage(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+		if ctx.Err() == nil {
+			return Result{}, &NotSentError{Err: err}
+		}
 		return Result{}, err
 	}
+	Stats.Since("call.send", t0)
+	t1 := time.Now()
 	select {
 	case r := <-ch:
+		Stats.Since("call.wait", t1)
 		return r, nil
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
@@ -342,3 +507,7 @@ func randomToken() string {
 	}
 	return hex.EncodeToString(b[:])
 }
+
+// Busy reports whether a command is running. The helper does not end an idle
+// session while one is, so a long app action is not cut short.
+func (e *Executor) Busy() bool { return e.running.Load() > 0 }

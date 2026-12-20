@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+
+	"goui/internal/jsonb"
 )
 
 // GBP (the message layer) is encoded compactly, not as JSON, because the
@@ -75,6 +77,9 @@ type Exec struct {
 	Arg string
 }
 
+// resultJSONB marks a Result whose Data is in the jsonb form (bit 1 of the ok byte).
+const resultJSONB = 2
+
 // Result is the helper's reply to an Exec, correlated by ID.
 type Result struct {
 	ID   uint32
@@ -104,6 +109,11 @@ func (m HelloAck) Encode() []byte {
 func (m Exec) Encode() []byte {
 	b := []byte{OpExec}
 	b = binary.AppendUvarint(b, uint64(m.ID))
+	if c, ok := compactArg(m.Op, m.Arg); ok {
+		// Known command: arguments as short codes, taking the rest of the message.
+		b = append(b, m.Op|execCompact)
+		return append(b, c...)
+	}
 	b = append(b, m.Op)
 	b = appendStr(b, m.Arg)
 	return b
@@ -116,6 +126,12 @@ func (m Result) Encode() []byte {
 	var ok byte
 	if m.OK {
 		ok = 1
+	}
+	// A JSON result travels in the compact binary form (jsonb) when that is smaller
+	// and decodes to exactly the same document; it takes the rest of the message.
+	if enc, err := jsonb.Encode(m.Data); err == nil && len(enc) < len(m.Data) {
+		b = append(b, ok|resultJSONB)
+		return append(b, enc...)
 	}
 	b = append(b, ok)
 	b = appendBytes(b, m.Data)
@@ -166,6 +182,18 @@ func DecodeExec(msg []byte) (Exec, error) {
 	var e Exec
 	e.ID = uint32(r.uvarint())
 	e.Op, _ = r.byte()
+	if e.Op&execCompact != 0 {
+		e.Op &^= execCompact
+		if r.err != nil {
+			return e, r.err
+		}
+		arg, err := expandArg(e.Op, r.b)
+		if err != nil {
+			return Exec{}, err
+		}
+		e.Arg = arg
+		return e, nil
+	}
 	e.Arg = r.str()
 	return e, r.err
 }
@@ -179,7 +207,18 @@ func DecodeResult(msg []byte) (Result, error) {
 	var res Result
 	res.ID = uint32(r.uvarint())
 	ok, _ := r.byte()
-	res.OK = ok == 1
+	res.OK = ok&1 == 1
+	if ok&resultJSONB != 0 {
+		if r.err != nil {
+			return res, r.err
+		}
+		data, err := jsonb.Decode(r.b)
+		if err != nil {
+			return Result{}, err
+		}
+		res.Data = data
+		return res, nil
+	}
 	res.Data = r.bytes()
 	return res, r.err
 }

@@ -60,15 +60,15 @@ func TestMessagePipeLoopback(t *testing.T) {
 func TestMessagePipeOptical(t *testing.T) {
 	screen := &fakeScreen{}
 	kb := &fakeKeyboard{ch: make(chan string, 1024)}
-	opt := OpticalOptions{Poll: time.Millisecond}
+	opt := OpticalOptions{Poll: time.Millisecond, Dwell: 6 * time.Millisecond}
 
 	hostT := NewHostTransport(kb, screen, opt)
 	helperT := NewHelperTransport(screen, kb, opt)
 
 	hostKey, _ := NewAESGCM(testKey(), 0, 1, 12)
 	helperKey, _ := NewAESGCM(testKey(), 1, 0, 12)
-	hostLink := NewLink(hostT, LinkOptions{Retransmit: 15 * time.Millisecond, Sealer: hostKey})
-	helperLink := NewLink(helperT, LinkOptions{Retransmit: 15 * time.Millisecond, Sealer: helperKey})
+	hostLink := NewLink(hostT, LinkOptions{Retransmit: 15 * time.Millisecond, BatchWait: 150 * time.Millisecond, Sealer: hostKey})
+	helperLink := NewLink(helperT, LinkOptions{Retransmit: 15 * time.Millisecond, BatchWait: 150 * time.Millisecond, Sealer: helperKey})
 	defer hostLink.Close()
 	defer helperLink.Close()
 

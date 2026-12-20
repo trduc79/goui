@@ -126,7 +126,20 @@ func Find(m Match) (uintptr, error) {
 		visible := w32.IsWindowVisible(h)
 		class := strings.ToLower(w32.ClassName(h))
 		title := strings.ToLower(w32.WindowCaption(h))
-		if s := score(m, visible, class, title); s > bestScore {
+		s := score(m, visible, class, title)
+		if s >= 0 && visible {
+			// An app can have several windows (Teams allows several profiles).
+			// Prefer the one the user is working in: the foreground window, then
+			// one that is not minimized, so a hidden or other-profile window is
+			// never picked while a window in use exists.
+			if !w32.IsIconic(h) {
+				s += 3
+			}
+			if w32.RootWindow(h) == w32.RootWindow(w32.GetForegroundWindow()) {
+				s += 4
+			}
+		}
+		if s > bestScore {
 			best, bestScore, bestVisible = h, s, visible
 		}
 		return true

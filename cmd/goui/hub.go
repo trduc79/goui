@@ -1,0 +1,465 @@
+//go:build windows
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"goui/internal/rdpbridge"
+)
+
+// The hub is the one process that talks to the helper. It keeps a single session
+// open, runs every command one at a time in arrival order, and answers each
+// `goui remote ...` over a local socket. Commands that arrive close together
+// share the session, so they skip the connect and goodbye (about 3 s each);
+// when the hub has been idle for -reuse it says goodbye, which also frees the
+// helper and gives the user's window back. `goui remote` starts the hub when it
+// is not running.
+
+type hubRequest struct {
+	Cmd         string  `json:"cmd"` // call | status | stop
+	Auth        string  `json:"auth"`
+	Op          uint8   `json:"op,omitempty"`
+	Arg         string  `json:"arg,omitempty"`
+	TimeoutMs   int     `json:"timeout_ms,omitempty"`
+	Hwnd        uint64  `json:"hwnd,omitempty"`
+	Module      int     `json:"module,omitempty"`
+	Quiet       int     `json:"quiet,omitempty"`
+	TypeDelayMs float64 `json:"type_delay_ms,omitempty"`
+}
+
+type hubReply struct {
+	OK        bool   `json:"ok"`
+	Data      []byte `json:"data,omitempty"`
+	Err       string `json:"err,omitempty"`
+	Session   uint64 `json:"session,omitempty"`
+	Reused    bool   `json:"reused,omitempty"`
+	ConnectMs int64  `json:"connect_ms,omitempty"`
+	CallMs    int64  `json:"call_ms,omitempty"`
+	QueuedMs  int64  `json:"queued_ms,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+func hubSocketPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.TempDir()
+	}
+	return filepath.Join(home, "goui", "hub.sock")
+}
+
+func hubSocketPathDir() string { return filepath.Dir(hubSocketPath()) }
+
+func hubLogPath() string { return filepath.Join(filepath.Dir(hubSocketPath()), "hub.log") }
+
+// ---- server ----
+
+type hubJob struct {
+	req    hubRequest
+	ctx    context.Context
+	reply  chan hubReply
+	queued time.Time
+}
+
+type hubServer struct {
+	key   []byte
+	auth  string
+	reuse time.Duration
+	idle  time.Duration
+	jobs  chan *hubJob
+	start time.Time
+	// locate finds the remote session window for a request (tests replace it).
+	locate func(hwnd uintptr) (session, input uintptr, err error)
+
+	// owned by the worker goroutine
+	sess     *rdpbridge.HostSession
+	sessKey  string
+	sessHWND uintptr
+	lastDone time.Time
+	calls    int
+	connects int
+}
+
+// locateSession is the real window lookup.
+func locateSession(hwnd uintptr) (uintptr, uintptr, error) {
+	session, err := findSession(hwnd)
+	if err != nil {
+		return 0, 0, err
+	}
+	input := rdpbridge.FindInputWindow(session)
+	if input == 0 {
+		return 0, 0, errors.New("remote session input window not found; is the session open and not minimized?")
+	}
+	return session, input, nil
+}
+
+func (h *hubServer) status() string {
+	state := "no session open"
+	if h.sess != nil && h.sess.Alive() {
+		state = fmt.Sprintf("session open, last command %v ago (closes after %v idle)", time.Since(h.lastDone).Round(time.Second), h.reuse)
+	}
+	return fmt.Sprintf("hub up %v; %s; %d commands, %d connections", time.Since(h.start).Round(time.Second), state, h.calls, h.connects)
+}
+
+func (h *hubServer) dropSession(say bool) {
+	if h.sess == nil {
+		return
+	}
+	s := h.sess
+	h.sess = nil
+	if say {
+		rdpbridge.Logf("hub: closing the session")
+	}
+	_ = s.Close()
+}
+
+// ensure returns a session for req: the open one when it is recent enough and
+// was made with the same window and code settings, otherwise a new one.
+func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet int) (sess *rdpbridge.HostSession, session uintptr, reused bool, connectMs int64, err error) {
+	params, err := rdpbridge.CodeParams(module, quiet)
+	if err != nil {
+		return nil, 0, false, 0, err
+	}
+	session, input, err := h.locate(uintptr(req.Hwnd))
+	if err != nil {
+		return nil, 0, false, 0, err
+	}
+	k := fmt.Sprintf("%x/%d/%d", session, module, quiet)
+	if h.sess != nil && h.sess.Alive() && h.sessKey == k && time.Since(h.lastDone) < h.reuse {
+		h.sess.SendTimeout = 8 * time.Second
+		return h.sess, session, true, 0, nil
+	}
+	h.dropSession(false)
+	t0 := time.Now()
+	rdpbridge.Stats.Reset()
+	s, err := rdpbridge.ConnectHost(ctx, session, input, h.key, params)
+	if err != nil {
+		return nil, 0, false, 0, err
+	}
+	s.SendTimeout = 0
+	h.sess, h.sessKey, h.sessHWND = s, k, session
+	h.connects++
+	return s, session, false, time.Since(t0).Milliseconds(), nil
+}
+
+func (h *hubServer) run(job *hubJob) hubReply {
+	req := job.req
+	module, quiet := req.Module, req.Quiet
+	if module == 0 {
+		module = defaultCodeModule
+	}
+	if quiet == 0 {
+		quiet = defaultCodeQuiet
+	}
+	if req.TypeDelayMs > 0 {
+		rdpbridge.SetTypeDelay(time.Duration(req.TypeDelayMs * float64(time.Millisecond)))
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 3 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(job.ctx, timeout)
+	defer cancel()
+
+	rep := hubReply{QueuedMs: time.Since(job.queued).Milliseconds()}
+	for attempt := 0; attempt < 2; attempt++ {
+		sess, session, reused, cms, err := h.ensure(ctx, req, module, quiet)
+		if err != nil {
+			rep.Err = err.Error()
+			return rep
+		}
+		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
+		t0 := time.Now()
+		res, err := sess.Call(ctx, req.Op, req.Arg)
+		rep.CallMs = time.Since(t0).Milliseconds()
+		h.lastDone = time.Now()
+		if err != nil {
+			var ns *rdpbridge.NotSentError
+			if reused && errors.As(err, &ns) && attempt == 0 {
+				// The helper dropped the session while the hub kept it open: start
+				// over with a fresh one and send the command again.
+				rdpbridge.Logf("hub: the open session is gone (%v), reconnecting", err)
+				h.dropSession(false)
+				continue
+			}
+			h.dropSession(false) // do not reuse a session that just failed
+			rep.Err = err.Error()
+			return rep
+		}
+		h.calls++
+		sess.Release() // the user's own window comes back until the next command
+		if !res.OK {
+			rep.Err = "helper: " + string(res.Data)
+			return rep
+		}
+		rep.OK, rep.Data = true, res.Data
+		return rep
+	}
+	rep.Err = "could not reconnect to the helper"
+	return rep
+}
+
+func (h *hubServer) worker(ctx context.Context, stop context.CancelFunc) {
+	tk := time.NewTicker(time.Second)
+	defer tk.Stop()
+	lastActive := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			h.dropSession(true)
+			return
+		case job := <-h.jobs:
+			if job.ctx.Err() != nil {
+				job.reply <- hubReply{Err: "cancelled before it started"}
+				continue
+			}
+			job.reply <- h.run(job)
+			lastActive = time.Now()
+		case <-tk.C:
+			if h.sess != nil && time.Since(h.lastDone) >= h.reuse {
+				h.dropSession(true) // free the helper and give the window back
+			}
+			if h.sess == nil && h.idle > 0 && time.Since(lastActive) >= h.idle {
+				rdpbridge.Logf("hub: idle for %v, exiting", h.idle)
+				stop()
+			}
+		}
+	}
+}
+
+// listen serves requests on ln until ctx ends, running commands one at a time.
+func (h *hubServer) listen(ctx context.Context, stop context.CancelFunc, ln net.Listener) {
+	go func() { <-ctx.Done(); ln.Close() }()
+	go h.serve(ctx, stop, ln)
+	h.worker(ctx, stop)
+}
+
+func (h *hubServer) serve(ctx context.Context, stop context.CancelFunc, ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go h.handle(ctx, stop, c)
+	}
+}
+
+func (h *hubServer) handle(ctx context.Context, stop context.CancelFunc, c net.Conn) {
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	r := bufio.NewReader(c)
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	var req hubRequest
+	reply := func(rep hubReply) { b, _ := json.Marshal(rep); _, _ = c.Write(append(b, '\n')) }
+	if json.Unmarshal(line, &req) != nil {
+		reply(hubReply{Err: "bad request"})
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(req.Auth), []byte(h.auth)) != 1 {
+		reply(hubReply{Err: "this hub was started with a different link key; stop it with `goui remote hub -stop` and run again"})
+		return
+	}
+	switch req.Cmd {
+	case "status":
+		reply(hubReply{OK: true, Status: "(queued behind running commands is not shown)"})
+		return
+	case "stop":
+		reply(hubReply{OK: true, Status: "stopping"})
+		stop()
+		return
+	case "call":
+	default:
+		reply(hubReply{Err: "unknown command"})
+		return
+	}
+	// The job is cancelled if the client goes away (Ctrl+C): the connection then
+	// reads EOF.
+	jctx, jcancel := context.WithCancel(ctx)
+	defer jcancel()
+	go func() { _, _ = r.Peek(1); jcancel() }()
+	job := &hubJob{req: req, ctx: jctx, reply: make(chan hubReply, 1), queued: time.Now()}
+	select {
+	case h.jobs <- job:
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case rep := <-job.reply:
+		reply(rep)
+	case <-ctx.Done():
+	}
+}
+
+func cmdRemoteHub(args []string) error {
+	var reuse, idle time.Duration
+	var doStop, doStatus bool
+	var stopKey string
+	fs := newFlagSet("remote hub")
+	fs.DurationVar(&reuse, "reuse", 15*time.Second, "keep the session open this long after a command so the next one skips connecting; then say goodbye (keep it under the helper's -session-timeout)")
+	fs.DurationVar(&idle, "idle", 30*time.Minute, "exit after this long with no commands and no open session (0 = never)")
+	fs.BoolVar(&doStop, "stop", false, "stop the running hub")
+	fs.BoolVar(&doStatus, "status", false, "say whether the hub is running")
+	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the hub at once")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	key, err := linkKey()
+	if err != nil {
+		return err
+	}
+	auth := rdpbridge.LinkAuth(key)
+	if doStop || doStatus {
+		cmd := "status"
+		if doStop {
+			cmd = "stop"
+		}
+		rep, err := hubExchange(hubRequest{Cmd: cmd, Auth: auth}, 5*time.Second)
+		if err != nil {
+			fmt.Println("hub is not running")
+			return nil
+		}
+		if rep.Err != "" {
+			return errors.New(rep.Err)
+		}
+		fmt.Println("hub:", rep.Status)
+		return nil
+	}
+	stopVK, err := parseStopKey(stopKey)
+	if err != nil {
+		return err
+	}
+	// Already running? Then there is nothing to do.
+	if c, err := net.DialTimeout("unix", hubSocketPath(), time.Second); err == nil {
+		c.Close()
+		fmt.Fprintln(os.Stderr, "goui hub: already running")
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(hubSocketPath()), 0o700); err != nil {
+		return err
+	}
+	_ = os.Remove(hubSocketPath()) // a stale file from a hub that did not exit cleanly
+	ln, err := net.Listen("unix", hubSocketPath())
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if rec, rerr := rdpbridge.StartRecorder("host"); rerr == nil {
+		defer rec.Stop()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go pauseHotkey(ctx)
+	go emergencyStop(ctx, stopVK, false)
+	h := &hubServer{key: key, auth: auth, reuse: reuse, idle: idle, jobs: make(chan *hubJob, 64), start: time.Now(), locate: locateSession}
+	rdpbridge.Logf("hub: started (key fingerprint %s), session kept %v after the last command", fingerprint(key), reuse)
+	h.listen(ctx, stop, ln)
+	rdpbridge.Logf("hub: stopped")
+	return nil
+}
+
+func fingerprint(key []byte) string { return rdpbridge.KeyFingerprint(key) }
+
+// ---- client ----
+
+func hubExchange(req hubRequest, wait time.Duration) (hubReply, error) {
+	c, err := net.DialTimeout("unix", hubSocketPath(), 2*time.Second)
+	if err != nil {
+		return hubReply{}, err
+	}
+	defer c.Close()
+	b, _ := json.Marshal(req)
+	if _, err := c.Write(append(b, '\n')); err != nil {
+		return hubReply{}, err
+	}
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil {
+		return hubReply{}, err
+	}
+	var rep hubReply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		return hubReply{}, err
+	}
+	return rep, nil
+}
+
+// startHub launches the hub as a detached background process with the same
+// environment (so it has the link key) and waits until it listens.
+func startHub() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(hubLogPath()), 0o700); err != nil {
+		return err
+	}
+	logf, err := os.OpenFile(hubLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer logf.Close()
+	cmd := exec.Command(exe, "remote", "hub")
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008 | 0x00000200} // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, err := net.DialTimeout("unix", hubSocketPath(), 300*time.Millisecond); err == nil {
+			c.Close()
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fmt.Errorf("the hub did not start (see %s)", hubLogPath())
+}
+
+// runViaHub sends one command to the hub (starting it if needed) and prints the
+// result the same way a direct run would.
+func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
+	key, err := linkKey()
+	if err != nil {
+		return err
+	}
+	req.Cmd, req.Auth, req.Op, req.Arg = "call", rdpbridge.LinkAuth(key), call.op, call.arg
+	wait := time.Duration(req.TimeoutMs)*time.Millisecond + 30*time.Second
+	rep, err := hubExchange(req, wait)
+	if err != nil {
+		// Not running (or a stale socket): start it and try once more.
+		if serr := startHub(); serr != nil {
+			return fmt.Errorf("hub: %w", serr)
+		}
+		if rep, err = hubExchange(req, wait); err != nil {
+			return fmt.Errorf("hub: %w", err)
+		}
+	}
+	if showStats {
+		how := "new session"
+		if rep.Reused {
+			how = "session reused"
+		}
+		fmt.Fprintf(os.Stderr, "goui: hub: %s, connect %.1fs, command %.1fs, queued %.1fs\n", how, float64(rep.ConnectMs)/1000, float64(rep.CallMs)/1000, float64(rep.QueuedMs)/1000)
+	}
+	if rep.Err != "" {
+		return errors.New(rep.Err)
+	}
+	return call.render(rep.Data, uintptr(rep.Session))
+}

@@ -42,6 +42,7 @@ Read this repository in this order:
 | Investigate Slack Desktop accessibility parsing | `internal/slack/parse.go` and `internal/slack/types.go` | `internal/uia/uia.go`, `internal/uia/probe_*_test.go` |
 | Investigate Microsoft Teams accessibility parsing | `internal/teams/parse.go` and `internal/teams/types.go` | `internal/teams/probe_test.go`, `internal/uia/uia.go` |
 | Investigate Windows App accessibility parsing | `internal/windowsapp/parse.go` and `internal/windowsapp/types.go` | `internal/windowsapp/probe_test.go`, `internal/uia/uia.go` |
+| Investigate Remote Desktop Connection (mstsc) dialog parsing | `internal/remotedesktop/client.go` and `internal/remotedesktop/parse.go` | `internal/remotedesktop/probe_test.go`, `internal/remotedesktop/live_test.go` |
 | Investigate Azure Storage Explorer accessibility parsing | `internal/storageexplorer/parse.go` and `internal/storageexplorer/types.go` | `internal/storageexplorer/probe_test.go`, `internal/uia/uia.go` |
 | Debug raw UI Automation COM behavior | `internal/uia/uia.go` | `internal/uia/probe_*_test.go` |
 | Add or update tests | test file beside the package | `go test ./...` for the final focused verification |
@@ -216,6 +217,47 @@ Connect button). It waits briefly for the remote session window
 presents a credential or certificate prompt, goui returns it **unanswered** as
 `state: "needs_verification"` with the prompt text and buttons: the agent must
 ask the user to verify, and goui never fills in or confirms such prompts.
+
+### Remote Desktop Connection support
+
+The classic Remote Desktop Connection client (`mstsc.exe`) is exposed through
+the `goui_remotedesktop_*` MCP tools and `goui remotedesktop` CLI commands:
+
+```powershell
+goui remotedesktop status
+goui remotedesktop recent
+goui remotedesktop open
+goui remotedesktop connect --computer desk.example.com
+```
+
+`remotedesktop open` starts `mstsc.exe` when it is not running and restores its
+dialog from the tray without stealing the foreground. `remotedesktop status`
+reports the Computer box text, whether **Connect** is enabled, the open
+sessions and any visible prompt. `remotedesktop recent` lists the Computer box
+history.
+
+`remotedesktop connect --computer <name>` writes the name into the Computer box
+with `WM_SETTEXT` (verifying it reads back), then presses **Connect** through
+UI Automation, falling back to a posted `BM_CLICK`. These are all background
+operations: the dialog does not need focus. It waits briefly for a new session
+window (`TscShellContainerClass` owned by `mstsc.exe`) and reports
+`session_open`. A credential or certificate dialog is returned **unanswered** as
+`state: "needs_verification"`, exactly as with the Windows App. Only `mstsc.exe`
+windows are considered, so Windows App sessions (`msrdc.exe`) are never mixed in.
+
+The Settings tab pages are child dialogs with the same class as the Credentials
+prompt. goui tells them apart by caption (the tab labels, read from UI
+Automation), so a visible tab page is not reported as a prompt.
+
+### Remote session link (helper/host)
+
+Teams, Slack, OneNote, Storage Explorer and other UIA apps inside a Remote
+Desktop session can be driven from the local PC over screen (optical codes)
+and keyboard (typed base32), with encrypted, compact frames. Run
+`goui helper serve` in the session and `goui remote <cmd>` locally; a hub
+process reuses one session and `goui dashboard` shows performance. See
+[docs/](docs/README.md): remote-link, protocol, operations, metrics-and-tuning,
+testing.
 
 ### Azure Storage Explorer support
 
@@ -523,6 +565,10 @@ Tools (all prefixed `goui_`):
 | `goui_windowsapp_devices` | Windows App device/resource cards |
 | `goui_windowsapp_open` | Start or restore the Windows App |
 | `goui_windowsapp_connect` | Connect to a device by name (prompts returned unanswered) |
+| `goui_remotedesktop_status` | Remote Desktop Connection Computer box, Connect state, sessions, prompt state |
+| `goui_remotedesktop_recent` | Computer box history |
+| `goui_remotedesktop_open` | Start or restore Remote Desktop Connection |
+| `goui_remotedesktop_connect` | Connect to a computer name or IP (prompts returned unanswered) |
 | `goui_storageexplorer_status` | Storage Explorer selection, tab, blob path and properties |
 | `goui_storageexplorer_nodes` | Storage Explorer resource tree |
 | `goui_storageexplorer_select_node` | Select a node, read properties, restore selection |
@@ -564,9 +610,16 @@ workflows.
 - `internal/windowsapp/` — Windows App (Windows 365/AVD) launch, device card
   parsing, menu-driven connect and verification-prompt surfacing exposed by
   `goui windowsapp` and `goui_windowsapp_*`.
+- `internal/remotedesktop/` — classic Remote Desktop Connection (`mstsc.exe`)
+  Computer-box connect, history, session listing and prompt surfacing exposed
+  by `goui remotedesktop` and `goui_remotedesktop_*`.
 - `internal/storageexplorer/` — Azure Storage Explorer resource-tree, blob grid
   and property-panel parsers plus UIA selection exposed by
   `goui storageexplorer` and `goui_storageexplorer_*`.
+- `internal/rdpbridge/` — remote link: GVC billboard, typing, frames, burst link, codecs,
+  helper/host sessions, metrics. `internal/jsonb/` — lossless compact binary JSON for
+  results. `internal/appsnap/` — generic app snapshot/act. `internal/visualcode/` — GVC code.
+- `docs/` — project documentation (remote link, protocol, operations, metrics, testing).
 - `scripts/` — portable-Go setup and the project-local MCP launcher.
 - `.opencode/opencode.json` — project-local OpenCode MCP registration.
 - `bin/` — generated executable output; gitignored and rebuilt by `build.ps1`.
@@ -590,6 +643,11 @@ workflows.
 - `internal/windowsapp/parse_test.go` — Windows App device/menu/prompt parser
   fixtures; `live_test.go` and `probe_test.go` are opt-in read-only checks
   (`GOUIWINAPP_LIVE=1` / `GOUIWINAPP_PROBE=1`) against a running Windows App.
+- `internal/remotedesktop/parse_test.go` — Remote Desktop host/title, caption,
+  computer-name and prompt-text helper fixtures (no Windows needed);
+  `live_test.go` and `probe_test.go` are opt-in read-only checks
+  (`GOUIRDP_LIVE=1` / `GOUIRDP_PROBE=1`) against a running mstsc window. Neither
+  presses Connect.
 - `internal/storageexplorer/parse_test.go` — Storage Explorer tree depth, blob
   grid and breadcrumb fixtures; `live_test.go`/`probe_test.go` are opt-in
   read-only checks (`GOUIASE_LIVE=1` / `GOUIASE_PROBE=1`).

@@ -10,6 +10,7 @@ import (
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
+	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -372,6 +373,39 @@ func tools(e *automation.Engine) []tool {
 			},
 		},
 		{
+			Name:        "goui_teams_snapshot",
+			Description: "Read-only: write Microsoft Teams' UI Automation tree (names, types, positions) to a JSON file and return only a summary. Use this inside a remote session where Teams is only pixels locally. The file can contain chat text: do not echo it.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"out":  desc(pStr, "Optional output file. Default is %LOCALAPPDATA%\\goui\\teams-snapshot.json."),
+				"max":  desc(pNum, "Maximum elements to write (default 3000)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				snap, err := teams.TakeSnapshot(uintptr(hwnd), int(a.num("max", float64(teams.DefaultSnapshotMax))))
+				if err != nil {
+					return nil, err
+				}
+				path := a.str("out")
+				if path == "" {
+					path = teams.DefaultSnapshotPath()
+				}
+				if err := teams.SaveSnapshot(path, snap); err != nil {
+					return nil, err
+				}
+				return map[string]any{
+					"path":          path,
+					"element_count": snap.ElementCount,
+					"written":       len(snap.Elements),
+					"truncated":     snap.Truncated,
+					"window":        snap.Title,
+				}, nil
+			},
+		},
+		{
 			Name:        "goui_windowsapp_status",
 			Description: "Get the Windows App (Windows 365 / Azure Virtual Desktop / remote desktop) window state: selected page, listed devices and any verification prompt currently shown.",
 			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Windows App window handle.")}),
@@ -445,6 +479,82 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.Connect(a.str("device"))
+			},
+		},
+		{
+			Name:        "goui_remotedesktop_status",
+			Description: "Get the Remote Desktop Connection (mstsc.exe) state: the computer in the Computer box, whether Connect is enabled, open remote sessions and any credential or certificate dialog currently shown.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Remote Desktop Connection window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := remotedesktop.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_remotedesktop_recent",
+			Description: "List the computers in the Remote Desktop Connection Computer box history (most recent first in the dropdown).",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Remote Desktop Connection window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := remotedesktop.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				recent, err := c.RecentComputers()
+				if recent == nil {
+					recent = []string{}
+				}
+				return recent, err
+			},
+		},
+		{
+			Name:        "goui_remotedesktop_open",
+			Description: "Open Remote Desktop Connection: start mstsc.exe when it is not running, restore its dialog from the tray, and return its status. Does not start a remote connection.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Remote Desktop Connection window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := remotedesktop.Open(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name: "goui_remotedesktop_connect",
+			Description: "Type a computer name or IP into the Remote Desktop Connection Computer box and press Connect to start the remote session. " +
+				"If the app asks for credentials or a certificate decision, the dialog is returned UNANSWERED in prompt; ask the user to answer it in the app, then check again with goui_remotedesktop_status.",
+			InputSchema: schema(map[string]any{
+				"hwnd":     desc(pAnyID, "Optional Remote Desktop Connection window handle."),
+				"computer": desc(pStr, "Computer name or IP address to connect to, e.g. \"desk.example.com\"."),
+			}, "computer"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := remotedesktop.Open(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Connect(a.str("computer"))
 			},
 		},
 		{

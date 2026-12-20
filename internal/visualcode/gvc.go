@@ -127,18 +127,42 @@ func (p Params) Encode(h Header, payload []byte) (*image.Gray, error) {
 
 // Decode locates and reads a GVC-1 frame from img.
 func (p Params) Decode(img image.Image) (Header, []byte, error) {
+	_, h, payload, err := p.DecodeLocated(img)
+	return h, payload, err
+}
+
+// DecodeLocated is Decode that also returns the box the code was found in, in
+// img coordinates, so a caller can point at it.
+func (p Params) DecodeLocated(img image.Image) (image.Rectangle, Header, []byte, error) {
 	if !p.valid() {
-		return Header{}, nil, ErrTooSmall
+		return image.Rectangle{}, Header{}, nil, ErrTooSmall
 	}
 	lo, hi, ok := lumaRange(img)
 	if !ok {
-		return Header{}, nil, ErrNotFound
+		return image.Rectangle{}, Header{}, nil, ErrNotFound
 	}
-	thr := (lo + hi) / 2
-	box, ok := darkBBox(img, thr)
-	if !ok {
-		return Header{}, nil, ErrNotFound
+	// Try the midpoint first, then darker and lighter cuts: scaling or
+	// compression can grey the code's edges, which moves the best threshold.
+	var firstErr error
+	for _, thr := range []int{(lo + hi) / 2, lo + (hi-lo)/4, lo + 3*(hi-lo)/4} {
+		for _, box := range codeCandidates(img, thr) {
+			h, payload, err := p.decodeBox(img, box, thr)
+			if err == nil {
+				return box, h, payload, nil
+			}
+			if err != ErrNotFound && firstErr == nil {
+				firstErr = err
+			}
+		}
 	}
+	if firstErr != nil {
+		return image.Rectangle{}, Header{}, nil, firstErr
+	}
+	return image.Rectangle{}, Header{}, nil, ErrNotFound
+}
+
+// decodeBox reads a code whose outline (its dark border) fills box.
+func (p Params) decodeBox(img image.Image, box image.Rectangle, thr int) (Header, []byte, error) {
 	pitchX := float64(box.Dx()) / float64(p.N)
 	pitchY := float64(box.Dy()) / float64(p.N)
 	if pitchX < 1 || pitchY < 1 {
@@ -281,34 +305,6 @@ func lumaRange(img image.Image) (lo, hi int, ok bool) {
 		return 0, 0, false
 	}
 	return lo, hi, true
-}
-
-func darkBBox(img image.Image, thr int) (image.Rectangle, bool) {
-	b := img.Bounds()
-	minX, minY := b.Max.X, b.Max.Y
-	maxX, maxY := b.Min.X-1, b.Min.Y-1
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			if lumaAt(img, x, y) < thr {
-				if x < minX {
-					minX = x
-				}
-				if x > maxX {
-					maxX = x
-				}
-				if y < minY {
-					minY = y
-				}
-				if y > maxY {
-					maxY = y
-				}
-			}
-		}
-	}
-	if maxX < minX || maxY < minY {
-		return image.Rectangle{}, false
-	}
-	return image.Rect(minX, minY, maxX+1, maxY+1), true
 }
 
 func meanLuma(img image.Image, cx, cy, win int) int {

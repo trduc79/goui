@@ -1,0 +1,58 @@
+# Operations
+
+## Setup
+1. `goui remote keygen` once; put the key in `.env` as `GOUI_LINK_KEY`
+   (gitignored). Host commands do not read `.env` themselves:
+   `set -a && . ./.env && set +a` (bash) or set the env var in PowerShell.
+2. Build with `.\build.ps1` (vet, tests, `bin\goui.exe`).
+3. Copy the **same** exe to the remote session and run `goui helper serve`.
+   Stop any running hub first (`goui remote hub -stop`).
+
+## Helper (`goui helper serve`)
+| Flag | Default | Meaning |
+|---|---|---|
+| `-debug` | off | last 5 log lines in small text under the code |
+| `-dwell` | 150ms | least time per code of a burst |
+| `-task-timeout` | 2m | longest one task; the light is yellow meanwhile |
+| `-session-timeout` | 20s | end a session after this idle time |
+| `-stop-key` | insert | press 5x quickly to stop the helper |
+| `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
+| `-module`, `-quiet` | defaults | must equal the host's |
+| `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
+
+The billboard has **Stop** and **Restart** buttons. The helper acks the
+goodbye before exiting a session and sends results from a goroutine so it
+still hears goodbye while a result is unacked.
+
+## Host (`goui remote <sub>`)
+Subcommands: keygen, ping, apps, snapshot, act, teams (status, chats, open,
+read, scroll, search, clear-search, snapshot), hub, paste.
+Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
+`-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
+`-app`, `-o`, `-max`, `-action -name -type -nth -value`, `-module`, `-quiet`,
+`-stop-key`.
+`goui remote paste` types clipboard text into the foreground remote session
+(hotkey Ctrl+Alt+Shift+V) when clipboard sharing is unavailable; no helper.
+
+## Safe typing
+Typing goes to the remote session only while the billboard is seen focused
+(black). Before each line the host clicks the code, types in 24-char pieces,
+and requires a black sighting between pieces. If the code turns red (focus
+lost) typing stops. A locked session is refused. Emergency stop: **Insert x5**.
+
+## Hub
+`goui remote hub [-reuse 15s] [-idle 30m] [-stop] [-status] [-stop-key]`
+is one background process holding one helper session so commands reuse it
+instead of reconnecting (connect about 1.4 s, goodbye about 0.8 s). Commands run
+one at a time (FIFO). It auto-starts on the first `goui remote ...` call.
+Unix socket `~/goui/hub.sock`, log `~/goui/hub.log`, authenticated by a hash of
+the key. Stop it before replacing `goui.exe`.
+
+## Browsing results
+Dashboard: `goui dashboard [-addr localhost:8787] [-dir]` (see
+[metrics-and-tuning.md](metrics-and-tuning.md)).
+
+## Teams window selection
+goui uses the Teams window already open (visible, not minimised, foreground
+preferred) and never launches Teams or restores it from the tray when a window
+exists. Multiple profiles are supported.

@@ -79,3 +79,19 @@ type Conversation struct {
 	Total    int       `json:"total"`
 	Messages []Message `json:"messages"`
 }
+
+// SearchItem is one visible entry on a Teams search results tab: a result row
+// or a line of text such as an empty-state notice.
+type SearchItem struct {
+	Type string `json:"type"` // listitem, text, button, group...
+	Name string `json:"name"`
+}
+
+// SearchResults is what Teams shows after a search.
+type SearchResults struct {
+	Query  string       `json:"query"`
+	Tab    string       `json:"tab"`            // the results tab that was read
+	Tabs   []string     `json:"tabs,omitempty"` // tabs Teams offers (People, Messages, Files, ...)
+	Window string       `json:"window,omitempty"`
+	Items  []SearchItem `json:"items"`
+}

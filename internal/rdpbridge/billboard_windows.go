@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"goui/internal/w32"
@@ -38,6 +39,19 @@ type Billboard struct {
 	bgra []byte // current frame as top-down 32bpp BGRA
 	cw   int
 	ch   int
+	code image.Image // last code rendered, kept so the colour can change
+	unfocused bool  // true while the billboard lacks keyboard focus
+	busy      bool  // true while the helper runs a task: the code is yellow
+	onStop    func() // button bar: set by SetButtons; nil means no bar
+	onRestart func()
+	busyMax   time.Duration
+	busyTimer *time.Timer
+
+	logMu    sync.Mutex // guards the debug log; never held with bb.mu taken after it
+	logOn    bool
+	logMax   int
+	logLines []string
+	logFont  uintptr // created on the UI thread at first paint
 
 	linebuf string // assembled on the UI thread only
 	lines   chan string
@@ -67,25 +81,285 @@ func (bb *Billboard) HWND() uintptr { return bb.hwnd }
 
 // Render paints img onto the billboard. It satisfies ScreenWriter.
 func (bb *Billboard) Render(img image.Image) error {
-	b := img.Bounds()
+	bb.mu.Lock()
+	bb.code = img
+	bb.redrawLocked()
+	bb.mu.Unlock()
+	bb.invalidate()
+	return nil
+}
+
+// SetFocused shows whether the billboard has keyboard focus. Focused, the code
+// is drawn black; unfocused, its dark modules are drawn red. The host reads the
+// colour from the screen, so it can tell when a command will reach the helper.
+func (bb *Billboard) SetFocused(focused bool) {
+	bb.mu.Lock()
+	changed := bb.unfocused == focused
+	bb.unfocused = !focused
+	if changed && bb.code != nil {
+		bb.redrawLocked()
+	}
+	bb.mu.Unlock()
+	if changed {
+		bb.invalidate()
+	}
+}
+
+// ButtonBarHeight is the height in pixels of the Stop/Restart bar along the
+// bottom of the billboard. Make the window at least this much taller than the
+// code when buttons are used.
+const ButtonBarHeight = 44
+
+// SetButtons shows a Stop and a Restart button in a bar along the bottom of the
+// billboard and runs the given function when one is clicked. The buttons are
+// drawn by the billboard itself, not as child windows: a real button would take
+// keyboard focus when clicked, and the host's typing would then go to it. Clicking
+// the bar gives the billboard focus instead.
+func (bb *Billboard) SetButtons(onStop, onRestart func()) {
+	bb.mu.Lock()
+	bb.onStop, bb.onRestart = onStop, onRestart
+	bb.mu.Unlock()
+	bb.invalidate()
+}
+
+// buttonRects returns the Stop and Restart button rectangles (client coords).
+func (bb *Billboard) buttonRects() (stop, restart rectStruct) {
+	top := int32(bb.h - ButtonBarHeight + 6)
+	stop = rectStruct{12, top, 12 + 150, top + 32}
+	restart = rectStruct{174, top, 174 + 150, top + 32}
+	return
+}
+
+// click handles a left click at (x, y): it takes keyboard focus and runs a button
+// if one was hit. The action runs on its own goroutine, never on the UI thread.
+func (bb *Billboard) click(x, y int32) {
+	procSetFocus.Call(bb.hwnd)
+	bb.mu.Lock()
+	onStop, onRestart := bb.onStop, bb.onRestart
+	bb.mu.Unlock()
+	if onStop == nil && onRestart == nil {
+		return
+	}
+	stop, restart := bb.buttonRects()
+	switch {
+	case onStop != nil && stop.contains(x, y):
+		go onStop()
+	case onRestart != nil && restart.contains(x, y):
+		go onRestart()
+	}
+}
+
+func (r rectStruct) contains(x, y int32) bool {
+	return x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+// paintButtons draws the button bar on hdc. The caller holds bb.mu.
+func (bb *Billboard) paintButtons(hdc uintptr) {
+	if bb.onStop == nil && bb.onRestart == nil {
+		return
+	}
+	bar := rectStruct{0, int32(bb.h - ButtonBarHeight), int32(bb.w), int32(bb.h)}
+	barBrush, _, _ := procCreateSolidBrush.Call(0x00F0F0F0)
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&bar)), barBrush)
+	procDeleteObject.Call(barBrush)
+	procSetBkMode.Call(hdc, 1) // TRANSPARENT
+	procSetTextColor.Call(hdc, 0x00202020)
+	stop, restart := bb.buttonRects()
+	for _, b := range []struct {
+		r     rectStruct
+		text  string
+		shown bool
+	}{{stop, "Stop helper", bb.onStop != nil}, {restart, "Restart helper", bb.onRestart != nil}} {
+		if !b.shown {
+			continue
+		}
+		fill, _, _ := procCreateSolidBrush.Call(0x00D8D8D8)
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&b.r)), fill)
+		procDeleteObject.Call(fill)
+		r := b.r
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(b.text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+	}
+}
+
+// Debug log: EnableLog turns on a small text area directly below the code that
+// shows the last n log lines (at most 5), so a run can be followed on the board
+// itself. Log adds a line. Only that area is repainted, so the code is not
+// disturbed.
+const (
+	logLineHeight = 14
+	logMaxLines   = 5
+	logGap        = 4
+)
+
+// EnableLog shows the last n lines (1..5) of the log under the code.
+func (bb *Billboard) EnableLog(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if n > logMaxLines {
+		n = logMaxLines
+	}
+	bb.logMu.Lock()
+	bb.logOn, bb.logMax = true, n
+	bb.logMu.Unlock()
+	bb.invalidateLog()
+}
+
+// Log adds one line to the debug area. It is safe from any goroutine and does
+// nothing until EnableLog is called.
+func (bb *Billboard) Log(line string) {
+	bb.logMu.Lock()
+	if !bb.logOn {
+		bb.logMu.Unlock()
+		return
+	}
+	bb.logLines = append(bb.logLines, line)
+	if len(bb.logLines) > bb.logMax {
+		bb.logLines = bb.logLines[len(bb.logLines)-bb.logMax:]
+	}
+	bb.logMu.Unlock()
+	bb.invalidateLog()
+}
+
+// logRect is the debug area in client coordinates, below the code.
+func (bb *Billboard) logRect(codeH int) rectStruct {
+	bb.logMu.Lock()
+	n := bb.logMax
+	bb.logMu.Unlock()
+	top := int32(codeH + logGap)
+	return rectStruct{0, top, int32(bb.w), top + int32(n*logLineHeight+4)}
+}
+
+func (bb *Billboard) invalidateLog() {
+	if bb.hwnd == 0 {
+		return
+	}
+	bb.mu.Lock()
+	ch := bb.ch
+	bb.mu.Unlock()
+	if ch == 0 {
+		return
+	}
+	r := bb.logRect(ch)
+	procInvalidateRect.Call(bb.hwnd, uintptr(unsafe.Pointer(&r)), 0) // no erase: paintLog fills it
+}
+
+// paintLog draws the debug area on hdc. The caller holds bb.mu.
+func (bb *Billboard) paintLog(hdc uintptr) {
+	bb.logMu.Lock()
+	on := bb.logOn
+	lines := append([]string(nil), bb.logLines...)
+	bb.logMu.Unlock()
+	if !on || bb.ch == 0 {
+		return
+	}
+	if bb.logFont == 0 {
+		face := utf16ptr("Consolas")
+		bb.logFont, _, _ = procCreateFontW.Call(^uintptr(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0x31, uintptr(unsafe.Pointer(face))) // height -12
+	}
+	r := bb.logRect(bb.ch)
+	white, _, _ := procCreateSolidBrush.Call(0x00FFFFFF)
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), white)
+	procDeleteObject.Call(white)
+	old, _, _ := procSelectObject.Call(hdc, bb.logFont)
+	procSetBkMode.Call(hdc, 1)
+	procSetTextColor.Call(hdc, 0x00303030)
+	for i, ln := range lines {
+		lr := rectStruct{r.left + 4, r.top + 2 + int32(i*logLineHeight), r.right - 4, r.top + 2 + int32((i+1)*logLineHeight)}
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(ln))), ^uintptr(0), uintptr(unsafe.Pointer(&lr)), dtSingleLine|dtEndEllipsis|dtNoPrefix)
+	}
+	procSelectObject.Call(hdc, old)
+}
+
+// IsBusy reports whether the busy light is on: a task is running.
+func (bb *Billboard) IsBusy() bool {
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	return bb.busy
+}
+
+// SetBusyLimit sets how long the busy light may stay on: after d it turns itself
+// off, so a task that never returns cannot keep the host from sending again.
+// Zero means no limit.
+func (bb *Billboard) SetBusyLimit(d time.Duration) {
+	bb.mu.Lock()
+	bb.busyMax = d
+	bb.mu.Unlock()
+}
+
+// SetBusy turns the busy light on or off. While it is on, the code's dark modules
+// are drawn amber, whatever the focus: the host reads that as "a task is
+// running, do not type". It turns itself off after the busy limit.
+func (bb *Billboard) SetBusy(busy bool) {
+	bb.mu.Lock()
+	if bb.busyTimer != nil {
+		bb.busyTimer.Stop()
+		bb.busyTimer = nil
+	}
+	changed := bb.busy != busy
+	bb.busy = busy
+	if busy && bb.busyMax > 0 {
+		bb.busyTimer = time.AfterFunc(bb.busyMax, bb.expireBusy)
+	}
+	if changed && bb.code != nil {
+		bb.redrawLocked()
+	}
+	bb.mu.Unlock()
+	if changed {
+		bb.invalidate()
+	}
+}
+
+// expireBusy turns the busy light off when a task has run past the limit.
+func (bb *Billboard) expireBusy() {
+	bb.mu.Lock()
+	if !bb.busy {
+		bb.mu.Unlock()
+		return
+	}
+	bb.busy = false
+	bb.busyTimer = nil
+	if bb.code != nil {
+		bb.redrawLocked()
+	}
+	d := bb.busyMax
+	bb.mu.Unlock()
+	bb.invalidate()
+	Logf("helper: a task has run for over %v; the code is no longer yellow, so the host may send again", d.Round(time.Second))
+}
+
+// redrawLocked rebuilds the frame from the current code and focus state. The
+// caller holds bb.mu.
+func (bb *Billboard) redrawLocked() {
+	b := bb.code.Bounds()
 	w, h := b.Dx(), b.Dy()
 	buf := make([]byte, w*h*4)
 	i := 0
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			r, g, bl, _ := bb.code.At(b.Min.X+x, b.Min.Y+y).RGBA()
 			lum := byte((r>>8 + g>>8 + bl>>8) / 3)
-			buf[i], buf[i+1], buf[i+2], buf[i+3] = lum, lum, lum, 0xFF
+			if bb.busy && lum < 128 {
+				// Dark module: dark amber while a task runs (B,G,R,A). Its luma is
+				// still well below white, so the decoder reads the code.
+				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 140, 190, 0xFF
+			} else if bb.unfocused && lum < 128 {
+				// Dark module: red while unfocused. Its luma stays well below the
+				// light modules, so the decoder still reads the code.
+				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 0, 0xFF, 0xFF
+			} else {
+				buf[i], buf[i+1], buf[i+2], buf[i+3] = lum, lum, lum, 0xFF
+			}
 			i += 4
 		}
 	}
-	bb.mu.Lock()
 	bb.bgra, bb.cw, bb.ch = buf, w, h
-	bb.mu.Unlock()
+}
+
+func (bb *Billboard) invalidate() {
 	if bb.hwnd != 0 {
 		procInvalidateRect.Call(bb.hwnd, 0, 1) // TRUE: erase background
 	}
-	return nil
 }
 
 // ReadLine returns the next complete typed line. It satisfies LineReader.
@@ -181,6 +455,8 @@ func (bb *Billboard) paint(hwnd uintptr) {
 			dibRGBColors, srcCopy,
 		)
 	}
+	bb.paintLog(hdc)
+	bb.paintButtons(hdc)
 	bb.mu.Unlock()
 	procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 }
@@ -239,6 +515,11 @@ func billboardWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			bb.onChar(wparam)
 			return 0
 		}
+	case wmLButtonUp:
+		if bb := bbLookup(hwnd); bb != nil {
+			bb.click(int32(int16(lparam&0xFFFF)), int32(int16((lparam>>16)&0xFFFF)))
+			return 0
+		}
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -283,7 +564,15 @@ var (
 	procSetFocus         = bbUser32.NewProc("SetFocus")
 	procLoadCursorW      = bbUser32.NewProc("LoadCursorW")
 
-	procStretchDIBits = bbGDI32.NewProc("StretchDIBits")
+	procStretchDIBits    = bbGDI32.NewProc("StretchDIBits")
+	procCreateSolidBrush = bbGDI32.NewProc("CreateSolidBrush")
+	procDeleteObject     = bbGDI32.NewProc("DeleteObject")
+	procSetBkMode        = bbGDI32.NewProc("SetBkMode")
+	procSetTextColor     = bbGDI32.NewProc("SetTextColor")
+	procFillRect         = bbUser32.NewProc("FillRect")
+	procDrawTextW        = bbUser32.NewProc("DrawTextW")
+	procCreateFontW      = bbGDI32.NewProc("CreateFontW")
+	procSelectObject     = bbGDI32.NewProc("SelectObject")
 
 	procGetModuleHandleW = bbKernel32.NewProc("GetModuleHandleW")
 )
@@ -298,6 +587,13 @@ const (
 	wmPaint   = 0x000F
 	wmClose   = 0x0010
 	wmChar    = 0x0102
+	wmLButtonUp = 0x0202
+
+	dtCenter     = 0x0001
+	dtVCenter    = 0x0004
+	dtSingleLine = 0x0020
+	dtNoPrefix   = 0x0800
+	dtEndEllipsis = 0x8000
 
 	swShow      = 5
 	idcArrow    = 32512

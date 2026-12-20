@@ -1,0 +1,480 @@
+//go:build windows
+
+package rdpbridge
+
+import (
+	"context"
+	"errors"
+	"image"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"goui/internal/visualcode"
+	"goui/internal/w32"
+)
+
+// ForegroundTyper types host->remote lines into a session that must be the
+// foreground window for the remote client to forward keystrokes. Bring makes
+// the session the active window and remembers the one the user had; Restore
+// hands focus back to that window. The host calls Bring before it starts
+// listening for the helper, so the helper's billboard is on screen, and before
+// each typed line. Restore runs when the connection ends or fails.
+//
+// The remote billboard also needs keyboard focus inside the remote desktop. The
+// host clicks the code before typing, using the box it last decoded; that click
+// is the same one a person makes by hand.
+type ForegroundTyper struct {
+	Session uintptr       // the top-level remote desktop session window
+	Input   uintptr       // the session input window (IHWindowClass)
+	Timeout time.Duration // how long to wait for the session to come forward
+
+	// Capture and Params let the typer look at the session itself. It cannot rely
+	// on the link's reader for fresh sightings: the link writes its acknowledgements
+	// from the reader's goroutine, which is busy typing while the typer waits.
+	Capture ScreenReader
+	Params  visualcode.Params
+
+	mu   sync.Mutex
+	prev uintptr         // window to restore; 0 when nothing was taken
+	code image.Rectangle // where the billboard's code was last found, in session coordinates
+	seen time.Time       // when the code was last found
+
+	tint      visualcode.Tint // colour of the code's dark modules in the last sighting
+	badAt     time.Time       // when the code was last seen red or yellow
+	lastClick time.Time
+}
+
+// typeDelay is the pause after each typed character, in nanoseconds. The remote
+// desktop client can drop keys that arrive too fast, so the default is
+// conservative; SetTypeDelay lets a user trade safety for speed.
+var typeDelay atomic.Int64
+
+func init() { typeDelay.Store(int64(8 * time.Millisecond)) }
+
+// SetTypeDelay sets the pause after each character the host types into the
+// session. Zero types as fast as the input queue accepts.
+func SetTypeDelay(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	typeDelay.Store(int64(d))
+}
+
+// typeChunk is how many characters are typed between focus checks. A smaller
+// chunk limits what could land in the wrong window if focus moves mid-line.
+const typeChunk = 24
+
+// ErrBillboardNotFocused is returned when the billboard does not take keyboard
+// focus in time, so typing would reach another window. Nothing was left typed
+// into it.
+var ErrBillboardNotFocused = errors.New("rdpbridge: the helper's billboard does not have keyboard focus in the remote session (its code is red); nothing was typed")
+
+// busyWait is the longest the host waits for a yellow (task running) code to
+// turn black before it gives up. The helper clears its own yellow after its task
+// limit, so this only has to be a little longer than that.
+const busyWait = 150 * time.Second
+
+// ErrBillboardBusy is returned when the helper's code stays yellow: it is still
+// running a task, so the host did not type.
+var ErrBillboardBusy = errors.New("rdpbridge: the helper is still running a task (its code is yellow); nothing was typed")
+
+// SetTint records the colour of the billboard's code in the last capture: black
+// when it has focus and is idle, red when it lacks focus, yellow while the helper
+// runs a task. It is the OnTint hook of the host's optical transport, called just
+// before SetCode for the same capture.
+func (f *ForegroundTyper) SetTint(t visualcode.Tint) {
+	f.mu.Lock()
+	f.tint = t
+	if t == visualcode.TintRed || t == visualcode.TintYellow {
+		f.badAt = time.Now()
+	}
+	f.mu.Unlock()
+}
+
+// waitFocused waits for a sighting taken after `after` that shows the billboard
+// focused. While the code is red it clicks the code (at most every 1.5 s) to
+// give the billboard focus. It returns ErrBillboardNotVisible if no sighting
+// arrives and ErrBillboardNotFocused if the code stays red.
+func (f *ForegroundTyper) waitFocused(ctx context.Context, after time.Time, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	busyDeadline := time.Now().Add(busyWait)
+	sawAny, sawRed, sawYellow := false, false, false
+	for {
+		f.look()
+		f.mu.Lock()
+		fresh := f.seen.After(after)
+		tint := f.tint
+		retry := time.Since(f.lastClick) > 1500*time.Millisecond
+		f.mu.Unlock()
+		if fresh {
+			sawAny = true
+			switch tint {
+			case visualcode.TintBlack:
+				return nil
+			case visualcode.TintYellow:
+				// A task is running on the helper: never type, never click (a click
+				// would disturb the task). Keep waiting, up to busyWait.
+				sawYellow = true
+				if deadline.Before(busyDeadline) {
+					deadline = busyDeadline
+				}
+			case visualcode.TintRed:
+				sawRed = true
+				if retry {
+					if err := f.clickCode(); err != nil {
+						return err
+					}
+					f.mu.Lock()
+					f.lastClick = time.Now()
+					f.mu.Unlock()
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			switch {
+			case sawYellow:
+				return ErrBillboardBusy
+			case sawRed:
+				return ErrBillboardNotFocused
+			case sawAny:
+				return ErrBillboardNotVisible
+			}
+			return ErrBillboardNotVisible
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// typeChunks types s in small pieces while a watcher keeps capturing the session
+// in parallel, so checking focus costs no waiting between pieces. A piece is
+// typed only when a sighting taken since the previous piece began shows the
+// billboard focused and none since the line began showed it red or yellow. The
+// final Enter is its own piece and needs a sighting taken after the last
+// character, so a line is never submitted into another window. It reports false
+// when focus was lost part-way.
+func (f *ForegroundTyper) typeChunks(ctx context.Context, s string) (bool, error) {
+	runes := []rune(s)
+	var pieces []string
+	for len(runes) > 0 {
+		n := min(typeChunk, len(runes))
+		pieces = append(pieces, string(runes[:n]))
+		runes = runes[n:]
+	}
+	if len(pieces) > 0 {
+		// Start with Enter: anything left half-typed in the billboard from an earlier
+		// aborted line is ended there and discarded by the helper, instead of being
+		// glued to the front of this line. Empty lines are ignored by the helper.
+		pieces[0] = "\n" + pieces[0]
+	}
+	pieces = append(pieces, "\n") // Enter, as its own checked piece
+
+	// The watcher looks at the session until the line is done.
+	wctx, wcancel := context.WithCancel(ctx)
+	wdone := make(chan struct{})
+	go func() {
+		defer close(wdone)
+		for wctx.Err() == nil {
+			f.look()
+			select {
+			case <-wctx.Done():
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	defer func() { wcancel(); <-wdone }()
+
+	lineStart := time.Now()
+	var waited time.Duration
+	pieceStart, pieceEnd := lineStart, lineStart
+	for i, piece := range pieces {
+		if i > 0 {
+			if err := waitWhilePaused(ctx); err != nil {
+				return false, err
+			}
+			// Enter must follow a sighting taken after the last character; other
+			// pieces only need one taken since the previous piece began.
+			since := pieceStart
+			if i == len(pieces)-1 {
+				since = pieceEnd
+			}
+			w0 := time.Now()
+			ok, err := f.clearSince(ctx, since, lineStart, 3*time.Second)
+			waited += time.Since(w0)
+			Stats.Add("type.check", time.Since(w0))
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, nil
+			}
+		}
+		pieceStart = time.Now()
+		// SendInput, not PostMessage: the remote client only forwards keystrokes
+		// it receives as real input, and posted WM_CHAR never reached it.
+		if err := w32.SendTextDelay(piece, time.Duration(typeDelay.Load())); err != nil {
+			return false, err
+		}
+		pieceEnd = time.Now()
+		Stats.Add("type.send", pieceEnd.Sub(pieceStart))
+	}
+	Stats.Inc("type.chars", int64(len(s)))
+	Logf("host: typed %d chars in %v (%v of it waiting for focus checks)", len(s), time.Since(lineStart).Round(10*time.Millisecond), waited.Round(10*time.Millisecond))
+	return true, nil
+}
+
+// clearSince waits for a sighting taken after since that shows the billboard
+// focused and idle. It reports false if the code was seen red or yellow after
+// lineStart, or if no good sighting arrives within timeout.
+func (f *ForegroundTyper) clearSince(ctx context.Context, since, lineStart time.Time, timeout time.Duration) (bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		f.mu.Lock()
+		bad := f.badAt.After(lineStart)
+		good := f.seen.After(since) && f.tint == visualcode.TintBlack
+		f.mu.Unlock()
+		if bad {
+			return false, nil
+		}
+		if good {
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// codeMaxAge is how old the last sighting of the billboard code may be when the
+// host types. A code the host cannot currently see may be covered by another
+// window, and keystrokes would then land in that window instead.
+const codeMaxAge = 3 * time.Second
+
+// ErrBillboardNotVisible is returned when the host cannot see the helper's
+// billboard code, so it types nothing. The usual cause is a remote session on
+// its lock screen or sign-in page, or a helper that is not running.
+var ErrBillboardNotVisible = errors.New("rdpbridge: the helper's billboard code is not visible in the remote session; " +
+	"the remote may be locked or signed out (sign in again; after a sign-out the helper must be started again), " +
+	"or the helper is not running. Nothing was typed")
+
+// ErrNoSession is returned when the session window handle is missing.
+var ErrNoSession = errors.New("rdpbridge: session window is required for foreground typing")
+
+// SetCode records where the billboard's code was found in the last capture of
+// the session. It is the OnFound hook of the host's optical transport.
+func (f *ForegroundTyper) SetCode(box image.Rectangle) {
+	f.mu.Lock()
+	f.code = box
+	f.seen = time.Now()
+	f.mu.Unlock()
+}
+
+// look captures the session now and refreshes what is known about the code:
+// where it is and what colour it is. A capture in which the code cannot be read
+// changes nothing, so a covered code goes stale.
+func (f *ForegroundTyper) look() {
+	if f.Capture == nil {
+		return
+	}
+	t0 := time.Now()
+	defer func() { Stats.Since("capture.look", t0) }()
+	img, err := f.Capture.Capture()
+	if err != nil {
+		return
+	}
+	f.mu.Lock()
+	hint := f.code
+	f.mu.Unlock()
+	box, _, _, err := f.Params.DecodeNear(img, hint)
+	if err != nil {
+		return
+	}
+	f.SetTint(visualcode.DarkTint(img, box))
+	f.SetCode(box)
+}
+
+// codeVisible waits until the code has been seen within codeMaxAge, and fails
+// with ErrBillboardNotVisible if it is not seen in time. A code that was never
+// seen is not visible either.
+func (f *ForegroundTyper) codeVisible(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	first := true
+	for {
+		f.mu.Lock()
+		recent := !f.code.Empty() && time.Since(f.seen) <= 300*time.Millisecond
+		f.mu.Unlock()
+		if first && recent {
+			return nil // the reader or an earlier line saw it a moment ago
+		}
+		first = false
+		f.look()
+		f.mu.Lock()
+		fresh := !f.code.Empty() && time.Since(f.seen) <= codeMaxAge
+		f.mu.Unlock()
+		if fresh {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return ErrBillboardNotVisible
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Bring makes the session the foreground window if it is not already.
+func (f *ForegroundTyper) Bring() error {
+	if f.Session == 0 {
+		return ErrNoSession
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if w32.IsForegroundWindow(f.Session) {
+		return nil
+	}
+	if prev := w32.GetForegroundWindow(); prev != 0 && w32.RootWindow(prev) != w32.RootWindow(f.Session) {
+		f.prev = prev
+	}
+	timeout := f.Timeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	return w32.EnsureForeground(f.Session, timeout)
+}
+
+// clickCode clicks the middle of the billboard's code, so the remote gives the
+// billboard keyboard focus. It does nothing until the code has been found.
+func (f *ForegroundTyper) clickCode() error {
+	f.mu.Lock()
+	box := f.code
+	f.mu.Unlock()
+	if box.Empty() {
+		return nil
+	}
+	rect, err := w32.GetWindowRect(f.Session)
+	if err != nil {
+		return err
+	}
+	// Click in the code's quiet margin, not on its modules: the pointer is part
+	// of the captured screen, and a pointer over the modules hides them. The
+	// margin is a quarter of the outline's size (4 of the 32 modules, per side,
+	// plus the outline itself), so the middle of the left margin is half of it.
+	margin := box.Dx() / 8
+	x := rect.Left + int32(box.Min.X-margin/2)
+	y := rect.Top + int32(box.Min.Y+box.Dy()/2)
+	return w32.MouseClick(x, y, "left", false)
+}
+
+// TypeLine brings the session forward if needed, clicks the code so the remote
+// billboard has focus, waits until the code shows it has, then types line plus
+// Enter in small pieces, checking focus before each piece and before Enter. If
+// focus is lost part-way, the half-typed line is ended with Enter once the
+// billboard has focus again (the helper discards it) and the line is retyped.
+func (f *ForegroundTyper) TypeLine(ctx context.Context, line string) error {
+	Stats.Inc("type.lines", 1)
+	err := f.typeLine(ctx, line)
+	if errors.Is(err, ErrBillboardNotVisible) || errors.Is(err, ErrBillboardNotFocused) || errors.Is(err, ErrBillboardBusy) {
+		Stats.Inc("type.refused", 1)
+		// Refused for now, nothing wrong with the link: the Link sends the frame
+		// again instead of failing the session.
+		return MarkRetryable(err)
+	}
+	return err
+}
+
+func (f *ForegroundTyper) typeLine(ctx context.Context, line string) error {
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := waitWhilePaused(ctx); err != nil {
+			return err
+		}
+		pre := time.Now()
+		if err := f.Bring(); err != nil {
+			return err
+		}
+		if err := f.codeVisible(ctx, 10*time.Second); err != nil {
+			Logf("host: %v", err)
+			return err
+		}
+		// Click the code before every line, even when it already looks focused. The
+		// click is also what gives the Remote Desktop window's input area keyboard
+		// focus inside the local client, which SendInput needs; a focused-looking
+		// billboard alone does not prove the keystrokes get there. (Skipping the
+		// click made the remote helper never receive the host's knock.)
+		start := time.Now()
+		if err := f.clickCode(); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		f.lastClick = time.Now()
+		f.mu.Unlock()
+		if err := f.waitFocused(ctx, start, 12*time.Second); err != nil {
+			Logf("host: %v", err)
+			return err
+		}
+		Stats.Since("type.prelude", pre)
+		ok, err := f.typeChunks(ctx, line)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		Stats.Inc("type.retypes", 1)
+		Logf("host: the billboard lost focus while typing; ending the partial line and typing it again")
+		if err := f.waitFocused(ctx, time.Now(), 12*time.Second); err != nil {
+			Logf("host: %v", err)
+			return err
+		}
+		if _, err := f.typeChunks(ctx, ""); err != nil { // Enter only: ends the partial line
+			return err
+		}
+	}
+	return ErrBillboardNotFocused
+}
+
+// Restore gives focus back to the window that was active before the host took
+// the session forward. It is safe to call more than once and when nothing was
+// taken.
+func (f *ForegroundTyper) Restore() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prev != 0 && w32.IsWindow(f.prev) {
+		w32.Activate(f.prev)
+	}
+	f.prev = 0
+}
+
+// waitCode waits until the host has seen the billboard's code, so it knows
+// where to click. It reports false if the code is not seen within timeout.
+func (f *ForegroundTyper) waitCode(ctx context.Context, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		seen := !f.code.Empty()
+		f.mu.Unlock()
+		if seen {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return false
+}

@@ -1,0 +1,13 @@
+# goui documentation
+
+| Document | Contents |
+|---|---|
+| [remote-link.md](remote-link.md) | The remote-session link: what it is, the host/helper model, how to run it, security |
+| [protocol.md](protocol.md) | Wire formats: optical code, typed lines, frames v2, burst/NACK link, messages, compact requests, compact results (jsonb) |
+| [operations.md](operations.md) | Commands and flags, billboard, safe typing, emergency stop, hub, deployment |
+| [metrics-and-tuning.md](metrics-and-tuning.md) | Metrics, dashboard, test runs, performance history, tuning |
+| [testing.md](testing.md) | Unit and live tests, environment variables, how to run them |
+
+The base project (UI Automation adapters for Slack, Teams, Windows App, mstsc,
+Storage Explorer, OneNote, plus the CLI and MCP server) is described in the
+top-level [README](../README.md).

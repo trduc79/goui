@@ -1,0 +1,111 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"goui/internal/rdpbridge"
+)
+
+// remoteOpts are the parsed options of `goui remote <sub>`.
+type remoteOpts struct {
+	teamsSub                        string
+	actAction, actName, actType     string
+	actValue                        string
+	actNth                          int
+	app, out                        string
+	max                             int
+}
+
+// remoteCall is one helper operation: what to send, and how to print the reply.
+// Building it needs no connection, so it works the same for a direct session and
+// for the hub.
+type remoteCall struct {
+	op     uint8
+	arg    string
+	render func(res []byte, session uintptr) error
+}
+
+func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, error) {
+	jsonOut := func(res []byte, _ uintptr) error {
+		var out any
+		if err := json.Unmarshal(res, &out); err != nil {
+			return err
+		}
+		return printJSON(out)
+	}
+	switch sub {
+	case "ping":
+		return remoteCall{rdpbridge.ExecLinkPing, "", func(res []byte, session uintptr) error {
+			return printJSON(map[string]any{"reply": string(res), "session": session})
+		}}, nil
+	case "restart":
+		return remoteCall{rdpbridge.ExecRestart, "", func(res []byte, session uintptr) error {
+			return printJSON(map[string]any{"reply": string(res), "session": session})
+		}}, nil
+	case "teams":
+		// Forward exactly the options that were given, as `goui teams` takes them.
+		fwd := []string{o.teamsSub}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "chat", "limit", "direction", "steps", "query", "tab":
+				fwd = append(fwd, "-"+f.Name, f.Value.String())
+			}
+		})
+		arg, err := json.Marshal(map[string]any{"args": fwd})
+		if err != nil {
+			return remoteCall{}, err
+		}
+		return remoteCall{rdpbridge.ExecTeams, string(arg), jsonOut}, nil
+	case "act":
+		arg, err := json.Marshal(map[string]any{"app": o.app, "action": o.actAction, "name": o.actName, "type": o.actType, "nth": o.actNth, "value": o.actValue})
+		if err != nil {
+			return remoteCall{}, err
+		}
+		return remoteCall{rdpbridge.ExecAppAct, string(arg), jsonOut}, nil
+	case "apps":
+		return remoteCall{rdpbridge.ExecAppList, "", jsonOut}, nil
+	default: // snapshot, teams-snapshot
+		app := o.app
+		if sub == "teams-snapshot" {
+			app = "teams"
+		}
+		if _, ok := remoteApps[app]; !ok {
+			return remoteCall{}, fmt.Errorf("unknown app %q (supported: %s)", app, strings.Join(remoteAppNames(), ", "))
+		}
+		return remoteCall{rdpbridge.ExecAppSnapshot, app + " " + strconv.Itoa(o.max), func(res []byte, _ uintptr) error {
+			path := o.out
+			if path == "" {
+				path = filepath.Join(os.Getenv("LOCALAPPDATA"), "goui", "remote-"+app+".json")
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(path, res, 0o600); err != nil {
+				return err
+			}
+			var summary struct {
+				ElementCount int  `json:"element_count"`
+				Truncated    bool `json:"truncated"`
+				Elements     []struct {
+					Name string `json:"name"`
+				} `json:"elements"`
+			}
+			_ = json.Unmarshal(res, &summary)
+			return printJSON(map[string]any{
+				"app":           app,
+				"path":          path,
+				"element_count": summary.ElementCount,
+				"written":       len(summary.Elements),
+				"truncated":     summary.Truncated,
+			})
+		}}, nil
+	}
+}

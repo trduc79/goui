@@ -18,8 +18,8 @@ func lossyFaults(seed int64) FaultConfig {
 func newPair(t *testing.T, f FaultConfig, sa, sb Sealer) (la, lb *Link, stop func()) {
 	t.Helper()
 	a, b, closeFn := NewLoopback(f)
-	la = NewLink(a, LinkOptions{Retransmit: 5 * time.Millisecond, Sealer: sa})
-	lb = NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond, Sealer: sb})
+	la = NewLink(a, LinkOptions{Retransmit: 5 * time.Millisecond, BatchWait: 40 * time.Millisecond, Sealer: sa})
+	lb = NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond, BatchWait: 40 * time.Millisecond, Sealer: sb})
 	return la, lb, func() {
 		la.Close()
 		lb.Close()
@@ -181,5 +181,144 @@ func TestLinkCloseUnblocksReceive(t *testing.T) {
 	}()
 	if _, err := la.Receive(context.Background()); err != ErrClosed {
 		t.Fatalf("expected ErrClosed, got %v", err)
+	}
+}
+
+// flakyWriter refuses the first few frames with a retryable error, as a host
+// does when it will not type because the billboard lost focus.
+type flakyWriter struct {
+	Transport
+	mu    sync.Mutex
+	fails int
+}
+
+func (w *flakyWriter) WriteFrame(ctx context.Context, frame []byte) error {
+	w.mu.Lock()
+	if w.fails > 0 {
+		w.fails--
+		w.mu.Unlock()
+		return MarkRetryable(fmt.Errorf("typing refused"))
+	}
+	w.mu.Unlock()
+	return w.Transport.WriteFrame(ctx, frame)
+}
+
+// A retryable write failure must not kill Send: the frame is sent again, like a
+// lost frame, and the message still arrives once.
+func TestLinkSendRetriesRetryableWriteFailure(t *testing.T) {
+	a, b, closeFn := NewLoopback(FaultConfig{})
+	defer closeFn()
+	la := NewLink(&flakyWriter{Transport: a, fails: 2}, LinkOptions{Retransmit: 5 * time.Millisecond})
+	lb := NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond})
+	defer la.Close()
+	defer lb.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() { sent <- la.Send(ctx, []byte("hello")) }()
+	got, err := lb.Receive(ctx)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("receive = %q, %v", got, err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("send: %v", err)
+	}
+}
+
+// A write failure that is not marked retryable still fails the send at once.
+func TestLinkSendFailsOnFatalWriteError(t *testing.T) {
+	a, _, closeFn := NewLoopback(FaultConfig{})
+	defer closeFn()
+	la := NewLink(&fatalWriter{Transport: a}, LinkOptions{Retransmit: 5 * time.Millisecond})
+	defer la.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := la.Send(ctx, []byte("x")); err == nil || IsRetryable(err) {
+		t.Fatalf("send err = %v, want a fatal error", err)
+	}
+}
+
+type fatalWriter struct{ Transport }
+
+func (fatalWriter) WriteFrame(context.Context, []byte) error { return fmt.Errorf("window gone") }
+
+// TestLinkSendBatchOverLossyChannel: a burst arrives complete and in order even
+// when frames are lost, duplicated or damaged; the sender repairs from the
+// receiver's reply.
+func TestLinkSendBatchOverLossyChannel(t *testing.T) {
+	a, b, closeFn := NewLoopback(lossyFaults(7))
+	la := NewLink(a, LinkOptions{Retransmit: 5 * time.Millisecond, BatchWait: 40 * time.Millisecond})
+	lb := NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond, BatchWait: 40 * time.Millisecond})
+	defer func() { la.Close(); lb.Close(); closeFn() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const n = 40
+	msgs := make([][]byte, n)
+	for i := range msgs {
+		msgs[i] = []byte(fmt.Sprintf("chunk-%03d", i))
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- la.SendBatch(ctx, msgs) }()
+	for i := 0; i < n; i++ {
+		got, err := lb.Receive(ctx)
+		if err != nil {
+			t.Fatalf("receive %d: %v", i, err)
+		}
+		if want := fmt.Sprintf("chunk-%03d", i); string(got) != want {
+			t.Fatalf("at %d: got %q want %q", i, got, want)
+		}
+	}
+	if err := <-errc; err != nil {
+		t.Fatalf("SendBatch: %v", err)
+	}
+}
+
+// countingTransport counts the frames a link writes.
+type countingTransport struct {
+	Transport
+	mu     sync.Mutex
+	writes int
+}
+
+func (c *countingTransport) WriteFrame(ctx context.Context, f []byte) error {
+	c.mu.Lock()
+	c.writes++
+	c.mu.Unlock()
+	return c.Transport.WriteFrame(ctx, f)
+}
+
+func (c *countingTransport) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.writes
+}
+
+// TestLinkSendBatchAnswersOnce: on a clean channel the receiver sends exactly
+// one reply for a whole burst, not one per frame.
+func TestLinkSendBatchAnswersOnce(t *testing.T) {
+	a, b, closeFn := NewLoopback(FaultConfig{})
+	rb := &countingTransport{Transport: b}
+	la := NewLink(a, LinkOptions{})
+	lb := NewLink(rb, LinkOptions{})
+	defer func() { la.Close(); lb.Close(); closeFn() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	msgs := make([][]byte, 12)
+	for i := range msgs {
+		msgs[i] = []byte{byte(i)}
+	}
+	if err := la.SendBatch(ctx, msgs); err != nil {
+		t.Fatal(err)
+	}
+	for i := range msgs {
+		got, err := lb.Receive(ctx)
+		if err != nil || len(got) != 1 || got[0] != byte(i) {
+			t.Fatalf("message %d: %v %v", i, got, err)
+		}
+	}
+	if w := rb.count(); w != 1 {
+		t.Fatalf("receiver wrote %d frames for one burst, want 1", w)
 	}
 }

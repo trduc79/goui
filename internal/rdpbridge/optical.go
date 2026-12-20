@@ -52,6 +52,18 @@ type ScreenReader interface {
 type OpticalOptions struct {
 	Params visualcode.Params // GVC grid; zero means visualcode.Default()
 	Poll   time.Duration     // host screen poll interval; zero means 5ms
+	// Dwell is the least time the helper keeps one code on screen before drawing
+	// the next, so the host's screen capture can read every frame of a burst. Zero
+	// draws as fast as frames arrive.
+	Dwell time.Duration
+	// OnFound, when set, is told the box of each code the host reads, in capture
+	// coordinates. The host uses it to click the code.
+	OnFound func(box image.Rectangle)
+	// OnTint, when set, is told on each code the host reads the colour of its dark
+	// modules: black (the billboard is focused and idle), red (it lacks keyboard
+	// focus) or yellow (the helper is running a task). It is called before
+	// OnFound for the same capture.
+	OnTint func(t visualcode.Tint)
 }
 
 func (o OpticalOptions) withDefaults() OpticalOptions {
@@ -92,10 +104,20 @@ func (h *hostOptical) WriteFrame(ctx context.Context, frame []byte) error {
 
 func (h *hostOptical) ReadFrame(ctx context.Context) ([]byte, error) {
 	for {
+		t0 := time.Now()
 		if img, err := h.scr.Capture(); err == nil {
-			if hdr, payload, derr := h.opt.Params.Decode(img); derr == nil {
+			box, hdr, payload, derr := h.opt.Params.DecodeLocated(img)
+			Stats.Since("capture.read", t0)
+			if derr == nil {
+				if h.opt.OnTint != nil {
+					h.opt.OnTint(visualcode.DarkTint(img, box))
+				}
+				if h.opt.OnFound != nil {
+					h.opt.OnFound(box)
+				}
 				if int(hdr.Seq) != h.lastSeq {
 					h.lastSeq = int(hdr.Seq)
+					Stats.Inc("capture.frames", 1)
 					return payload, nil
 				}
 			}
@@ -119,6 +141,7 @@ type helperOptical struct {
 	lines   LineReader
 	opt     OpticalOptions
 	counter uint16 // GVC render counter; only the Link's serialized writer touches it
+	lastRender time.Time
 }
 
 func (hp *helperOptical) Name() string { return "optical-helper" }
@@ -132,12 +155,26 @@ func (hp *helperOptical) WriteFrame(ctx context.Context, frame []byte) error {
 		return fmt.Errorf("rdpbridge: frame %d bytes exceeds GVC capacity %d (chunking is milestone 3+)",
 			len(frame), hp.opt.Params.CapacityBytes())
 	}
+	if d := hp.opt.Dwell; d > 0 {
+		if wait := time.Until(hp.lastRender.Add(d)); wait > 0 {
+			Stats.Add("helper.dwell", wait)
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
 	hp.counter++
 	img, err := hp.opt.Params.Encode(visualcode.Header{Ver: 1, Seq: hp.counter, Total: 1}, frame)
 	if err != nil {
 		return err
 	}
-	return hp.scr.Render(img)
+	rt := time.Now()
+	err = hp.scr.Render(img)
+	Stats.Since("helper.render", rt)
+	hp.lastRender = time.Now()
+	return err
 }
 
 func (hp *helperOptical) ReadFrame(ctx context.Context) ([]byte, error) {
@@ -146,6 +183,10 @@ func (hp *helperOptical) ReadFrame(ctx context.Context) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if k, ok := parseKnock(line); ok {
+			return nil, k
+		}
+		Stats.Inc("helper.lines", 1)
 		b, derr := b32.DecodeString(strings.TrimSpace(line))
 		if derr != nil {
 			continue // a garbled line: skip and resync on the next one
@@ -162,4 +203,26 @@ func blankBillboard() *image.Gray {
 		img.Pix[i] = 0xFF
 	}
 	return img
+}
+
+// CodeParams returns the GVC grid used for the optical link: the default 32x32
+// grid with the given module size and quiet zone, in pixels and modules. Both
+// ends must use the same values. The grid size itself is fixed, because the
+// payload capacity and the protocol depend on it.
+func CodeParams(module, quiet int) (visualcode.Params, error) {
+	p := visualcode.Default()
+	p.Module = module
+	p.Quiet = quiet
+	if module < 3 {
+		return p, fmt.Errorf("rdpbridge: code module must be at least 3 px, got %d", module)
+	}
+	if quiet < 1 {
+		return p, fmt.Errorf("rdpbridge: code quiet zone must be at least 1 module, got %d", quiet)
+	}
+	return p, nil
+}
+
+// CodeSide returns the width and height in pixels of a code drawn with p.
+func CodeSide(p visualcode.Params) int {
+	return (p.N + 2*p.Quiet) * p.Module
 }

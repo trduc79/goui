@@ -137,3 +137,57 @@ func TestHostConnectRejects(t *testing.T) {
 		t.Fatalf("expected ErrRejected, got %v", err)
 	}
 }
+
+// dropAcks discards every frame that carries no data, so the peer never gets an
+// acknowledgement from this end.
+type dropAcks struct{ Transport }
+
+func (d dropAcks) WriteFrame(ctx context.Context, f []byte) error {
+	if fr, err := decodeFrame(f); err == nil && !fr.isData() {
+		return nil
+	}
+	return d.Transport.WriteFrame(ctx, f)
+}
+
+// A helper whose last result is never acknowledged must still read the host's
+// goodbye and leave, instead of retrying the result forever and ignoring it.
+func TestHelperServeHearsGoodbyeWhileResultUnacked(t *testing.T) {
+	a, b, closeFn := NewLoopback(FaultConfig{})
+	defer closeFn()
+	opt := LinkOptions{Retransmit: 5 * time.Millisecond, BatchWait: 30 * time.Millisecond}
+	host := NewLink(dropAcks{a}, opt)
+	helper := NewLink(b, opt)
+	defer host.Close()
+	defer helper.Close()
+	hostPipe := NewMessagePipe(host, 20)
+	helperPipe := NewMessagePipe(helper, 20)
+
+	exec := NewExecutor()
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) { return make([]byte, 200), nil })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HelperServe(ctx, helperPipe, exec) }()
+
+	if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: 1, Op: ExecReadFile}.Encode())); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // the result is on its way and will never be acked
+	if err := hostPipe.SendMessage(ctx, Pack([]byte{OpBye})); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrSessionBye) {
+			t.Fatalf("HelperServe returned %v, want ErrSessionBye", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("helper stayed stuck sending its result and never heard the goodbye")
+	}
+	for i := 0; exec.Busy(); i++ {
+		if i > 100 {
+			t.Fatal("executor still busy after the goodbye")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

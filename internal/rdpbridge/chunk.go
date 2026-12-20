@@ -55,6 +55,7 @@ func (m *MessagePipe) SendMessage(ctx context.Context, msg []byte) error {
 	if total == 0 {
 		total = 1 // always send at least one (possibly empty) chunk
 	}
+	chunks := make([][]byte, 0, total)
 	for idx := 0; idx < total; idx++ {
 		start := idx * m.max
 		end := start + m.max
@@ -65,11 +66,9 @@ func (m *MessagePipe) SendMessage(ctx context.Context, msg []byte) error {
 		chunk = binary.AppendUvarint(chunk, uint64(total))
 		chunk = binary.AppendUvarint(chunk, uint64(idx))
 		chunk = append(chunk, msg[start:end]...)
-		if err := m.link.Send(ctx, chunk); err != nil {
-			return err
-		}
+		chunks = append(chunks, chunk)
 	}
-	return nil
+	return m.link.SendBatch(ctx, chunks)
 }
 
 // ReceiveMessage returns the next fully reassembled message.
@@ -112,7 +111,7 @@ func (m *MessagePipe) ReceiveMessage(ctx context.Context) ([]byte, error) {
 }
 
 // OpticalMaxChunk is the largest chunk payload that still fits one GVC code on a
-// screen-bounded link: the GVC capacity minus the Link frame header/trailer, the
+// screen-bounded link: the GVC capacity minus the Link frame overhead, the
 // AEAD tag (when sealing), and a small reserve for the chunk header.
 func OpticalMaxChunk(p visualcode.Params, sealer Sealer) int {
 	overhead := 0
@@ -120,7 +119,7 @@ func OpticalMaxChunk(p visualcode.Params, sealer Sealer) int {
 		overhead = sealer.Overhead()
 	}
 	const chunkHeaderReserve = 10
-	m := p.CapacityBytes() - headerLen - trailerLen - overhead - chunkHeaderReserve
+	m := p.CapacityBytes() - frameOverhead - overhead - chunkHeaderReserve
 	if m < 1 {
 		m = 1
 	}
