@@ -22,6 +22,7 @@ type DriveConfig struct {
 	Grace     time.Duration // after a cancel, how long to wait for the call to return (10 s)
 	IOBlock   int           // bytes per WriteFile call (1 MB)
 	MaxStuck  int           // abandoned workers before the drive is switched off (2)
+	Streams   int           // chunk writes at once, one worker each (1; at most 8)
 	SlowRate  float64       // bytes/s under which the state is slow (32 KB/s)
 	// ProbeStalled and ProbeDown are the waits between probes in those states
 	// (defaults 30 s, 60 s, 2 min and 60 s, 2 min, 5 min).
@@ -42,6 +43,12 @@ func (c *DriveConfig) fill() {
 	if c.MaxStuck <= 0 {
 		c.MaxStuck = 2
 	}
+	if c.Streams <= 0 {
+		c.Streams = 1
+	}
+	if c.Streams > 8 {
+		c.Streams = 8
+	}
 	if c.SlowRate <= 0 {
 		c.SlowRate = 32 << 10
 	}
@@ -60,18 +67,25 @@ type Drive struct {
 	// Windows). Tests replace it.
 	cancel func(h threadHandle)
 
+	// Gate, when set, is called before every block of a write and may wait (the
+	// helper uses it to give way to a screen request, -disk-yield).
+	Gate func()
+
 	mu     sync.Mutex
-	ctrl   *worker // small operations: ack reads, probes, stat
-	data   *worker // chunk writes
+	ctrl   *worker   // small operations: ack reads, probes, stat
+	data   []*worker // chunk writes, one per stream
 	closed bool
 }
+
+// slotCtrl is the control worker; slots 0.. are the data streams.
+const slotCtrl = -1
 
 // NewDrive wraps fs.
 func NewDrive(fs FS, cfg DriveConfig) *Drive {
 	cfg.fill()
 	h := newHealth(cfg.SlowRate)
 	h.stalledSteps, h.downSteps = cfg.ProbeStalled, cfg.ProbeDown
-	return &Drive{cfg: cfg, fs: fs, Health: h, cancel: cancelSyncIO}
+	return &Drive{cfg: cfg, fs: fs, Health: h, cancel: cancelSyncIO, data: make([]*worker, cfg.Streams)}
 }
 
 type task struct {
@@ -100,21 +114,22 @@ func (d *Drive) newWorker() *worker {
 	return w
 }
 
-// workerFor returns the control or the data worker, starting one if needed.
-func (d *Drive) workerFor(data bool) (*worker, error) {
+// workerFor returns the control worker (slotCtrl) or a data stream's worker,
+// starting one if needed.
+func (d *Drive) workerFor(slot int) (*worker, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed || d.Health.forcedDownNow() {
 		return nil, ErrDriveDown
 	}
-	slot := &d.ctrl
-	if data {
-		slot = &d.data
+	p := &d.ctrl
+	if slot >= 0 {
+		p = &d.data[slot%len(d.data)]
 	}
-	if *slot == nil {
-		*slot = d.newWorker()
+	if *p == nil {
+		*p = d.newWorker()
 	}
-	return *slot, nil
+	return *p, nil
 }
 
 // Close stops the workers that are idle. Workers blocked in the kernel are left.
@@ -122,17 +137,20 @@ func (d *Drive) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
-	for _, w := range []*worker{d.ctrl, d.data} {
+	for _, w := range append([]*worker{d.ctrl}, d.data...) {
 		if w != nil && !w.abandoned {
 			close(w.tasks)
 		}
 	}
-	d.ctrl, d.data = nil, nil
+	d.ctrl = nil
+	for i := range d.data {
+		d.data[i] = nil
+	}
 }
 
 // run executes fn on a worker with a deadline.
-func (d *Drive) run(data bool, timeout time.Duration, fn func() error) error {
-	w, err := d.workerFor(data)
+func (d *Drive) run(slot int, timeout time.Duration, fn func() error) error {
+	w, err := d.workerFor(slot)
 	if err != nil {
 		return err
 	}
@@ -142,7 +160,7 @@ func (d *Drive) run(data bool, timeout time.Duration, fn func() error) error {
 	select {
 	case w.tasks <- t:
 	case <-timer.C:
-		return d.abandon(w, data, nil)
+		return d.abandon(w)
 	}
 	select {
 	case err := <-t.res:
@@ -157,16 +175,18 @@ func (d *Drive) run(data bool, timeout time.Duration, fn func() error) error {
 	case <-t.res:
 		return ErrStalled
 	case <-g.C:
-		return d.abandon(w, data, t.res)
+		return d.abandon(w)
 	}
 }
 
 // abandon gives up a worker that did not come back and starts a new one next time.
-func (d *Drive) abandon(w *worker, data bool, _ chan error) error {
+func (d *Drive) abandon(w *worker) error {
 	d.mu.Lock()
 	w.abandoned = true
-	if d.data == w {
-		d.data = nil
+	for i := range d.data {
+		if d.data[i] == w {
+			d.data[i] = nil
+		}
 	}
 	if d.ctrl == w {
 		d.ctrl = nil
@@ -189,7 +209,7 @@ func (d *Drive) fail(err error) error {
 
 // Stat checks that a path is reachable (the root of the shared folder).
 func (d *Drive) Stat(path string) error {
-	err := d.run(false, d.cfg.OpTimeout, func() error { return d.fs.Stat(path) })
+	err := d.run(slotCtrl, d.cfg.OpTimeout, func() error { return d.fs.Stat(path) })
 	if err != nil {
 		return d.fail(err)
 	}
@@ -199,7 +219,7 @@ func (d *Drive) Stat(path string) error {
 
 // MkdirAll creates a folder.
 func (d *Drive) MkdirAll(path string) error {
-	err := d.run(false, d.cfg.OpTimeout, func() error { return d.fs.MkdirAll(path) })
+	err := d.run(slotCtrl, d.cfg.OpTimeout, func() error { return d.fs.MkdirAll(path) })
 	if err != nil {
 		return d.fail(err)
 	}
@@ -210,7 +230,7 @@ func (d *Drive) MkdirAll(path string) error {
 // ReadSmall reads a small file such as the ack.
 func (d *Drive) ReadSmall(path string, max int) ([]byte, error) {
 	var out []byte
-	err := d.run(false, d.cfg.OpTimeout, func() (e error) { out, e = d.fs.ReadSmall(path, max); return })
+	err := d.run(slotCtrl, d.cfg.OpTimeout, func() (e error) { out, e = d.fs.ReadSmall(path, max); return })
 	if err != nil {
 		return nil, d.fail(err)
 	}
@@ -225,10 +245,16 @@ type Latency struct{ Create, Write, Close time.Duration }
 // each with its own deadline (a write may take 4 times what the current rate
 // predicts, at least the operation timeout).
 func (d *Drive) WriteFile(path string, data []byte) (Latency, error) {
+	return d.WriteFileOn(0, path, data)
+}
+
+// WriteFileOn is WriteFile on one data stream (0 .. Streams-1), or on the control
+// worker (slotCtrl, for the small probe file).
+func (d *Drive) WriteFileOn(slot int, path string, data []byte) (Latency, error) {
 	var lat Latency
 	box := &fileBox{}
 	t0 := time.Now()
-	err := d.run(true, d.cfg.OpTimeout, func() error {
+	err := d.run(slot, d.cfg.OpTimeout, func() error {
 		f, e := d.fs.Create(path)
 		if e == nil {
 			box.put(f)
@@ -242,6 +268,7 @@ func (d *Drive) WriteFile(path string, data []byte) (Latency, error) {
 	}
 	f := box.get()
 	t0 = time.Now()
+	var gated time.Duration // time spent waiting at the gate is not drive time
 	wt := time.Duration(4 * float64(len(data)) / d.Health.Rate() * float64(time.Second))
 	if wt < d.cfg.OpTimeout {
 		wt = d.cfg.OpTimeout
@@ -252,7 +279,12 @@ func (d *Drive) WriteFile(path string, data []byte) (Latency, error) {
 			end = len(data)
 		}
 		block := data[off:end]
-		err = d.run(true, wt, func() error {
+		if d.Gate != nil {
+			g0 := time.Now()
+			d.Gate()
+			gated += time.Since(g0)
+		}
+		err = d.run(slot, wt, func() error {
 			n, e := f.Write(block)
 			if e == nil && n < len(block) {
 				e = io.ErrShortWrite
@@ -266,9 +298,9 @@ func (d *Drive) WriteFile(path string, data []byte) (Latency, error) {
 		}
 		off = end
 	}
-	lat.Write = time.Since(t0)
+	lat.Write = time.Since(t0) - gated
 	t0 = time.Now()
-	err = d.run(true, d.cfg.OpTimeout, func() error { return f.Close() })
+	err = d.run(slot, d.cfg.OpTimeout, func() error { return f.Close() })
 	lat.Close = time.Since(t0)
 	if err != nil {
 		return lat, d.fail(err)

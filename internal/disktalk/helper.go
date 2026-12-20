@@ -71,6 +71,8 @@ type Transfer struct {
 	ManState string    `json:"man_s"`    // "", written, acked
 	ManAt    time.Time `json:"man_t,omitempty"`
 	ManNext  time.Time `json:"man_next,omitempty"`
+
+	manBusy bool // a manifest write is running (not saved)
 }
 
 // Config sets the helper side up. Zero values take the defaults of plan 7.9.
@@ -94,6 +96,12 @@ type Config struct {
 	GiveUp      time.Duration // no progress for this long: failed (6 h)
 	Retry       []time.Duration
 	FlushEvery  int // see CutterConfig
+	Streams     int // chunks written at once (1; at most 8)
+	// Yield reports that something more urgent than the transfer is running (a
+	// screen request): no new chunk starts, and no new block is written, while it
+	// is true and for YieldHold after (2 s). Nil means never yield.
+	Yield     func() bool
+	YieldHold time.Duration
 
 	Audit func(event string, fields map[string]any)
 	Now   func() time.Time
@@ -102,6 +110,15 @@ type Config struct {
 }
 
 func (c *Config) fill() {
+	if c.Streams <= 0 {
+		c.Streams = 1
+	}
+	if c.Streams > 8 {
+		c.Streams = 8
+	}
+	if c.YieldHold <= 0 {
+		c.YieldHold = 2 * time.Second
+	}
 	if c.FS == nil {
 		c.FS = OSFS{}
 	}
@@ -168,6 +185,8 @@ type Helper struct {
 	inDir     string
 	ackPath   string
 	rootReady bool
+	busy      []bool    // data streams that are writing
+	yieldTill time.Time // no new writes before this
 }
 
 // NewHelper opens the state folder, loads unfinished transfers and returns a
@@ -177,8 +196,12 @@ func NewHelper(cfg Config) (*Helper, error) {
 	if cfg.Remote == "" || cfg.StateDir == "" || cfg.Namespace == "" {
 		return nil, errors.New("disktalk: remote folder, state folder and namespace are needed")
 	}
+	cfg.Drive.Streams = cfg.Streams
 	h := &Helper{cfg: cfg, drive: NewDrive(cfg.FS, cfg.Drive), xfers: map[string]*Transfer{}, hostFree: -1,
-		kick: make(chan struct{}, 1), stop: make(chan struct{})}
+		kick: make(chan struct{}, 1), stop: make(chan struct{}), busy: make([]bool, cfg.Streams)}
+	if cfg.Yield != nil {
+		h.drive.Gate = h.gate
+	}
 	h.outDir = join(cfg.Remote, cfg.Namespace, "out")
 	h.inDir = join(cfg.Remote, cfg.Namespace, "in")
 	h.ackPath = join(h.inDir, AckName)
@@ -570,7 +593,7 @@ func (h *Helper) Probe() (Latency, error) {
 	if err != nil {
 		return Latency{}, err
 	}
-	return h.drive.WriteFile(join(h.outDir, name), f)
+	return h.drive.WriteFileOn(slotCtrl, join(h.outDir, name), f)
 }
 
 // ensureRoot checks the shared folder and makes out\ once.
@@ -660,16 +683,95 @@ func (h *Helper) pump() time.Duration {
 		return 10 * time.Second
 	}
 	h.readAck()
-	if t, c := h.next(); c != nil {
-		h.sendChunk(t, c)
-		return 0
+	if d := h.yieldWait(); d > 0 {
+		return d
 	}
-	if t := h.nextManifest(); t != nil {
-		h.sendManifest(t)
-		return 0
+	// Start work on every free stream; each stream's goroutine wakes the pump when
+	// it is done.
+	for {
+		slot := h.takeSlot()
+		if slot < 0 {
+			break
+		}
+		if t, c := h.next(); c != nil {
+			h.dispatch(slot, func() { h.sendChunk(slot, t, c) })
+			continue
+		}
+		if t := h.nextManifest(); t != nil {
+			h.dispatch(slot, func() { h.sendManifest(slot, t) })
+			continue
+		}
+		h.freeSlot(slot)
+		break
 	}
-	// Nothing to write now: wait for acks or the next retry.
+	// Nothing more to start: wait for a stream to finish, an ack or the next retry.
 	return h.nextWake()
+}
+
+// takeSlot reserves a free data stream, or returns -1.
+func (h *Helper) takeSlot() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, b := range h.busy {
+		if !b {
+			h.busy[i] = true
+			return i
+		}
+	}
+	return -1
+}
+
+func (h *Helper) freeSlot(i int) {
+	h.mu.Lock()
+	h.busy[i] = false
+	h.mu.Unlock()
+}
+
+// dispatch runs one piece of writing on its own goroutine.
+func (h *Helper) dispatch(slot int, fn func()) {
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		defer h.wake()
+		defer h.freeSlot(slot)
+		fn()
+	}()
+}
+
+// yieldWait says how long the sender should stay quiet because a screen request is
+// running (or just ran).
+func (h *Helper) yieldWait() time.Duration {
+	if h.cfg.Yield == nil {
+		return 0
+	}
+	now := h.cfg.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cfg.Yield() {
+		h.yieldTill = now.Add(h.cfg.YieldHold)
+	}
+	if d := h.yieldTill.Sub(now); d > 0 {
+		return min(d, 200*time.Millisecond)
+	}
+	return 0
+}
+
+// gate is the drive's hook before each block: it waits while a screen request
+// runs, at most 30 s at a time so a stuck busy flag cannot hold a write for ever.
+func (h *Helper) gate() {
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-h.stop:
+			return
+		default:
+		}
+		d := h.yieldWait()
+		if d <= 0 {
+			return
+		}
+		time.Sleep(d)
+	}
 }
 
 func (h *Helper) nextWake() time.Duration {
@@ -696,7 +798,7 @@ func (h *Helper) windowUsedLocked() int64 {
 	var n int64
 	for _, t := range h.xfers {
 		for _, c := range t.Chunks {
-			if c.State == CWritten {
+			if c.State == CWritten || c.State == CWriting {
 				n += int64(c.Gz)
 			}
 		}
@@ -761,7 +863,7 @@ func (h *Helper) next() (*Transfer, *XChunk) {
 	return nil, nil
 }
 
-func (h *Helper) sendChunk(t *Transfer, c *XChunk) {
+func (h *Helper) sendChunk(slot int, t *Transfer, c *XChunk) {
 	plain, err := os.ReadFile(ChunkStagePath(h.stageDir(t.XID), c.Idx))
 	if err != nil {
 		h.mu.Lock()
@@ -779,7 +881,7 @@ func (h *Helper) sendChunk(t *Transfer, c *XChunk) {
 	if err != nil {
 		return
 	}
-	_, werr := h.drive.WriteFile(join(h.outDir, ChunkName(xid, uint32(c.Idx), uint16(c.Attempt))), file)
+	_, werr := h.drive.WriteFileOn(slot, join(h.outDir, ChunkName(xid, uint32(c.Idx), uint16(c.Attempt))), file)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.cfg.Now()
@@ -816,18 +918,20 @@ func (h *Helper) nextManifest() *Transfer {
 				all = false
 			}
 		}
-		if !all || t.ManState == "acked" || t.ManNext.After(now) {
+		if !all || t.ManState == "acked" || t.ManNext.After(now) || t.manBusy {
 			continue
 		}
 		// first time, or no confirmation for a while (resend with the next attempt)
 		if t.ManState == "" || now.Sub(t.ManAt) > 3*h.cfg.AckEvery {
+			t.manBusy = true
 			return t
 		}
 	}
 	return nil
 }
 
-func (h *Helper) sendManifest(t *Transfer) {
+func (h *Helper) sendManifest(slot int, t *Transfer) {
+	defer func() { h.mu.Lock(); t.manBusy = false; h.mu.Unlock() }()
 	h.mu.Lock()
 	man := map[string]any{"v": 1, "xid": t.XID, "job": t.Job, "src": t.Src, "verb": t.Verb, "fmt": t.Fmt, "cols": t.Cols,
 		"chunks": len(t.Chunks), "rows": t.Rows, "plain": t.Plain, "gz": t.Gz, "sha256": t.SHA, "redact": t.Redact,
@@ -840,7 +944,7 @@ func (h *Helper) sendManifest(t *Transfer) {
 	if err != nil {
 		return
 	}
-	_, werr := h.drive.WriteFile(join(h.outDir, ManifestName(xid, uint16(att))), file)
+	_, werr := h.drive.WriteFileOn(slot, join(h.outDir, ManifestName(xid, uint16(att))), file)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.cfg.Now()
