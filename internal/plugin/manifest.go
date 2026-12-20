@@ -101,7 +101,7 @@ type Capability struct {
 }
 
 // builtin holds the manifests that ship with goui.
-var builtin = map[string]string{"edge": edgeManifest}
+var builtin = map[string]string{"edge": edgeManifest, "godisktalk": godisktalkManifest}
 
 // Registry is the set of known plugins.
 type Registry struct {

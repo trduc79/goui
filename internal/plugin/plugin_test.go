@@ -193,3 +193,43 @@ func TestWithProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestGodisktalkManifest(t *testing.T) {
+	r, problems := Load()
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	m, err := r.Get("godisktalk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	job := `{"op":"blob.head","args":{"account":"a","container":"c","name":"x"}}`
+	for _, a := range [][]string{{"op", "--json", job}, {"op", "--json=" + job}, {"ops"}, {"version"}} {
+		if err := m.Check(a, nil); err != nil {
+			t.Errorf("%v refused: %v", a, err)
+		}
+	}
+	for _, a := range [][]string{
+		{"op", "--job", "x.json"}, {"op", "--job", "-"}, {"op"}, {"op", "--json", job, "--allow-write"},
+		{"agent"}, {"agent", "--allow", "x"}, {"mcp"}, {"web"}, {"run", "powershell.run"}, {"submit", "sql.select"}, {"cleanup"}, {"op", "--root", "x", "--json", job},
+	} {
+		if err := m.Check(a, nil); err == nil && !(len(a) == 1 && a[0] == "op") {
+			t.Errorf("%v was allowed", a)
+		}
+	}
+	// --allow-write needs the capability.
+	err = m.Check([]string{"op", "--json", job, "--allow-write"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "-plugin-allow godisktalk:write") {
+		t.Errorf("allow-write without the capability: %v", err)
+	}
+	if err := m.Check([]string{"op", "--json", job, "--allow-write"}, map[string]bool{"write": true}); err != nil {
+		t.Errorf("allow-write with the capability: %v", err)
+	}
+	// Even with the capability, other flags stay refused.
+	if err := m.Check([]string{"op", "--job", "f", "--allow-write"}, map[string]bool{"write": true}); err == nil {
+		t.Error("--job allowed with the capability")
+	}
+}
