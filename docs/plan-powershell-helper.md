@@ -728,10 +728,16 @@ installed on the development machine).
 - [x] `Pack` with several dictionaries (6.4) and the dictionaries themselves (`internal/rdpbridge/dicts.go`; flags 2 PS, 3 SQL, 4 az/ADF).
 - [ ] Script cache by hash (6.6).
 - [ ] Persistent PowerShell worker for recipes (5.2).
-- [ ] ADF fast path: the helper takes an ARM token (internal, in memory) and calls
-      the ADF REST API directly from Go for `adf.runs`, `adf.acts`, `adf.pipelines`
-      (api-version 2018-06-01), avoiding the 1-3 s az start per call. Same recipe
-      interface and the same output; falls back to az.
+- [x] ADF fast path (`internal/shellx/arm.go`): the helper takes an ARM token (asked from
+      az internally, kept in memory, refreshed 5 min before expiry) and calls the ADF
+      REST API directly from Go (api-version 2018-06-01) for factories, the lists,
+      `pipeline show`, `pipeline-run show`, `queryPipelineRuns`, `queryActivityruns` and
+      `queryTriggerRuns`. Same recipe interface and output; any error falls back to az
+      (so a missing token or a 403 costs one wasted call, not a failure). Switch off with
+      `-shell-adf-rest=false`. The audit record carries `via: rest`. No az `datafactory`
+      extension is needed on this path. Checked live against the signed-in az: token,
+      subscription lookup and the factories list work (the default subscription has no
+      factory, so the run shapes are still only tested against synthetic data).
 - [ ] `-changed` mode; `-sum`; `job get` filters.
 - [ ] Report the bytes before and after in metrics-and-tuning.md.
 
@@ -749,7 +755,8 @@ See section 11.
   `powershell.run` and `agent.update` in this mode (they need approval or a
   signature). This gives the helper blob, parquet and delta reads without adding
   code to goui.
-- **Bulk path:** for large results, the helper writes the spool file to the
+- **Bulk path:** now planned in detail in [plan-disktalk.md](plan-disktalk.md),
+  which replaces this note. Original note: for large results, the helper writes the spool file to the
   RDP-redirected drive (`\\tsclient\<X>\goui-bulk\<job>.jsonl.gz`, folder set by
   `-shell-bulk-dir`, off by default) and sends only `{path, bytes, sha256, rows}`.
   The host reads the file locally when it arrives. The redirected drive is slow

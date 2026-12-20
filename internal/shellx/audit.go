@@ -23,6 +23,7 @@ type auditEntry struct {
 	Op        string   `json:"op"`
 	Family    string   `json:"family"`
 	Verb      string   `json:"verb,omitempty"`
+	Via       string   `json:"via,omitempty"` // rest when the ADF fast path answered
 	ArgsSHA   string   `json:"args_sha256,omitempty"`
 	ScriptSHA string   `json:"script_sha256,omitempty"`
 	Args      []string `json:"args,omitempty"`   // full mode only

@@ -73,4 +73,81 @@ func TestAzLive(t *testing.T) {
 		rep := decodeReply(t, out)
 		t.Logf("%d bytes, cols=%v n=%v", len(out), rep["cols"], rep["n"])
 	})
+	t.Run("rest fast path", func(t *testing.T) {
+		rs, err := New(Config{Families: fams, Dir: t.TempDir()}) // REST on
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+		defer cancel()
+		t0 := time.Now()
+		b, err := rs.arm(ctx, armReq{Method: "GET", Path: "/subscriptions/{sub}/providers/Microsoft.DataFactory/factories"})
+		if err != nil {
+			t.Fatalf("factories over REST: %v", err)
+		}
+		rows, _, err := azRows(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("factories in the default subscription: %d, in %v (token and subscription included)", len(rows), time.Since(t0).Round(time.Millisecond))
+		if len(rows) == 0 {
+			return
+		}
+		f := rows[0]
+		t.Logf("factory keys: %v; properties keys: %v", f.keys, keysOf(f.vals["properties"]))
+		id := str(f.vals["id"])
+		parts := strings.Split(id, "/")
+		var rg string
+		for i, p := range parts {
+			if strings.EqualFold(p, "resourceGroups") && i+1 < len(parts) {
+				rg = parts[i+1]
+			}
+		}
+		if _, err := rs.Ctx(ctx, `{"op":"set","kv":{"rg":"`+rg+`","df":"`+str(f.vals["name"])+`"}}`); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"adf.pipelines", "adf.triggers", "adf.linked", "adf.datasets", "adf.ir"} {
+			t1 := time.Now()
+			out, err := rs.Recipe(ctx, `{"name":"`+name+`"}`)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			rep := decodeReply(t, out)
+			t.Logf("%s: n=%v cols=%v in %v", name, rep["n"], rep["cols"], time.Since(t1).Round(time.Millisecond))
+		}
+		t1 := time.Now()
+		raw, err := rs.arm(ctx, armReq{Method: "POST", Path: "/subscriptions/{sub}/resourceGroups/" + rg + "/providers/Microsoft.DataFactory/factories/" + str(f.vals["name"]) + "/queryPipelineRuns",
+			Body: map[string]any{"lastUpdatedAfter": time.Now().Add(-72 * time.Hour).UTC().Format("2006-01-02T15:04:05Z"), "lastUpdatedBefore": time.Now().UTC().Format("2006-01-02T15:04:05Z")}})
+		if err != nil {
+			t.Fatalf("runs over REST: %v", err)
+		}
+		runs, _, _ := azRows(raw)
+		stat := map[string]int{}
+		for _, r := range runs {
+			stat[str(r.vals["status"])]++
+		}
+		t.Logf("runs in 72h: %d %v in %v", len(runs), stat, time.Since(t1).Round(time.Millisecond))
+		if len(runs) > 0 {
+			t.Logf("run keys: %v", runs[0].keys)
+		}
+		out, err := rs.Recipe(ctx, `{"name":"adf.runs","args":["since=72h"]}`)
+		if err != nil {
+			t.Fatalf("adf.runs: %v", err)
+		}
+		rep := decodeReply(t, out)
+		t.Logf("adf.runs: n=%v cols=%v bytes=%d", rep["n"], rep["cols"], len(out))
+		out, err = rs.Recipe(ctx, `{"name":"adf.health","args":["since=72h"]}`)
+		if err != nil {
+			t.Fatalf("adf.health: %v", err)
+		}
+		t.Logf("adf.health: %d bytes", len(out))
+	})
+}
+
+func keysOf(v any) []string {
+	if o, ok := v.(*obj); ok {
+		return o.keys
+	}
+	return nil
 }

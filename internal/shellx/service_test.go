@@ -30,7 +30,7 @@ func newTestService(t *testing.T, families string, mod func(*Config)) (*Service,
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Families: fams, Dir: t.TempDir(), Redact: true}
+	cfg := Config{Families: fams, Dir: t.TempDir(), Redact: true, NoRest: true}
 	if mod != nil {
 		mod(&cfg)
 	}

@@ -37,6 +37,9 @@ type Config struct {
 	SQLMaxTimeout time.Duration // longest a call may ask for (100s)
 	SQLReadRows   int           // rows read from the server (2000); a call can ask for up to 5000
 
+	// NoRest turns the ADF fast path off (the recipes then always run az).
+	NoRest bool
+
 	// Jobs: a call longer than JobWait goes on in the background.
 	JobWait     time.Duration // default 15s
 	JobTimeout  time.Duration // longest a job may run (30m)
@@ -101,8 +104,9 @@ type Service struct {
 	runAz  azRunner
 	runSQL sqlRunner
 	now    func() time.Time // tests set it
-	sqlTokenState
-	azLoc azLocator
+	tokenState
+	armBase string // tests point this at a local server
+	azLoc   azLocator
 }
 
 // New validates cfg, fills in defaults and opens the state folder.

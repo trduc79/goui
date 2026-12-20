@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -67,6 +68,26 @@ func (c *recipeCall) az(ctx context.Context, tokens ...string) ([]byte, error) {
 	return c.s.azRaw(ctx, tokens, c.ent)
 }
 
+// fpath is the ARM path of the factory (with {sub} for the subscription id).
+func (c *recipeCall) fpath() string {
+	return "/subscriptions/{sub}/resourceGroups/" + url.PathEscape(c.rg) + "/providers/Microsoft.DataFactory/factories/" + url.PathEscape(c.df)
+}
+
+// call answers a recipe's question over the REST fast path, and with the az
+// command when the fast path cannot (no token, a refusal, no network).
+func (c *recipeCall) call(ctx context.Context, r armReq, azTokens ...string) ([]byte, error) {
+	if !c.s.cfg.NoRest && c.s.cfg.Has("az") {
+		if b, err := c.s.arm(ctx, r); err == nil {
+			c.ent.Via = "rest"
+			return b, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return c.az(ctx, azTokens...)
+}
+
 // factoryArgs are the -g/--factory-name pair almost every ADF command takes.
 func (c *recipeCall) factoryArgs() []string {
 	return []string{"-g", c.rg, "--factory-name", c.df}
@@ -121,7 +142,7 @@ func recipeList() []*recipe {
 			run:    sqlTop},
 		{Name: "adf.factories", Doc: "data factories you can see (rg= limits to one group)", run: adfFactories},
 		{Name: "adf.pipelines", Doc: "pipelines: name, folder, activity count, parameters", Needs: factoryNeeds,
-			run: adfList([]string{"datafactory", "pipeline", "list"}, []colSpec{
+			run: adfList([]string{"datafactory", "pipeline", "list"}, "/pipelines", []colSpec{
 				{"name", []string{"name"}, ""},
 				{"folder", []string{"folder.name", "properties.folder.name"}, ""},
 				{"acts", []string{"activities", "properties.activities"}, "count"},
@@ -138,7 +159,7 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "status", Kind: "enum", Values: adfStatuses}},
 			run:    adfActs},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
-			run: adfList([]string{"datafactory", "trigger", "list"}, []colSpec{
+			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},
 				{"type", []string{"properties.type", "type"}, "type"},
 				{"state", []string{"properties.runtimeState", "runtimeState"}, ""},
@@ -146,19 +167,19 @@ func recipeList() []*recipe {
 		{Name: "adf.trigger-runs", Doc: "trigger runs: since=24h", Needs: factoryNeeds,
 			Params: []recipeParam{sinceParam()}, run: adfTriggerRuns},
 		{Name: "adf.linked", Doc: "linked services: name, type, integration runtime", Needs: factoryNeeds,
-			run: adfList([]string{"datafactory", "linked-service", "list"}, []colSpec{
+			run: adfList([]string{"datafactory", "linked-service", "list"}, "/linkedservices", []colSpec{
 				{"name", []string{"name"}, ""},
 				{"type", []string{"properties.type", "type"}, "type"},
 				{"ir", []string{"properties.connectVia.referenceName", "connectVia.referenceName"}, ""},
 			})},
 		{Name: "adf.datasets", Doc: "datasets: name, type, linked service", Needs: factoryNeeds,
-			run: adfList([]string{"datafactory", "dataset", "list"}, []colSpec{
+			run: adfList([]string{"datafactory", "dataset", "list"}, "/datasets", []colSpec{
 				{"name", []string{"name"}, ""},
 				{"type", []string{"properties.type", "type"}, "type"},
 				{"linked", []string{"properties.linkedServiceName.referenceName", "linkedServiceName.referenceName"}, ""},
 			})},
 		{Name: "adf.ir", Doc: "integration runtimes: name, type, state", Needs: factoryNeeds,
-			run: adfList([]string{"datafactory", "integration-runtime", "list"}, []colSpec{
+			run: adfList([]string{"datafactory", "integration-runtime", "list"}, "/integrationRuntimes", []colSpec{
 				{"name", []string{"name"}, ""},
 				{"type", []string{"properties.type", "type"}, "type"},
 				{"state", []string{"properties.state", "state"}, ""},
@@ -540,9 +561,10 @@ func seconds(v any) any {
 
 // ---- the recipes ----
 
-func adfList(cmd []string, cols []colSpec) func(context.Context, *recipeCall) (*Table, error) {
+func adfList(cmd []string, rest string, cols []colSpec) func(context.Context, *recipeCall) (*Table, error) {
 	return func(ctx context.Context, c *recipeCall) (*Table, error) {
-		data, err := c.az(ctx, append(append([]string(nil), cmd...), c.factoryArgs()...)...)
+		data, err := c.call(ctx, armReq{Method: "GET", Path: c.fpath() + rest},
+			append(append([]string(nil), cmd...), c.factoryArgs()...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -558,10 +580,12 @@ func adfList(cmd []string, cols []colSpec) func(context.Context, *recipeCall) (*
 
 func adfFactories(ctx context.Context, c *recipeCall) (*Table, error) {
 	args := []string{"datafactory", "list"}
+	path := "/subscriptions/{sub}/providers/Microsoft.DataFactory/factories"
 	if rg := c.p["rg"]; rg != "" {
 		args = append(args, "-g", rg)
+		path = "/subscriptions/{sub}/resourceGroups/" + url.PathEscape(rg) + "/providers/Microsoft.DataFactory/factories"
 	}
-	data, err := c.az(ctx, args...)
+	data, err := c.call(ctx, armReq{Method: "GET", Path: path}, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +601,8 @@ func adfFactories(ctx context.Context, c *recipeCall) (*Table, error) {
 }
 
 func adfPipeline(ctx context.Context, c *recipeCall) (*Table, error) {
-	data, err := c.az(ctx, append([]string{"datafactory", "pipeline", "show", "--name", c.p["name"]}, c.factoryArgs()...)...)
+	data, err := c.call(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelines/" + url.PathEscape(c.p["name"])},
+		append([]string{"datafactory", "pipeline", "show", "--name", c.p["name"]}, c.factoryArgs()...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -649,27 +674,30 @@ func activityRefs(a *obj) string {
 	return strings.Join(refs, ",")
 }
 
-func statusFilter(status string) []string {
-	return []string{"--filters", "operand=Status", "operator=Equals", "values=" + status}
-}
+// runFilter is one "operand equals value" condition of a run query.
+type runFilter struct{ Operand, Value string }
 
-// runsQuery returns the pipeline runs updated since the window start, following
-// continuation tokens up to maxRecipePages pages.
-func (c *recipeCall) runs(ctx context.Context, filters ...[]string) ([]*obj, bool, error) {
+// runs returns the pipeline runs updated in the window, following continuation
+// tokens up to maxRecipePages pages.
+func (c *recipeCall) runs(ctx context.Context, filters ...runFilter) ([]*obj, bool, error) {
 	from, to := c.since()
-	base := append([]string{"datafactory", "pipeline-run", "query-by-factory"}, c.factoryArgs()...)
-	base = append(base, "--last-updated-after", from, "--last-updated-before", to)
+	azBase := append([]string{"datafactory", "pipeline-run", "query-by-factory"}, c.factoryArgs()...)
+	azBase = append(azBase, "--last-updated-after", from, "--last-updated-before", to)
+	restFilters := []map[string]any{}
 	for _, f := range filters {
-		base = append(base, f...)
+		azBase = append(azBase, "--filters", "operand="+f.Operand, "operator=Equals", "values="+f.Value)
+		restFilters = append(restFilters, map[string]any{"operand": f.Operand, "operator": "Equals", "values": []string{f.Value}})
 	}
 	var all []*obj
 	token := ""
 	for page := 0; page < maxRecipePages; page++ {
-		args := base
+		args := azBase
+		body := map[string]any{"lastUpdatedAfter": from, "lastUpdatedBefore": to, "filters": restFilters}
 		if token != "" {
-			args = append(append([]string(nil), base...), "--continuation-token", token)
+			args = append(append([]string(nil), azBase...), "--continuation-token", token)
+			body["continuationToken"] = token
 		}
-		data, err := c.az(ctx, args...)
+		data, err := c.call(ctx, armReq{Method: "POST", Path: c.fpath() + "/queryPipelineRuns", Body: body}, args...)
 		if err != nil {
 			if page > 0 {
 				return all, true, nil // keep what the earlier pages gave
@@ -710,12 +738,12 @@ func tableOfRuns(rows []*obj) *Table {
 }
 
 func adfRuns(ctx context.Context, c *recipeCall) (*Table, error) {
-	var filters [][]string
+	var filters []runFilter
 	if s := c.p["status"]; s != "" {
-		filters = append(filters, statusFilter(s))
+		filters = append(filters, runFilter{"Status", s})
 	}
 	if p := c.p["pipeline"]; p != "" {
-		filters = append(filters, []string{"--filters", "operand=PipelineName", "operator=Equals", "values=" + p})
+		filters = append(filters, runFilter{"PipelineName", p})
 	}
 	rows, _, err := c.runs(ctx, filters...)
 	if err != nil {
@@ -751,7 +779,8 @@ func adfRun(ctx context.Context, c *recipeCall) (*Table, error) {
 }
 
 func (c *recipeCall) showRun(ctx context.Context) (*obj, error) {
-	data, err := c.az(ctx, append([]string{"datafactory", "pipeline-run", "show", "--run-id", c.p["id"]}, c.factoryArgs()...)...)
+	data, err := c.call(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelineruns/" + url.PathEscape(c.p["id"])},
+		append([]string{"datafactory", "pipeline-run", "show", "--run-id", c.p["id"]}, c.factoryArgs()...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -780,10 +809,11 @@ func adfActs(ctx context.Context, c *recipeCall) (*Table, error) {
 	} else if start.After(end) {
 		end = start
 	}
-	data, err := c.az(ctx, append([]string{"datafactory", "activity-run", "query-by-pipeline-run", "--run-id", c.p["id"]},
-		append(c.factoryArgs(),
-			"--last-updated-after", start.Add(-time.Hour).UTC().Format(layout),
-			"--last-updated-before", end.Add(time.Hour).UTC().Format(layout))...)...)
+	after, before := start.Add(-time.Hour).UTC().Format(layout), end.Add(time.Hour).UTC().Format(layout)
+	data, err := c.call(ctx, armReq{Method: "POST", Path: c.fpath() + "/pipelineruns/" + url.PathEscape(c.p["id"]) + "/queryActivityruns",
+		Body: map[string]any{"lastUpdatedAfter": after, "lastUpdatedBefore": before}},
+		append([]string{"datafactory", "activity-run", "query-by-pipeline-run", "--run-id", c.p["id"]},
+			append(c.factoryArgs(), "--last-updated-after", after, "--last-updated-before", before)...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -826,8 +856,10 @@ func parseAzTime(s string) (time.Time, bool) {
 
 func adfTriggerRuns(ctx context.Context, c *recipeCall) (*Table, error) {
 	from, to := c.since()
-	data, err := c.az(ctx, append([]string{"datafactory", "trigger-run", "query-by-factory"},
-		append(c.factoryArgs(), "--last-updated-after", from, "--last-updated-before", to)...)...)
+	data, err := c.call(ctx, armReq{Method: "POST", Path: c.fpath() + "/queryTriggerRuns",
+		Body: map[string]any{"lastUpdatedAfter": from, "lastUpdatedBefore": to}},
+		append([]string{"datafactory", "trigger-run", "query-by-factory"},
+			append(c.factoryArgs(), "--last-updated-after", from, "--last-updated-before", to)...)...)
 	if err != nil {
 		return nil, err
 	}

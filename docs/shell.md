@@ -112,9 +112,10 @@ extension?" prompt are switched off (a missing `datafactory` extension is an
 error that says how to add it).
 
 ## `goui remote adf` (recipes)
-Ready-made, read-only Azure Data Factory explorations. They are built on `az`
-(so they need `-shell az` and the `datafactory` extension on the remote:
-`az extension add --name datafactory`) and every command they run passes the same
+Ready-made, read-only Azure Data Factory explorations. They need `-shell az`. By
+default they call the ADF REST API directly from the helper (see "Fast path" below),
+and when that fails they fall back to the `datafactory` az extension on the remote
+(`az extension add --name datafactory`); every az command they run passes the same
 allowlist. The request is a name and a few parameters; the usual call
 `adf runs since=24h status=Failed` is about 5 bytes on the link.
 
@@ -142,7 +143,21 @@ goui remote adf -list                            # all recipes
 `24h` or `7d` (at most 30 days). A run id is a GUID or a `#short id` from an earlier
 reply. All the usual options work (`-cols`, `-max-rows`, `-json`...).
 
-The field names come from the Azure CLI `datafactory` extension. They have been
+### Fast path (REST)
+The helper asks az once for an ARM token (`account get-access-token`, an internal call
+that is not available to the host), keeps it **in memory only** until 5 minutes before
+it expires, and calls `management.azure.com` itself for the calls above. That saves the
+1-3 s start of az per call and needs no extension. Only fixed read endpoints of the
+`Microsoft.DataFactory` provider are reachable (GET lists and shows, and the three
+POST `query...` calls, which only read); the host cannot choose a path, a method or a
+header, and a `nextLink` is followed only on the same host. The token is never put in a
+reply, a log line or the audit log. If anything goes wrong (no token, 401/403, a
+network error, an unexpected answer) the recipe runs through az instead, so the
+reply is the same; the audit record says `via: rest` when the fast path answered.
+`-shell-adf-rest=false` turns it off. The subscription comes from the context (`sub=`)
+or from `az account show`.
+
+The field names (az path) come from the Azure CLI `datafactory` extension. They have been
 checked against synthetic output, **not** yet against a real factory (plan Phase 0),
 so a column may come back empty until they are; `goui remote az datafactory
 pipeline-run show ... ` with `-raw` shows what the CLI really prints.
@@ -274,6 +289,7 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 | `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |
 | `-shell-audit hash\|full\|off` | hash | what the audit log records |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` output |
+| `-shell-adf-rest` | true | ADF recipes call the REST API directly (token kept in memory), az as the fallback |
 | `-shell-dir` | `~/goui/shell` | context, audit log, temp scripts |
 
 At start the helper logs, per family, what is on and whether az and PowerShell

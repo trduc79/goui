@@ -334,6 +334,8 @@ func cmdHelper(args []string) error {
 	fs.StringVar(&shellCfg.Audit, "shell-audit", "hash", "audit log of shell calls in <shell-dir>\\audit.jsonl: hash (argument hashes only), full (also the az arguments and script text) or off")
 	fs.BoolVar(&shellCfg.Redact, "shell-redact", true, "mask payment card numbers and e-mail addresses in ps and sql output")
 	fs.DurationVar(&shellCfg.JobWait, "shell-wait", 15*time.Second, "how long the host waits for a shell call before it goes on in the background as a job (a call can ask for another wait, at most 100s)")
+	var adfRest bool
+	fs.BoolVar(&adfRest, "shell-adf-rest", true, "let the adf recipes call the Azure management REST API directly (a token from az stays in memory) instead of starting az each time; falls back to az when it cannot")
 	fs.IntVar(&shellCfg.Jobs, "shell-jobs", 2, "background shell jobs running at once; more wait in a queue")
 	fs.DurationVar(&shellCfg.JobTimeout, "shell-job-timeout", 30*time.Minute, "a job running longer than this is stopped")
 	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
@@ -366,6 +368,7 @@ func cmdHelper(args []string) error {
 		pluginProfile["edge"] = v
 	}
 	logPlugins()
+	shellCfg.NoRest = !adfRest
 	if err := setupShell(shellFamilies, shellCfg); err != nil {
 		return err
 	}

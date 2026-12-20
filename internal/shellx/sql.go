@@ -2,13 +2,11 @@ package shellx
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"goui/internal/shellreq"
@@ -226,41 +224,13 @@ func (s *Service) defaultSQLRunner() sqlRunner {
 }
 
 // sqlToken returns an Azure AD access token for Azure SQL, from az's own login.
-// It stays in the helper's memory until 5 minutes before it expires and is never
-// logged, written or sent.
+// See azToken: it stays in the helper's memory and is never logged or sent.
 func (s *Service) sqlToken(ctx context.Context) (string, error) {
-	s.tokMu.Lock()
-	defer s.tokMu.Unlock()
-	if s.tok != "" && s.clock().Before(s.tokExp.Add(-5*time.Minute)) {
-		return s.tok, nil
-	}
-	res, err := s.runAz(ctx, []string{"account", "get-access-token", "--resource", "https://database.windows.net/", "-o", "json", "--only-show-errors"})
-	if err != nil || res.Exit != 0 {
+	tok, err := s.azToken(ctx, "https://database.windows.net/")
+	if err != nil {
 		return "", errors.New("could not get an Azure SQL token from az (is az logged in on the remote?)")
 	}
-	v, err := decodeOrdered(res.Stdout)
-	o, ok := v.(*obj)
-	if err != nil || !ok {
-		return "", errors.New("az printed no token")
-	}
-	tok := str(o.vals["accessToken"])
-	if tok == "" {
-		return "", errors.New("az printed no token")
-	}
-	exp := s.clock().Add(20 * time.Minute)
-	if n, ok := o.vals["expires_on"].(json.Number); ok {
-		if sec, err := n.Int64(); err == nil {
-			exp = time.Unix(sec, 0)
-		}
-	}
-	s.tok, s.tokExp = tok, exp
 	return tok, nil
-}
-
-type sqlTokenState struct {
-	tokMu  sync.Mutex
-	tok    string
-	tokExp time.Time
 }
 
 // SQL runs one read-only SELECT.
