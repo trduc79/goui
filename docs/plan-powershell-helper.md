@@ -770,8 +770,8 @@ See section 11.
   and local processes (including real PowerShell and az), not over the optical link.
 - **Section 13 questions** are all still open (compliance of `ps`, audit content, data leaving
   the remote, Reader roles, SQL logins, PowerShell version, ADF write actions).
-- Smaller leftovers: file-based JSON recipes and `kind: ps` recipes (Phase 2), the `-changed`
-  flag is not in the MCP tools, `adf.ir` does not yet add `get-status` for self-hosted IRs,
+- Smaller leftovers: file-based JSON recipes and `kind: ps` recipes (Phase 2), the
+  `adf.ir` does not yet add `get-status` for self-hosted IRs,
   `-race` could not be run (no cgo on this machine).
 
 ## 11. godisktalk as a plugin, and the bulk path (later)

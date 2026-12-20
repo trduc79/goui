@@ -309,7 +309,8 @@ net, not a guarantee.
 
 ## MCP tools
 `goui mcp` offers the same operations to an AI client: `goui_remote_adf`, `goui_remote_az`,
-`goui_remote_sql`, `goui_remote_ps`, `goui_remote_job` and `goui_remote_ctx`. Each one runs
+`goui_remote_sql`, `goui_remote_ps`, `goui_remote_job` and `goui_remote_ctx` (plus the disk tools in
+[disk.md](disk.md)). `adf`, `az` and `sql` take `changed` (the `-changed` mode). Each one runs
 `goui remote <sub> -json ...`, so the hub, the host-side checks and the helper's allowlists are
 exactly those of the command line, and a helper without the family answers that it does not
 serve it. The reply is the helper's columnar JSON as it is (`cols`, `rows`, `n`, `more`, `job`)

@@ -84,11 +84,17 @@ A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-forc
 
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
+## MCP tools
+`goui_remote_disk` (status, probe, export of a finished job, resend, cancel, resume) and
+`goui_disk_received` (list, get, drop on this machine) run the same `goui remote disk` and
+`goui disk` commands. They never return the data: `get` names the local gzip file and the model
+opens it with its own tools. The export tool needs `-disk` on the helper.
+
 ## Not built yet
 - **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
   defaults above are estimates from the plan.
-- **D2** `-to disk` producers (SQL streaming with no row cap, ps streaming, az/recipe paging) and the
-  MCP tools; `-disk-raw`; the compact binary form of the request (it is a JSON request of about
+- **D2** `-to disk` producers (SQL streaming with no row cap, ps streaming, az/recipe paging); `-disk-raw`;
+  the compact binary form of the request (it is a JSON request of about
   30 bytes after `Pack`); the extended options byte.
 - **D3** several streams, `-disk-yield`, `disk ack` over the screen link, the dashboard, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).

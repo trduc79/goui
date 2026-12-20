@@ -94,7 +94,7 @@ func remoteShellTools() []tool {
 				"Prefer adf health, then runs status=Failed, then acts <id> to find a failure. " +
 				"WRITES (only if the helper was started with -shell-adf-write): rerun <run id> [from=failure|start] and cancel <run id> [recursive=true|false]. They take two calls: the first only returns a PREVIEW and a confirm token and changes nothing; " +
 				"show that preview to the user and repeat the call with confirm=<token> ONLY after the user has explicitly approved it in this conversation. Never confirm on your own. Replies are tables; if \"more\" is true use cols, a smaller since, or goui_remote_job get with where/sort.",
-			InputSchema: schema(shellOptionProps(map[string]any{
+			InputSchema: schema(shellQueryProps(map[string]any{
 				"recipe": desc(pStr, "Recipe name, e.g. \"runs\" or \"adf.runs\"."),
 				"args":   map[string]any{"type": "array", "items": pStr, "description": `Recipe arguments, e.g. ["since=24h","status=Failed"] or ["#a1b2c3d4"].`},
 			}), "recipe"),
@@ -103,7 +103,7 @@ func remoteShellTools() []tool {
 				if r == "" {
 					return nil, fmt.Errorf("recipe: give a recipe name, e.g. \"runs\"")
 				}
-				return runRemoteShell("adf", shellOptionFlags(a), append([]string{r}, a.strs("args")...), shellSecs(a))
+				return runRemoteShell("adf", shellQueryFlags(a), append([]string{r}, a.strs("args")...), shellSecs(a))
 			},
 		},
 		{
@@ -111,7 +111,7 @@ func remoteShellTools() []tool {
 			Description: "Run one READ-ONLY Azure CLI command in the remote session through the goui helper (needs -shell az; the remote's az login is used). " +
 				"Only an allowlist runs (account/group/resource list and show, datafactory list/show/query commands, storage account list...); writes, tokens, keys, login and secrets are refused. " +
 				"Give the arguments after `az`, one per element; \"@rg\"/\"@df\" are context values (goui_remote_ctx). Use `query` (JMESPath) so az returns only what you need. Prefer goui_remote_adf for Data Factory.",
-			InputSchema: schema(shellOptionProps(map[string]any{
+			InputSchema: schema(shellQueryProps(map[string]any{
 				"args":  map[string]any{"type": "array", "items": pStr, "description": `az arguments, e.g. ["datafactory","pipeline","list","-g","@rg","--factory-name","@df"].`},
 				"query": desc(pStr, "JMESPath query run by az, e.g. \"[].{name:name,state:properties.runtimeState}\"."),
 			}), "args"),
@@ -120,7 +120,7 @@ func remoteShellTools() []tool {
 				if len(av) == 0 {
 					return nil, fmt.Errorf("args: give the az command, e.g. [\"account\",\"list\"]")
 				}
-				fl := shellOptionFlags(a)
+				fl := shellQueryFlags(a)
 				if q := a.str("query"); q != "" {
 					fl = append(fl, "-query", q)
 				}
@@ -133,7 +133,7 @@ func remoteShellTools() []tool {
 				"Only a single SELECT/WITH statement is accepted; writes are refused and the query runs read-only and rolled back. Bind values with params (@p1, @p2...), never paste them into the text. " +
 				"Recipes: hosts, dbs, tables [like], cols <schema.table>, count <schema.table> (fast, approximate), top <schema.table> [n]. Start with a recipe to learn the schema, select only the columns you need, and add TOP/WHERE. " +
 				"Card numbers and e-mail addresses in results are masked. Never ask for customer data you do not need.",
-			InputSchema: schema(shellOptionProps(map[string]any{
+			InputSchema: schema(shellQueryProps(map[string]any{
 				"query":   desc(pStr, "The SELECT statement."),
 				"recipe":  desc(pStr, "Instead of query: hosts, dbs, tables, cols, count or top."),
 				"args":    map[string]any{"type": "array", "items": pStr, "description": `Recipe arguments, e.g. ["sales.orders","5"].`},
@@ -143,7 +143,7 @@ func remoteShellTools() []tool {
 				"timeout": desc(pInt, "Query timeout in seconds (default 60, at most 100)."),
 			})),
 			run: func(a args) (any, error) {
-				fl := shellOptionFlags(a)
+				fl := shellQueryFlags(a)
 				if h := a.str("host"); h != "" {
 					fl = append(fl, "-host", h)
 				}
@@ -269,4 +269,19 @@ func remoteShellTools() []tool {
 			},
 		},
 	}
+}
+
+// shellQueryProps adds the options that only make sense for a query that can be
+// repeated (adf, az, sql); the job and ps tools do not take them.
+func shellQueryProps(p map[string]any) map[string]any {
+	p["changed"] = desc(pBool, "Repeat-call mode for watching: the helper sends only the rows that are new or different since the last identical call (the reply says \"same\" when nothing changed). Use it when you poll the same query.")
+	return shellOptionProps(p)
+}
+
+func shellQueryFlags(a args) []string {
+	f := shellOptionFlags(a)
+	if a.boolean("changed") {
+		f = append(f, "-changed")
+	}
+	return f
 }
