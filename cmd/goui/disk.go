@@ -18,6 +18,7 @@ import (
 	"goui/internal/disktalk"
 	"goui/internal/rdpbridge"
 	"goui/internal/shellreq"
+	"goui/internal/shellx"
 )
 
 // The bulk path (docs/disk.md, docs/plan-disktalk.md): results too big for the
@@ -127,8 +128,24 @@ func setupDisk(d diskFlags, key []byte) error {
 	}
 	h.Start()
 	diskHelper = h
+	if shellSvc != nil {
+		shellSvc.SetExporter(diskExporter(h))
+	}
 	rdpbridge.Logf("disk: sending big results to %s (namespace %s); the host needs: goui hub -disk-dir <the same folder on the host>", d.path, cfg.Namespace)
 	return nil
+}
+
+// diskExporter lets the shell service stream a query's rows into the disk path.
+func diskExporter(h *disktalk.Helper) shellx.ExportFunc {
+	return func(r shellx.ExportRequest) (shellx.ExportReply, error) {
+		t, err := h.Export(disktalk.Source{Job: r.Job, Family: r.Family, Verb: r.Verb, Format: r.Format, Cols: r.Cols,
+			Class: 1, Redact: r.Redact, Feed: r.Feed})
+		if err != nil {
+			return shellx.ExportReply{}, err
+		}
+		st := h.StatusOf(t)
+		return shellx.ExportReply{Rows: st.Rows, Chunks: st.XN, Bytes: st.XT, Format: st.Fmt, Disk: st.Disk}, nil
+	}
 }
 
 // ---- host side ----

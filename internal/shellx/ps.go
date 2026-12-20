@@ -181,6 +181,9 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	var out any
 	switch as {
 	case shellreq.AsText:
+		if req.To != "" {
+			return nil, errors.New("ps: a result sent to the disk must be a table (as=table or as=json)")
+		}
 		out = buildTextReply(string(res.Stdout), cfg)
 		if res.Truncated {
 			tr := out.(textReply)
@@ -199,6 +202,9 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		}
 		if err != nil {
 			return nil, fmt.Errorf("ps: %v", err)
+		}
+		if req.To != "" {
+			return s.exportTable(ctx, t, "ps", "", req.Opts, s.cfg.Redact, ent, t0)
 		}
 		out, err = buildTableReply(t, cfg)
 		if err != nil {

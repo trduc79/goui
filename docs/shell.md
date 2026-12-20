@@ -266,6 +266,9 @@ goui remote job get 8 -sum s -where status=Succeeded
 `col<n`; `-sort col` or `-sort -col`; `-sum col`; for a text result only `-from` (a line number)
 applies. `job get` with no number means the latest job; `job drop` removes one.
 
+When the result is bigger than that (more than 5000 rows, or a few hundred KB), do not widen the
+reply: add `-to disk` and the whole result goes over the redirected drive (see [disk.md](disk.md)).
+
 Details: a job runs with the large budget (256 KB, 5000 rows) and its reply is stored in
 `<shell-dir>\jobs\<id>`; at most 2 run at once (`-shell-jobs`, the rest queue as `wait`), a
 job is stopped after 30 minutes (`-shell-job-timeout`), finished jobs are removed after 24

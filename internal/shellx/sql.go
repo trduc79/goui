@@ -212,15 +212,40 @@ func (s *Service) defaultSQLRunner() sqlRunner {
 		if len(pj) > 30_000 {
 			return procResult{}, errors.New("the query and its parameters are larger than 30000 bytes")
 		}
-		env := []string{"GOUI_P=" + string(pj)}
-		switch in.Host.Auth {
-		case "sql":
-			env = append(env, "GOUI_SQL_PW="+in.Host.Password)
-		case "aad":
-			env = append(env, "GOUI_SQL_TOKEN="+in.Token)
-		}
+		env := sqlEnvFor(in, pj)
 		return s.runPS(ctx, exe, sqlScript(), env)
 	}
+}
+
+// sqlEnvFor is the child's environment for one query: the call's parameters and,
+// for the login that needs it, the password or token (never on a command line).
+func sqlEnvFor(in sqlInput, pj []byte) []string {
+	env := []string{"GOUI_P=" + string(pj)}
+	switch in.Host.Auth {
+	case "sql":
+		env = append(env, "GOUI_SQL_PW="+in.Host.Password)
+	case "aad":
+		env = append(env, "GOUI_SQL_TOKEN="+in.Token)
+	}
+	return env
+}
+
+func (s *Service) sqlEnv(in sqlInput) ([]string, error) {
+	p := map[string]any{
+		"server": in.Host.Server, "db": in.DB, "auth": in.Host.Auth, "trust": in.Host.TrustCert,
+		"user": in.Host.User, "query": in.Query, "params": in.Params, "timeout": in.TimeS, "max": in.Max,
+	}
+	if s.sqlNoFast {
+		p["nofast"] = true // tests: use the PowerShell loop instead of the compiled formatter
+	}
+	pj, err := marshalNoEscape(p)
+	if err != nil {
+		return nil, err
+	}
+	if len(pj) > 30_000 {
+		return nil, errors.New("the query and its parameters are larger than 30000 bytes")
+	}
+	return sqlEnvFor(in, pj), nil
 }
 
 // sqlToken returns an Azure AD access token for Azure SQL, from az's own login.
@@ -254,6 +279,12 @@ func (s *Service) SQL(ctx context.Context, arg string) ([]byte, error) {
 }
 
 func (s *Service) sqlReply(ctx context.Context, req shellreq.SQLReq, ent *auditEntry, t0 time.Time) ([]byte, error) {
+	if req.To != "" {
+		if req.To != shellreq.ToDisk {
+			return nil, fmt.Errorf("sql: to must be %q, not %q", shellreq.ToDisk, shorten(req.To, 12))
+		}
+		return s.sqlToDisk(ctx, req, ent, t0)
+	}
 	t, more, err := s.sqlTable(ctx, req, ent)
 	if err != nil {
 		return nil, err
@@ -274,63 +305,11 @@ func (s *Service) sqlReply(ctx context.Context, req shellreq.SQLReq, ent *auditE
 // sqlTable runs the query and returns the unshaped table and whether the server
 // had more rows than were read.
 func (s *Service) sqlTable(ctx context.Context, req shellreq.SQLReq, ent *auditEntry) (*Table, bool, error) {
-	if !s.cfg.Has("sql") {
-		return nil, false, errors.New("the sql family is off: start the helper with -shell sql")
-	}
-	if len(req.Query) > shellreq.MaxSQL {
-		return nil, false, fmt.Errorf("sql: the query is longer than %d bytes", shellreq.MaxSQL)
-	}
-	if len(req.Params) > shellreq.MaxParams {
-		return nil, false, fmt.Errorf("sql: more than %d parameters", shellreq.MaxParams)
-	}
-	query, err := ValidateSelect(req.Query)
+	in, host, alias, err := s.sqlPrepare(ctx, req, ent)
 	if err != nil {
 		return nil, false, err
 	}
-	alias := req.Host
-	if alias == "" {
-		alias, _ = s.ctx.Get("sql")
-	}
-	host, ok := s.cfg.SQLHosts[alias]
-	if !ok {
-		if alias == "" {
-			return nil, false, fmt.Errorf("sql: no server given: use host=<alias> or set one with: goui remote ctx set sql=<alias> (configured: %s)", strings.Join(s.sqlAliases(), ", "))
-		}
-		return nil, false, fmt.Errorf("sql: %q is not a configured server (configured: %s)", shorten(alias, 30), strings.Join(s.sqlAliases(), ", "))
-	}
-	ent.Verb = alias
-	db := req.DB
-	if db == "" {
-		db, _ = s.ctx.Get("db")
-	}
-	if db == "" {
-		db = host.Database
-	}
-	if db != "" && !sqlDBRe.MatchString(db) {
-		return nil, false, fmt.Errorf("sql: %q is not a valid database name", shorten(db, 40))
-	}
-	if s.cfg.Audit == "full" {
-		ent.Args, ent.Script = append([]string{alias, db}, req.Params...), query
-	}
-	ent.ScriptSHA = sha(query)
-
-	timeout := time.Duration(req.Timeout) * time.Second
-	if timeout <= 0 {
-		timeout = s.cfg.SQLTimeout
-	}
-	if timeout > s.cfg.SQLMaxTimeout {
-		timeout = s.cfg.SQLMaxTimeout
-	}
-	maxRead := s.cfg.SQLReadRows
-	if req.MaxRows > maxRead {
-		maxRead = min(req.MaxRows, 5000)
-	}
-	in := sqlInput{Host: host, DB: db, Query: query, Params: req.Params, TimeS: int(timeout.Seconds()), Max: maxRead}
-	if host.Auth == "aad" {
-		if in.Token, err = s.sqlToken(ctx); err != nil {
-			return nil, false, err
-		}
-	}
+	timeout := time.Duration(in.TimeS) * time.Second
 	cctx, cancel := context.WithTimeout(ctx, timeout+20*time.Second)
 	defer cancel()
 	res, err := s.runSQL(cctx, in)
@@ -351,6 +330,71 @@ func (s *Service) sqlTable(ctx context.Context, req shellreq.SQLReq, ent *auditE
 		return nil, false, fmt.Errorf("sql: %v", err)
 	}
 	return t, more, nil
+}
+
+// sqlPrepare checks a request and resolves everything a query needs: the guard,
+// the server alias, the database, the timeout and the token. It is shared by the
+// table form and the disk form.
+func (s *Service) sqlPrepare(ctx context.Context, req shellreq.SQLReq, ent *auditEntry) (sqlInput, SQLHost, string, error) {
+	var zero sqlInput
+	if !s.cfg.Has("sql") {
+		return zero, SQLHost{}, "", errors.New("the sql family is off: start the helper with -shell sql")
+	}
+	if len(req.Query) > shellreq.MaxSQL {
+		return zero, SQLHost{}, "", fmt.Errorf("sql: the query is longer than %d bytes", shellreq.MaxSQL)
+	}
+	if len(req.Params) > shellreq.MaxParams {
+		return zero, SQLHost{}, "", fmt.Errorf("sql: more than %d parameters", shellreq.MaxParams)
+	}
+	query, err := ValidateSelect(req.Query)
+	if err != nil {
+		return zero, SQLHost{}, "", err
+	}
+	alias := req.Host
+	if alias == "" {
+		alias, _ = s.ctx.Get("sql")
+	}
+	host, ok := s.cfg.SQLHosts[alias]
+	if !ok {
+		if alias == "" {
+			return zero, SQLHost{}, "", fmt.Errorf("sql: no server given: use host=<alias> or set one with: goui remote ctx set sql=<alias> (configured: %s)", strings.Join(s.sqlAliases(), ", "))
+		}
+		return zero, SQLHost{}, "", fmt.Errorf("sql: %q is not a configured server (configured: %s)", shorten(alias, 30), strings.Join(s.sqlAliases(), ", "))
+	}
+	ent.Verb = alias
+	db := req.DB
+	if db == "" {
+		db, _ = s.ctx.Get("db")
+	}
+	if db == "" {
+		db = host.Database
+	}
+	if db != "" && !sqlDBRe.MatchString(db) {
+		return zero, SQLHost{}, "", fmt.Errorf("sql: %q is not a valid database name", shorten(db, 40))
+	}
+	if s.cfg.Audit == "full" {
+		ent.Args, ent.Script = append([]string{alias, db}, req.Params...), query
+	}
+	ent.ScriptSHA = sha(query)
+
+	timeout := time.Duration(req.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = s.cfg.SQLTimeout
+	}
+	if timeout > s.cfg.SQLMaxTimeout {
+		timeout = s.cfg.SQLMaxTimeout
+	}
+	maxRead := s.cfg.SQLReadRows
+	if req.MaxRows > maxRead {
+		maxRead = min(req.MaxRows, 5000)
+	}
+	in := sqlInput{Host: host, DB: db, Query: query, Params: req.Params, TimeS: int(timeout.Seconds()), Max: maxRead}
+	if host.Auth == "aad" {
+		if in.Token, err = s.sqlToken(ctx); err != nil {
+			return zero, SQLHost{}, "", err
+		}
+	}
+	return in, host, alias, nil
 }
 
 // scrubSQLError keeps the server name and login out of a message that goes back
@@ -428,6 +472,9 @@ func CheckSQLRequest(req shellreq.SQLReq) error {
 	}
 	if req.Timeout < 0 || req.Timeout > 600 {
 		return errors.New("sql: the timeout is 1..600 seconds")
+	}
+	if req.To != "" && req.To != shellreq.ToDisk {
+		return fmt.Errorf("sql: to must be %q", shellreq.ToDisk)
 	}
 	_, err := ValidateSelect(req.Query)
 	return err

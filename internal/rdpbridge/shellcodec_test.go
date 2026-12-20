@@ -365,3 +365,18 @@ func TestChangedFlagCompactRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// The disk form of a query has options the compact block cannot hold; the call must
+// then travel in its JSON form and arrive unchanged.
+func TestSQLToDiskTravelsAsJSON(t *testing.T) {
+	req := shellreq.SQLReq{Host: "rpt", Query: "SELECT 1", Opts: shellreq.Opts{To: shellreq.ToDisk, Fmt: "jsonl"}}
+	arg := mustJSON(t, req)
+	if _, ok := encodeSQL(arg); ok {
+		t.Fatal("the compact form dropped the disk options")
+	}
+	ex := Exec{ID: 9, Op: ExecSQL, Arg: arg}
+	got, err := DecodeExec(ex.Encode())
+	if err != nil || !sameShellArg(ExecSQL, got.Arg, arg) {
+		t.Errorf("round trip: %+v %v", got, err)
+	}
+}

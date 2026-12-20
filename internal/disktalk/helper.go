@@ -981,3 +981,11 @@ func doneSHA(t *Transfer) string {
 	}
 	return ""
 }
+
+// StatusOf is the status of a transfer Export returned (job 0 transfers, made by
+// a producer that is not a job, have no other way to be looked up).
+func (h *Helper) StatusOf(t *Transfer) Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.statusOf(t)
+}

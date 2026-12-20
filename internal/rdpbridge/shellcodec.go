@@ -109,7 +109,7 @@ func asFromCode(c byte) (string, bool) {
 
 // appendOpts writes the options block; it reports false for options it cannot hold.
 func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
-	if o.MaxBytes < 0 || o.MaxRows < 0 || o.Cell < 0 || len(o.Cols) > shellreq.MaxCols {
+	if o.MaxBytes < 0 || o.MaxRows < 0 || o.Cell < 0 || len(o.Cols) > shellreq.MaxCols || o.To != "" || o.Fmt != "" {
 		return nil, false
 	}
 	ac, ok := asCode(o.As)

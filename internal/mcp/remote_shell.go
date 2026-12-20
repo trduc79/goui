@@ -275,6 +275,8 @@ func remoteShellTools() []tool {
 // repeated (adf, az, sql); the job and ps tools do not take them.
 func shellQueryProps(p map[string]any) map[string]any {
 	p["changed"] = desc(pBool, "Repeat-call mode for watching: the helper sends only the rows that are new or different since the last identical call (the reply says \"same\" when nothing changed). Use it when you poll the same query.")
+	p["to"] = map[string]any{"type": "string", "enum": []string{"disk"}, "description": "disk: send the WHOLE result (no row limit) over the redirected drive instead of the screen link, for results too big for a reply. The reply is one small row about the transfer; the data is not returned. Check it with goui_remote_disk action=status and get the file path with goui_disk_received. Needs the helper started with -disk."}
+	p["fmt"] = map[string]any{"type": "string", "enum": []string{"csv", "jsonl"}, "description": "With to=disk: the file format (default csv)."}
 	return shellOptionProps(p)
 }
 
@@ -282,6 +284,12 @@ func shellQueryFlags(a args) []string {
 	f := shellOptionFlags(a)
 	if a.boolean("changed") {
 		f = append(f, "-changed")
+	}
+	if a.str("to") != "" {
+		f = append(f, "-to", a.str("to"))
+		if v := a.str("fmt"); v != "" {
+			f = append(f, "-fmt", v)
+		}
 	}
 	return f
 }

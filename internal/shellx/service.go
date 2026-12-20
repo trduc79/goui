@@ -108,10 +108,13 @@ type Service struct {
 	audit *auditLog
 	start time.Time
 
-	jobs   *jobStore
-	runAz  azRunner
-	runSQL sqlRunner
-	now    func() time.Time // tests set it
+	jobs      *jobStore
+	runAz     azRunner
+	runSQL    sqlRunner
+	streamSQL sqlStreamRunner
+	export    ExportFunc
+	sqlNoFast bool             // tests
+	now       func() time.Time // tests set it
 	tokenState
 	scripts scriptCache
 	changed changedState
@@ -197,6 +200,7 @@ func New(cfg Config) (*Service, error) {
 	s.jobs.gc(cfg.JobKeep, cfg.JobMaxBytes)
 	s.runAz = s.defaultAzRunner()
 	s.runSQL = s.defaultSQLRunner()
+	s.streamSQL = s.defaultSQLStreamRunner()
 	return s, nil
 }
 

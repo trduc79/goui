@@ -44,7 +44,15 @@ type Opts struct {
 	// Changed (recipes): send only the rows that are new or different since the
 	// last call of the same recipe with the same parameters ("same" counts the rest).
 	Changed bool `json:"changed,omitempty"`
+	// To (sql): "disk" sends the whole result over the disk path instead of back
+	// in the reply; the reply is then one small row about the transfer. Fmt is the
+	// file format (csv or jsonl, default csv).
+	To  string `json:"to,omitempty"`
+	Fmt string `json:"fmt,omitempty"`
 }
+
+// ToDisk is Opts.To for the disk path.
+const ToDisk = "disk"
 
 // AzReq is one Azure CLI command. Args are the words after "az": the command
 // path first, then its flags. A word may be "@name" (a context value kept by the

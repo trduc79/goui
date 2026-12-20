@@ -211,6 +211,9 @@ func (s *Service) az(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	if err != nil {
 		return nil, fmt.Errorf("az %s: %v", ent.Verb, err)
 	}
+	if req.To != "" {
+		return s.exportTable(ctx, t, "az", ent.Verb, req.Opts, false, ent, t0)
+	}
 	cfg := s.shape(req.Opts, false)
 	out, err := buildTableReply(t, cfg)
 	if err != nil {

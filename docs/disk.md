@@ -7,7 +7,9 @@ few MB/s. The screen link stays the control plane; the drive is only the data pl
 and the reasons are in [plan-disktalk.md](plan-disktalk.md). This page is how to use what is built.
 
 **Status:** Phase D1 is built and tested on this machine (a local folder, a simulated slow and
-hanging drive, and a real blocked Windows call). It has **not** been run on the real remote,
+hanging drive, and a real blocked Windows call). Phase D2 (`-to disk` for SQL, az, the ADF recipes
+and ps tables) is built and was tested against a real SQL Server in Docker (see "Testing"). It has
+**not** been run on the real remote,
 and the measurements of Phase D0 (how the real drive behaves) are still to do. See "Not built yet".
 
 ## Set up
@@ -33,8 +35,32 @@ goui disk drop 7
 ```
 A job comes from any shell call that ran long (see "Jobs" in shell.md). `job export` sends what the
 job **kept** (up to 256 KB / 5000 rows: values are as the job shaped them, times and ids may be
-the short forms, and `more` says if rows were left out). Streaming a whole table beyond that
-(`-to disk`) is Phase D2, not built.
+the short forms, and `more` says if rows were left out). For the whole result, use `-to disk`.
+
+### The whole result: `-to disk`
+```
+goui remote sql -host rpt -to disk [-fmt csv|jsonl] "SELECT ..."
+goui remote az  -to disk ...        goui remote adf runs since=7d -to disk
+```
+The result does not come back in the reply (no 200 rows, no 6 KB budget). The reply is one small
+row (`rows`, `chunks`, `bytes`, `fmt`, `disk`); the call runs as a job like any other, so the job
+number is the transfer's number for `disk status`, `disk ls` and `disk get`.
+- **sql** streams: PowerShell prints each row as it reads it and the helper cuts chunks as the rows
+  arrive, so a result of millions of rows is never held in memory. It is still a read-only
+  connection with a rolled-back transaction and the SELECT guard. The output carries an end marker:
+  a query that dies half way (or a helper that stops reading) makes the transfer **fail**, never
+  look complete. `-cols` does not apply (choose the columns in the SELECT).
+- **az, adf and the other recipes, ps (as=table or json)** export the whole table the command
+  produced (all REST pages are followed). They are not streamed: the helper holds the table first.
+  `-changed`, write actions and text output refuse `-to disk`.
+- **Redaction** is applied to every cell exactly as a reply would (card numbers masked) unless the
+  operator turned it off.
+- **Speed.** The rows are formatted by a small compiled class (`Add-Type`): 120,000 rows of ten
+  mixed columns (22 MB) were read and cut in 4 s on this machine against SQL Server 2022 in Docker.
+  Where `Add-Type` is not allowed (constrained language mode) the script falls back to a
+  PowerShell loop that writes the same lines, about 2,500 rows/s. The drive is then the limit.
+- The limits are the disk path's: `-disk-job-max` (default 2 GB uncompressed), free space, and the
+  call's job timeout (`-shell-job-timeout`, default 30 minutes).
 
 Results are gzip files (`.csv.gz`, `.jsonl.gz`, `.txt.gz`) in `%LOCALAPPDATA%\goui\disk\recv\<id>\`,
 checked against the SHA-256 in the manifest before they are called done. `-o file.csv` decompresses.
@@ -66,6 +92,20 @@ A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-forc
   managed and audited (plan-powershell-helper.md section 13). Redaction is applied by the shell
   families when the job was shaped; `-disk-raw` is not built.
 
+## Testing
+The unit tests need nothing. The live tests need a SQL Server and are skipped unless set:
+```
+docker run -d --name goui-sql-test -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=<a password> -p 127.0.0.1:14333:1433 mcr.microsoft.com/mssql/server:2022-latest
+set GOUI_TEST_SQL_ADDR=127.0.0.1,14333
+set GOUI_TEST_SQL_PW=<the password>
+go test ./internal/shellx -run Docker -v
+```
+Use `127.0.0.1`, not `localhost` (Docker publishes IPv4 only and the client tries IPv6 first). They
+run the real PowerShell template and the real disk path with the helper and the collector sharing
+one temp folder; they check every value type, quoting, NULLs, the SHA-256 of what arrived, the
+fallback formatter, a failing query, a wrong password (no secret in the message) and a cancel in
+the middle of a stream (no process left behind).
+
 ## Helper flags
 | Flag | Default | Meaning |
 |---|---|---|
@@ -93,9 +133,9 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
 ## Not built yet
 - **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
   defaults above are estimates from the plan.
-- **D2** `-to disk` producers (SQL streaming with no row cap, ps streaming, az/recipe paging); `-disk-raw`;
-  the compact binary form of the request (it is a JSON request of about
-  30 bytes after `Pack`); the extended options byte.
+- **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
+  output); `-disk-raw`; the compact binary form of the request (a `-to disk` call travels as a
+  JSON request of about 30 bytes more after `Pack`); the extended options byte.
 - **D3** several streams, `-disk-yield`, `disk ack` over the screen link, the dashboard, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).

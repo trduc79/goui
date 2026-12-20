@@ -42,6 +42,7 @@ type shellCLI struct {
 	cell     int
 	changed  bool
 	fmtName  string
+	to       string // sql: "disk" sends the whole result over the disk path
 
 	asJSON bool
 	asCSV  bool
@@ -83,12 +84,24 @@ func parseSize(s string) (int, error) {
 	return n * mult, nil
 }
 
+// optFmt is the export format that rides in the request options: only a call
+// that sends its result to the disk carries one.
+func (c shellCLI) optFmt() string {
+	if c.to != "" {
+		return c.fmtName
+	}
+	return ""
+}
+
 func (c shellCLI) opts() (shellreq.Opts, error) {
 	n, err := parseSize(c.maxBytes)
 	if err != nil {
 		return shellreq.Opts{}, err
 	}
-	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as, Wait: c.wait, Changed: c.changed}
+	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as, Wait: c.wait, Changed: c.changed, To: c.to, Fmt: c.optFmt()}
+	if o.To != "" && o.To != shellreq.ToDisk {
+		return o, fmt.Errorf("-to: %q is not a destination (disk)", o.To)
+	}
 	if o.MaxRows < 0 || o.Cell < 0 || o.Wait < 0 || o.Wait > 100 {
 		return o, errors.New("-max-rows and -cell cannot be negative, and -wait is 0..100 seconds")
 	}
@@ -414,7 +427,10 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.BoolVar(&cli.changed, "changed", false, "send only the rows that are new or different since the last identical call (watching runs)")
 		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
 	}
-	if sub == "job" || sub == "disk" {
+	if sub == "sql" || sub == "az" || sub == "adf" || sub == "recipe" || sub == "ps" {
+		fs.StringVar(&cli.to, "to", "", "disk: send the whole result over the disk path (no row cap; see docs/disk.md) instead of back in the reply")
+	}
+	if sub == "job" || sub == "disk" || sub == "sql" || sub == "az" || sub == "adf" || sub == "recipe" || sub == "ps" {
 		fs.StringVar(&cli.fmtName, "fmt", "", "export format: csv (default for tables), jsonl or text")
 	}
 	if sub == "job" {

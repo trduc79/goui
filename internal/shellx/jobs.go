@@ -314,7 +314,7 @@ func (s *Service) Jobbed(family string, h handler) func(context.Context, string)
 		if j == nil {
 			return nil, errors.New("too many jobs: drop some (goui remote job list)")
 		}
-		jctx, cancel := context.WithTimeout(context.WithValue(context.Background(), argSHAKey{}, sha(arg)), s.cfg.JobTimeout)
+		jctx, cancel := context.WithTimeout(context.WithValue(context.WithValue(context.Background(), argSHAKey{}, sha(arg)), jobIDKey{}, j.ID), s.cfg.JobTimeout)
 		s.jobs.mu.Lock()
 		j.cancel = cancel
 		s.jobs.mu.Unlock()

@@ -114,3 +114,32 @@ func TestNothingOutsideDisktalkTouchesTheRedirectedDrive(t *testing.T) {
 		})
 	}
 }
+
+// "-to disk" rides in the request options of sql, az and the recipes, and a bad
+// destination is refused before anything is typed.
+func TestPlanToDisk(t *testing.T) {
+	for _, tc := range []struct {
+		sub  string
+		args []string
+	}{
+		{"sql", []string{"SELECT 1"}},
+		{"az", []string{"group", "list"}},
+		{"adf", []string{"runs"}},
+	} {
+		call, err := planShellCall(tc.sub, tc.args, shellCLI{to: "disk", fmtName: "jsonl"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.sub, err)
+		}
+		if !strings.Contains(call.arg, `"to":"disk"`) || !strings.Contains(call.arg, `"fmt":"jsonl"`) {
+			t.Errorf("%s: the request does not carry the disk options: %s", tc.sub, call.arg)
+		}
+		if _, err := planShellCall(tc.sub, tc.args, shellCLI{to: "usb"}); err == nil {
+			t.Errorf("%s: -to usb accepted", tc.sub)
+		}
+	}
+	// -fmt without -to is a job/disk export option, not a request option.
+	call, err := planShellCall("sql", []string{"SELECT 1"}, shellCLI{fmtName: "jsonl"})
+	if err != nil || strings.Contains(call.arg, `"fmt"`) {
+		t.Errorf("fmt leaked into a normal query: %v %s", err, call.arg)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -153,4 +154,63 @@ func exeName(p string) string {
 		}
 	}
 	return p
+}
+
+// runProcStream runs the child like runProc, but hands its standard output to
+// consume as a stream instead of keeping it: the result can be larger than memory.
+// If consume returns an error the child is killed. stdout is not kept in the
+// result; stderr's tail is.
+func runProcStream(ctx context.Context, s procSpec, consume func(io.Reader) error) (procResult, error) {
+	if err := ctx.Err(); err != nil {
+		return procResult{}, err
+	}
+	cmd := exec.Command(s.Exe, s.Args...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(childEnv(s.Scrub), s.Env...)
+	var errw capWriter
+	errw.max, errw.tail = s.MaxStderr, true
+	cmd.Stderr = &errw
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return procResult{}, err
+	}
+	cmd.WaitDelay = 3 * time.Second
+	prepare(cmd, s)
+
+	job := newJob()
+	defer job.close()
+	if err := cmd.Start(); err != nil {
+		return procResult{}, fmt.Errorf("start %s: %w", exeName(s.Exe), err)
+	}
+	job.assign(cmd.Process)
+
+	cdone := make(chan error, 1)
+	go func() { cdone <- consume(out) }()
+	var cerr error
+	select {
+	case cerr = <-cdone:
+	case <-ctx.Done():
+		job.kill()
+		_ = cmd.Process.Kill()
+		<-cdone
+		_ = cmd.Wait()
+		return procResult{}, ctx.Err()
+	}
+	if cerr != nil {
+		job.kill()
+		_ = cmd.Process.Kill()
+	}
+	werr := cmd.Wait()
+	res := procResult{Stderr: errw.buf.String()}
+	if cmd.ProcessState != nil {
+		res.Exit = cmd.ProcessState.ExitCode()
+	}
+	if cerr != nil {
+		return res, cerr
+	}
+	var ee *exec.ExitError
+	if werr != nil && !errors.As(werr, &ee) && !errors.Is(werr, exec.ErrWaitDelay) {
+		return res, werr
+	}
+	return res, nil
 }
