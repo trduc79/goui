@@ -65,6 +65,9 @@ type HubSpec struct {
 	// Start is the argument list that starts the hub, e.g. ["serve"].
 	Start        []string `json:"start"`
 	StartTimeout string   `json:"start_timeout,omitempty"`
+	// Stop is the argument list that stops the hub cleanly (edgeai: ["stop"]). Empty
+	// means the plugin cannot be restarted from the helper.
+	Stop []string `json:"stop,omitempty"`
 }
 
 // Command allows one command word of the program.

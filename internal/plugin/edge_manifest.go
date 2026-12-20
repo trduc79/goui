@@ -18,6 +18,7 @@ const edgeManifest = `{
     "state_file": "orchestrator.json",
     "port_key": "port",
     "start": ["serve"],
+    "stop": ["stop"],
     "start_timeout": "60s"
   },
   "max_output": 65536,

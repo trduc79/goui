@@ -40,6 +40,16 @@ The manifest is enforced by the **helper**, never by the host's command line:
 | `-plugin-profile <plugin>=<profile>` | the same for any plugin whose manifest has a `profile_flag`; repeatable |
 | `-edgeai`, `-edge-eval`, `-edge-clone`, `-edge-start` | older names for the edge ones above |
 
+### Restart plugins button
+When a plugin's manifest has a hub `stop` command and its program is found, the
+billboard gets a third button, **Restart plugins**. Click it and a row opens above
+the bar with **All** (when there are several) and one entry per plugin; click an
+entry to stop that plugin's hub, wait for it to go, and start it again. The code
+turns yellow while it runs so the host does not type, and the helper log (and the
+`-debug` lines on the billboard) say what happened. For `edge` the hub stop is
+`edgeai stop`, which stops the group but leaves Edge and its tabs open. A plugin
+whose manifest has no `hub.stop` is not listed. A click elsewhere closes the row.
+
 At start the helper logs, for each plugin, whether the program was found, whether
 its hub is running, and which opt-ins are on.
 
@@ -123,7 +133,7 @@ with the name of a built-in replaces it. Minimal example:
 ```
 Fields: `exe` (`env`, `names`, `dirs` with `$EXEDIR`, `~`, `%VAR%`, `on_path`);
 optional `hub` (`state_dir_env`, `state_dir`, `state_file`, `port_key`, `start`,
-`start_timeout`) for a program that talks to a background process; `max_output`;
+`start_timeout`, `stop`) for a program that talks to a background process; `max_output`;
 `blocked_flags`; `blocked_short`; `commands` and `capabilities`, whose command
 rules take `name`, `subs`, `require_sub`, `positional` (second word is free text),
 `needs_word`, `except`, `no_flags`, `only_flags` (flag name to takes-a-value, and

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goui/internal/appsnap"
@@ -316,6 +317,7 @@ func cmdHelper(args []string) error {
 			rdpbridge.Logf("helper: restart failed: %v", err)
 		}
 	})
+	setupPluginMenu(bb)
 	// Esc five times in quick succession closes the helper at once.
 	// The helper runs inside the remote session, where the person's keys may
 	// arrive marked as injected, so it counts those too.
@@ -680,6 +682,63 @@ var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": tru
 
 // logPlugins notes at helper start which plugins can be used, so a missing
 // install or an opt-in that is off shows up in the log before the first command.
+// setupPluginMenu adds a "Restart plugins" button to the billboard. Clicking it
+// opens a row with "All" and one entry per installed plugin that has a hub which
+// can be stopped, so a hub left in a bad state can be replaced from inside the
+// session, one plugin or all of them.
+func setupPluginMenu(bb *rdpbridge.Billboard) {
+	type target struct {
+		name string
+		m    *plugin.Manifest
+		exe  string
+	}
+	var targets []target
+	reg := registry()
+	for _, name := range reg.Names() {
+		m, err := reg.Get(name)
+		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 {
+			continue
+		}
+		if exe, err := m.FindExe(pluginExe[name]); err == nil {
+			targets = append(targets, target{name, m, exe})
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	var busy atomic.Bool
+	restart := func(ts []target) func() {
+		return func() {
+			if !busy.CompareAndSwap(false, true) {
+				return
+			}
+			defer busy.Store(false)
+			bb.SetBusy(true) // the code turns yellow: the host does not type meanwhile
+			defer bb.SetBusy(false)
+			for _, t := range ts {
+				rdpbridge.Logf("helper: restarting plugin %s", t.name)
+				if err := t.m.RestartHub(context.Background(), t.exe); err != nil {
+					rdpbridge.Logf("helper: restart %s failed: %v", t.name, err)
+					continue
+				}
+				if port, ok := t.m.Alive(); ok {
+					rdpbridge.Logf("helper: plugin %s restarted, hub on port %d", t.name, port)
+				} else {
+					rdpbridge.Logf("helper: plugin %s restarted", t.name)
+				}
+			}
+		}
+	}
+	items := []rdpbridge.MenuItem{}
+	if len(targets) > 1 {
+		items = append(items, rdpbridge.MenuItem{Label: "All", Run: restart(targets)})
+	}
+	for _, t := range targets {
+		items = append(items, rdpbridge.MenuItem{Label: t.name, Run: restart([]target{t})})
+	}
+	bb.SetMenuButton("Restart plugins", items)
+}
+
 // setEdgeProfile is the -edgeai-profile / -ep flag of the helper.
 func setEdgeProfile(v string) error {
 	if !plugin.ValidProfile(v) {

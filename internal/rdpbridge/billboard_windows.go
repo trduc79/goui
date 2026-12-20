@@ -48,6 +48,9 @@ type Billboard struct {
 	busyTimer *time.Timer
 
 	flip       bool // alternates on each repaint tick: see wmTimer
+	menuLabel  string     // optional third button that opens a menu (SetMenuButton)
+	menuItems  []MenuItem
+	menuOpen   bool
 	paintFails int  // paints whose bitmap copy failed or was cut short
 	forceHand  bool // tests: always draw the code by hand
 
@@ -126,6 +129,40 @@ func (bb *Billboard) SetButtons(onStop, onRestart func()) {
 	bb.invalidate()
 }
 
+// MenuItem is one entry of the billboard's menu: a label and what clicking it runs.
+type MenuItem struct {
+	Label string
+	Run   func()
+}
+
+// SetMenuButton shows a third button, to the right of Stop and Restart. Clicking it
+// opens a row of the given items just above the bar; clicking an item closes the
+// row and runs it (on its own goroutine); clicking anything else closes it. An
+// empty label or no items removes the button. At most four items fit.
+func (bb *Billboard) SetMenuButton(label string, items []MenuItem) {
+	if len(items) > 4 {
+		items = items[:4]
+	}
+	bb.mu.Lock()
+	bb.menuLabel, bb.menuItems, bb.menuOpen = label, items, false
+	bb.mu.Unlock()
+	bb.invalidate()
+}
+
+// menuButtonRect is the menu button's rectangle (client coords).
+func (bb *Billboard) menuButtonRect() rectStruct {
+	top := int32(bb.h - ButtonBarHeight + 6)
+	return rectStruct{336, top, 336 + 150, top + 32}
+}
+
+// menuItemRect is the rectangle of menu item i (client coords), in a row just
+// above the button bar.
+func (bb *Billboard) menuItemRect(i int) rectStruct {
+	top := int32(bb.h - ButtonBarHeight - 38)
+	left := int32(12 + i*122)
+	return rectStruct{left, top, left + 116, top + 32}
+}
+
 // buttonRects returns the Stop and Restart button rectangles (client coords).
 func (bb *Billboard) buttonRects() (stop, restart rectStruct) {
 	top := int32(bb.h - ButtonBarHeight + 6)
@@ -140,16 +177,40 @@ func (bb *Billboard) click(x, y int32) {
 	procSetFocus.Call(bb.hwnd)
 	bb.mu.Lock()
 	onStop, onRestart := bb.onStop, bb.onRestart
+	items, hasMenu, open := bb.menuItems, bb.menuLabel != "" && len(bb.menuItems) > 0, bb.menuOpen
 	bb.mu.Unlock()
-	if onStop == nil && onRestart == nil {
+	if onStop == nil && onRestart == nil && !hasMenu {
 		return
+	}
+	setOpen := func(v bool) {
+		bb.mu.Lock()
+		bb.menuOpen = v
+		bb.mu.Unlock()
+		bb.invalidate()
+	}
+	if open {
+		for i, it := range items {
+			if bb.menuItemRect(i).contains(x, y) {
+				setOpen(false)
+				if it.Run != nil {
+					go it.Run()
+				}
+				return
+			}
+		}
 	}
 	stop, restart := bb.buttonRects()
 	switch {
+	case hasMenu && bb.menuButtonRect().contains(x, y):
+		setOpen(!open)
 	case onStop != nil && stop.contains(x, y):
 		go onStop()
 	case onRestart != nil && restart.contains(x, y):
 		go onRestart()
+	default:
+		if open {
+			setOpen(false)
+		}
 	}
 }
 
@@ -159,7 +220,8 @@ func (r rectStruct) contains(x, y int32) bool {
 
 // paintButtons draws the button bar on hdc. The caller holds bb.mu.
 func (bb *Billboard) paintButtons(hdc uintptr) {
-	if bb.onStop == nil && bb.onRestart == nil {
+	hasMenu := bb.menuLabel != "" && len(bb.menuItems) > 0
+	if bb.onStop == nil && bb.onRestart == nil && !hasMenu {
 		return
 	}
 	bar := rectStruct{0, int32(bb.h - ButtonBarHeight), int32(bb.w), int32(bb.h)}
@@ -173,7 +235,7 @@ func (bb *Billboard) paintButtons(hdc uintptr) {
 		r     rectStruct
 		text  string
 		shown bool
-	}{{stop, "Stop helper", bb.onStop != nil}, {restart, "Restart helper", bb.onRestart != nil}} {
+	}{{stop, "Stop helper", bb.onStop != nil}, {restart, "Restart helper", bb.onRestart != nil}, {bb.menuButtonRect(), bb.menuLabel, hasMenu}} {
 		if !b.shown {
 			continue
 		}
@@ -182,6 +244,15 @@ func (bb *Billboard) paintButtons(hdc uintptr) {
 		procDeleteObject.Call(fill)
 		r := b.r
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(b.text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+	}
+	if hasMenu && bb.menuOpen {
+		for i, it := range bb.menuItems {
+			r := bb.menuItemRect(i)
+			fill, _, _ := procCreateSolidBrush.Call(0x00F8E8D0) // light blue: it is a choice, not a bar button
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), fill)
+			procDeleteObject.Call(fill)
+			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(it.Label))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+		}
 	}
 }
 

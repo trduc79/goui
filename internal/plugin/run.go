@@ -142,6 +142,48 @@ func (m *Manifest) Ensure(ctx context.Context, exe string) (started bool, err er
 	return false, fmt.Errorf("%s hub did not come up after start", m.Name)
 }
 
+// RestartHub stops the plugin's hub with the manifest's stop arguments, waits for
+// it to go away, and starts it again. It is for the helper's "Restart plugins"
+// button, so a hub left in a bad state can be replaced from inside the session.
+// A hub that was not running is just started.
+func (m *Manifest) RestartHub(ctx context.Context, exe string) error {
+	if m.Hub == nil {
+		return fmt.Errorf("%s has no hub to restart", m.Name)
+	}
+	if len(m.Hub.Stop) == 0 {
+		return fmt.Errorf("%s: the manifest has no hub stop command", m.Name)
+	}
+	if _, ok := m.Alive(); ok {
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		cmd := exec.CommandContext(sctx, exe, m.Hub.Stop...)
+		hide(cmd)
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Run()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("stop %s hub: %w: %s", m.Name, err, firstLine(out.String()))
+		}
+		gone := false
+		for i := 0; i < 20; i++ {
+			if _, ok := m.Alive(); !ok {
+				gone = true
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		if !gone {
+			return fmt.Errorf("%s hub still answers 10 s after stop", m.Name)
+		}
+	}
+	_, err := m.Ensure(ctx, exe)
+	return err
+}
+
 // RunOptions control one run.
 type RunOptions struct {
 	// AutoStart starts the hub when it is not running.

@@ -28,7 +28,7 @@
 | `-module`, `-quiet` | defaults | must equal the host's |
 | `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
 
-The billboard has **Stop** and **Restart** buttons. The helper acks the
+The billboard has **Stop** and **Restart** buttons, and **Restart plugins** (a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
 goodbye before exiting a session and sends results from a goroutine so it
 still hears goodbye while a result is unacked.
 
