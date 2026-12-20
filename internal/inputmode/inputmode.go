@@ -77,8 +77,8 @@ var Table = []Entry{
 	{"goui CLI / MCP (windows and controls)", "click, type, key, scroll, settext", Background, "posted messages (WM_*) to the window or control; this is the default", Code},
 	{"goui CLI / MCP (windows and controls)", "the same with --foreground / foreground=true, activate, pin", Foreground, "serialized foreground queue and real SendInput", Code},
 
-	{"edge (edgeai through the helper)", "tabs, text, query, snapshot, teams/slack/mail/powerbi reads, click, type, press, scroll, goto", Background, "Chrome DevTools Protocol over loopback: no desktop focus or input is used", Code},
-	{"edge (edgeai through the helper)", "select, open", Brief, "bring a tab to the front inside Edge, which may raise the Edge window", Code},
+	{"edge plugin (edgeai through the helper)", "tabs, text, query, snapshot, teams/slack/mail/powerbi reads, click, type, press, scroll, goto", Background, "Chrome DevTools Protocol over loopback: no desktop focus or input is used", Code},
+	{"edge plugin (edgeai through the helper)", "select, open", Brief, "bring a tab to the front inside Edge, which may raise the Edge window", Code},
 
 	{"remote host (goui remote ...)", "every command", Foreground, "the host types into the Remote Desktop window with real keystrokes, so that window must be in front and the keyboard unused while a command runs (typing stops if the billboard code turns red; Insert x5 stops it)", Code},
 	{"remote host (goui remote ...)", "paste", Foreground, "types the clipboard into the foreground remote session", Code},

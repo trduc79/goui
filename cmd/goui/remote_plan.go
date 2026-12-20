@@ -17,7 +17,8 @@ import (
 // remoteOpts are the parsed options of `goui remote <sub>`.
 type remoteOpts struct {
 	teamsSub                        string
-	edgeArgs                        []string
+	pluginName                      string
+	pluginArgs                      []string
 	actForeground                   bool
 	actAction, actName, actType     string
 	actValue                        string
@@ -66,13 +67,13 @@ func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, err
 			return remoteCall{}, err
 		}
 		return remoteCall{rdpbridge.ExecTeams, string(arg), jsonOut}, nil
-	case "edge":
-		arg, err := json.Marshal(map[string]any{"args": o.edgeArgs})
+	case "edge", "plugin":
+		arg, err := json.Marshal(map[string]any{"plugin": o.pluginName, "args": o.pluginArgs})
 		if err != nil {
 			return remoteCall{}, err
 		}
-		// edgeai prints JSON for some commands and text for others; show it as is.
-		return remoteCall{rdpbridge.ExecEdge, string(arg), func(res []byte, _ uintptr) error {
+		// A plugin prints JSON for some commands and text for others; show it as is.
+		return remoteCall{rdpbridge.ExecPlugin, string(arg), func(res []byte, _ uintptr) error {
 			_, err := os.Stdout.Write(append(res, '\n'))
 			return err
 		}}, nil

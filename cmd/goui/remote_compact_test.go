@@ -48,11 +48,11 @@ func TestRunLocalTeamsAllowlist(t *testing.T) {
 
 func TestPlanEdgeCall(t *testing.T) {
 	fs := newFlagSet("remote edge")
-	call, err := planRemoteCall("edge", fs, remoteOpts{edgeArgs: []string{"teams", "chats", "--json"}})
+	call, err := planRemoteCall("edge", fs, remoteOpts{pluginName: "edge", pluginArgs: []string{"teams", "chats", "--json"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if call.op != rdpbridge.ExecEdge || call.arg != `{"args":["teams","chats","--json"]}` {
+	if call.op != rdpbridge.ExecPlugin || call.arg != `{"args":["teams","chats","--json"],"plugin":"edge"}` {
 		t.Fatalf("unexpected call: op %#x arg %s", call.op, call.arg)
 	}
 }

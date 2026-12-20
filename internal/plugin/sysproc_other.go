@@ -1,6 +1,6 @@
 //go:build !windows
 
-package edgehub
+package plugin
 
 import "os/exec"
 

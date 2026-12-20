@@ -35,30 +35,14 @@ setvalue/key/type/text), and Teams: `status`, `chats`, `open`, `read`,
 `scroll`, `search`, `clear-search`, `snapshot`. Teams `write` (sending
 messages) is **refused by the helper**; anything else is rejected.
 
-## Edge control (edgeai hub)
-`goui remote edge [options] [--] <edgeai command> [args]` runs an edgeai command
-inside the remote session, so Microsoft Edge (tabs, Teams/Slack/Outlook on the
-web, Power BI, bookmarks) can be read and driven the same way as the desktop apps.
-- The helper finds edgeai.exe (`-edgeai`, `GOUI_EDGEAI`, PATH, next to goui.exe,
-  `~/.edgeai`, `%LOCALAPPDATA%\edgeai`).
-- **Discovery:** it reads the port in `~/.edgeai/orchestrator.json` and connects
-  on loopback. If the hub answers it is used as it is; if not, the helper runs
-  `edgeai serve` (starts the orchestrator group only, it does not open Edge) and
-  waits up to 10 s. `-edge-start=false` turns the start off.
-- The edgeai command then runs through the hub (edgeai CLI uses it by itself);
-  its output comes back as the result (text or JSON, cut at 64 KB).
-- The helper never reads the hub token, and does not log command arguments.
-- **Allowlist:** status, tabs, select, open, goto, back, snapshot, text, query,
-  click, type, press, scroll, wait, dialog, bookmarks, profiles, session; teams/
-  slack (open, chats|channels, read, search, find); mail (open, folders, list,
-  read, search); powerbi (read-side and slicer/drill view changes). Refused:
-  screenshot, close, stop, serve, portal, mcp, profile-open, mail changes,
-  powerbi refresh, and the flags `--yes`, `--allow-eval`, `--file`, `--no-session`,
-  `--endpoint`, `--user-data-dir` (and their short forms).
-- `eval` (JavaScript in the page, can do anything the signed-in page can) is
-  refused unless the helper runs with `-edge-eval`; `--file` stays blocked.
-- Edge in attach mode shows one Allow prompt on the first connection; someone
-  in the session must accept it, or use a clone profile (see the edgeai README).
+## Plugins (Edge control and others)
+`goui remote edge ...` runs edgeai inside the remote session; `goui remote plugin
+<name> ...` does the same for any plugin. The helper finds the plugin's program,
+uses its hub when it answers and starts it when it does not, runs only the
+commands the plugin's manifest allows (opt-ins such as `edge:eval` and
+`edge:clone` are helper flags), and sends the output back. Full description,
+the edge allowlist, cloning an Edge profile and how to add a plugin:
+[plugins.md](plugins.md).
 
 ## Security notes
 - Pre-shared key in `.env` (gitignored); only a fingerprint is logged.

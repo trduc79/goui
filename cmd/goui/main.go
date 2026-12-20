@@ -119,6 +119,10 @@ Foreground queue & pinning:
 
 AI / MCP:
   mcp                          run the MCP stdio server (tools are prefixed goui_)
+  plugins [-name n] [-json] [-check]  tools the helper can drive in the remote session
+                               (edge = edgeai), their allowed commands and opt-in
+                               capabilities (helper: -plugin-allow edge:clone); more
+                               can be added as JSON files in a plugins folder
   modes [-app name] [-json|-markdown] which commands of which apps need the app in the
                                foreground, which only a brief activation, and which
                                stay in the background (teams, slack, onenote, ...)
@@ -142,7 +146,8 @@ AI / MCP:
   remote <subcommand>          talk to that helper over the session: keygen,
                                ping, apps, snapshot -app <name> (teams, slack,
                                onenote, storageexplorer), edge [--] <edgeai cmd>
-                               (Microsoft Edge through the edgeai hub in the session);
+                               (Microsoft Edge through the edgeai hub in the session),
+                               plugin <name> [--] <args> for any other plugin;
                                needs GOUI_LINK_KEY
   remote paste [-hotkey Ctrl+Alt+Shift+V] [-limit 1000] [-delay 5ms]
                                local listener: the hotkey types the clipboard
@@ -239,6 +244,8 @@ func run() error {
 		return cmdPins(e, rest)
 	case "queue":
 		return cmdQueue(e, rest)
+	case "plugins":
+		return cmdPlugins(rest)
 	case "modes":
 		return cmdModes(rest)
 	case "slack":

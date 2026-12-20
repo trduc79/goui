@@ -47,8 +47,8 @@ and not measured.
 | act (any app, goui remote act) | any of the above with -foreground | **foreground** | forces the old behaviour: bring to front, real input | code |
 | goui CLI / MCP (windows and controls) | click, type, key, scroll, settext | **background** | posted messages (WM_*) to the window or control; this is the default | code |
 | goui CLI / MCP (windows and controls) | the same with --foreground / foreground=true, activate, pin | **foreground** | serialized foreground queue and real SendInput | code |
-| edge (edgeai through the helper) | tabs, text, query, snapshot, teams/slack/mail/powerbi reads, click, type, press, scroll, goto | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
-| edge (edgeai through the helper) | select, open | **brief** | bring a tab to the front inside Edge, which may raise the Edge window | code |
+| edge plugin (edgeai through the helper) | tabs, text, query, snapshot, teams/slack/mail/powerbi reads, click, type, press, scroll, goto | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
+| edge plugin (edgeai through the helper) | select, open | **brief** | bring a tab to the front inside Edge, which may raise the Edge window | code |
 | remote host (goui remote ...) | every command | **foreground** | the host types into the Remote Desktop window with real keystrokes, so that window must be in front and the keyboard unused while a command runs (typing stops if the billboard code turns red; Insert x5 stops it) | code |
 | remote host (goui remote ...) | paste | **foreground** | types the clipboard into the foreground remote session | code |
 

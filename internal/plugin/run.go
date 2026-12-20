@@ -1,0 +1,203 @@
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// expand resolves $EXEDIR, %VAR% and a leading ~ in a manifest path.
+func expand(p string) string {
+	if exe, err := os.Executable(); err == nil {
+		p = strings.ReplaceAll(p, "$EXEDIR", filepath.Dir(exe))
+	}
+	for {
+		i := strings.IndexByte(p, '%')
+		if i < 0 {
+			break
+		}
+		j := strings.IndexByte(p[i+1:], '%')
+		if j < 0 {
+			break
+		}
+		p = p[:i] + os.Getenv(p[i+1:i+1+j]) + p[i+j+2:]
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	return filepath.FromSlash(p)
+}
+
+// FindExe locates the program: the explicit path, the manifest's environment
+// variable, its folders, then PATH when the manifest says so.
+func (m *Manifest) FindExe(explicit string) (string, error) {
+	isFile := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir()
+	}
+	if explicit != "" && isFile(explicit) {
+		return explicit, nil
+	}
+	if m.Exe.Env != "" {
+		if p := os.Getenv(m.Exe.Env); p != "" && isFile(p) {
+			return p, nil
+		}
+	}
+	for _, d := range m.Exe.Dirs {
+		for _, n := range m.Exe.Names {
+			if p := filepath.Join(expand(d), n); isFile(p) {
+				return p, nil
+			}
+		}
+	}
+	if m.Exe.OnPath {
+		for _, n := range m.Exe.Names {
+			if p, err := exec.LookPath(n); err == nil {
+				return p, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%s: program not found (set %s or pass -plugin-exe %s=<path>; looked in PATH and %d folders)", m.Name, m.Exe.Env, m.Name, len(m.Exe.Dirs))
+}
+
+func (h *HubSpec) stateDir() string {
+	if h.StateDirEnv != "" {
+		if d := os.Getenv(h.StateDirEnv); d != "" {
+			return d
+		}
+	}
+	return expand(h.StateDir)
+}
+
+// Alive reports whether the plugin's hub answers: it reads the port the hub
+// published and connects to it on loopback. It never reads a token.
+func (m *Manifest) Alive() (port int, ok bool) {
+	if m.Hub == nil {
+		return 0, true
+	}
+	b, err := os.ReadFile(filepath.Join(m.Hub.stateDir(), m.Hub.StateFile))
+	if err != nil {
+		return 0, false
+	}
+	var st map[string]json.RawMessage
+	if json.Unmarshal(b, &st) != nil {
+		return 0, false
+	}
+	port, err = strconv.Atoi(strings.TrimSpace(string(st[m.Hub.PortKey])))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, false
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+	if err != nil {
+		return port, false
+	}
+	c.Close()
+	return port, true
+}
+
+// Ensure makes sure the hub is up: used as it is when it answers, started with
+// the manifest's start arguments when it does not. It reports whether it started
+// it.
+func (m *Manifest) Ensure(ctx context.Context, exe string) (started bool, err error) {
+	if m.Hub == nil {
+		return false, nil
+	}
+	if _, ok := m.Alive(); ok {
+		return false, nil
+	}
+	timeout := 60 * time.Second
+	if d, err := time.ParseDuration(m.Hub.StartTimeout); err == nil && d > 0 {
+		timeout = d
+	}
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(sctx, exe, m.Hub.Start...)
+	hide(cmd)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Errorf("start %s hub: %w: %s", m.Name, err, firstLine(out.String()))
+	}
+	for i := 0; i < 20; i++ {
+		if _, ok := m.Alive(); ok {
+			return true, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return false, fmt.Errorf("%s hub did not come up after start", m.Name)
+}
+
+// RunOptions control one run.
+type RunOptions struct {
+	// AutoStart starts the hub when it is not running.
+	AutoStart bool
+	// Caps are the enabled capabilities of this plugin.
+	Caps map[string]bool
+}
+
+// Run checks args against the manifest, makes sure the hub is up, runs the
+// program and returns its output, cut to the manifest's MaxOutput.
+func (m *Manifest) Run(ctx context.Context, exe string, args []string, o RunOptions) ([]byte, error) {
+	if err := m.Check(args, o.Caps); err != nil {
+		return nil, err
+	}
+	if m.Hub != nil {
+		if o.AutoStart {
+			if _, err := m.Ensure(ctx, exe); err != nil {
+				return nil, err
+			}
+		} else if _, ok := m.Alive(); !ok {
+			return nil, fmt.Errorf("%s hub is not running and starting it is off", m.Name)
+		}
+	}
+	limit := m.MaxOutput
+	if limit <= 0 {
+		limit = 64 << 10
+	}
+	cmd := exec.CommandContext(ctx, exe, args...)
+	hide(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	out := stdout.Bytes()
+	if len(out) > limit {
+		out = append(out[:limit:limit], []byte("\n[truncated]")...)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%s %s did not finish: %w", m.Name, args[0], ctx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return nil, fmt.Errorf("%s %s: %v: %s", m.Name, args[0], err, firstLine(msg))
+	}
+	return out, nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+

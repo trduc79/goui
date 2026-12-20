@@ -1,0 +1,116 @@
+# Plugins: driving other tools in the remote session
+
+The helper can run other programs that are installed in the remote session and
+send their output back over the screen link. A **plugin** is a manifest: which
+program, how to find or start its background hub, which commands the helper may
+run, and which extra commands are opt-in **capabilities**. edgeai (Microsoft Edge
+control) is the built-in plugin `edge`; more can be added as JSON files without
+changing goui.
+
+```
+goui plugins                    # what is known, commands and opt-ins
+goui plugins -name edge -check  # also look for the program and its hub here
+goui plugins -json
+goui remote edge tabs           # plugin "edge"
+goui remote plugin <name> [options] [--] <arguments>
+```
+
+## What the helper enforces
+The manifest is enforced by the **helper**, never by the host's command line:
+
+1. The command must come first and match a rule of the manifest, or of an
+   enabled capability. Anything else is refused with the reason.
+2. Flags are checked: the manifest's `blocked_flags` and `blocked_short` are
+   refused everywhere (`--yes`, `--allow-eval`, `--file`, `--no-session`,
+   `--endpoint`, `--user-data-dir` for edge), including inside short bundles.
+3. A capability adds only the commands it lists. A refused command says which
+   capability would allow it, for example
+   `edge eval needs the "eval" capability (start the helper with -plugin-allow edge:eval)`.
+4. The program runs with the hub started if needed (below); its output is cut at
+   `max_output` (64 KB by default); it is killed when the task limit passes.
+5. The helper never reads a hub token and does not log command arguments.
+
+## Helper flags
+| Flag | Meaning |
+|---|---|
+| `-plugin-allow <plugin>:<capability>` | turn an opt-in on; repeatable |
+| `-plugin-exe <plugin>=<path>` | the program's path; repeatable |
+| `-plugin-start` (default true) | start a plugin's hub when it is not running |
+| `-edgeai`, `-edge-eval`, `-edge-clone`, `-edge-start` | older names for the edge ones above |
+
+At start the helper logs, for each plugin, whether the program was found, whether
+its hub is running, and which opt-ins are on.
+
+## The built-in `edge` plugin
+Program `edgeai.exe`, found through `GOUI_EDGEAI`, `$EXEDIR`, `$EXEDIR/bin`,
+`~/.edgeai`, `%LOCALAPPDATA%\edgeai` and `PATH`. Hub: the orchestrator whose port
+is in `~/.edgeai/orchestrator.json` (`EDGEAI_STATE_DIR` overrides the folder); if
+it does not answer, the helper runs `edgeai serve`, which starts the orchestrator
+group only and does not open Edge.
+
+Allowed: `status tabs select open goto back snapshot text query click type press
+scroll wait dialog profiles session bookmarks`, `profile-open <name|attach>`, and
+`teams`, `slack`, `mail`, `powerbi` with their read-side subcommands (no mail
+changes, no Power BI refresh or cache clear).
+
+Opt-in capabilities:
+
+| Capability | Adds | Risk |
+|---|---|---|
+| `edge:eval` | `eval <js>` | JavaScript can do anything the signed-in page can; `--file` stays blocked |
+| `edge:clone` | `profile-open clone --profile <folder> --text <name> --yes` only | copies the profile's sign-ins and history into `~/.edgeai/profiles`; no other flag is accepted |
+| `edge:screenshot` | `screenshot` | the image can show anything on the page |
+
+### Cloning an Edge profile through the link
+```
+# on the remote
+goui helper serve -plugin-allow edge:clone -task-timeout 30m
+
+# on the host
+goui remote edge profiles                        # lists the Edge profile folders
+goui remote -timeout 30m edge -- profile-open clone --profile Default --text work --yes
+goui remote edge tabs --use work                 # then drive the clone
+```
+The first copy takes minutes, so raise the helper's `-task-timeout` and the host's
+`-timeout` (a task that runs past the helper's limit is stopped). Cookies and
+saved passwords may not decrypt in the copy, so someone signs in once in the
+clone's Edge window on the remote; those sign-ins then stay. To avoid naming the
+profile every time, put `EDGEAI_PROFILE=work` in the `.env` next to `goui.exe` on
+the remote (edgeai reads it).
+
+## Adding a plugin
+Put a JSON file in `plugins\` next to `goui.exe`, or in `~/goui/plugins`. A file
+with the name of a built-in replaces it. Minimal example:
+
+```json
+{
+  "name": "demo",
+  "description": "Example tool",
+  "exe": {"env": "GOUI_DEMO", "names": ["demo.exe"], "dirs": ["$EXEDIR"], "on_path": true},
+  "blocked_flags": ["force"],
+  "blocked_short": "f",
+  "commands": [
+    {"name": "list"},
+    {"name": "get", "subs": ["item", "status"]}
+  ],
+  "capabilities": {
+    "delete": {
+      "description": "Delete things",
+      "risk": "removes data",
+      "commands": [{"name": "rm", "only_flags": {"id": true}}]
+    }
+  }
+}
+```
+Fields: `exe` (`env`, `names`, `dirs` with `$EXEDIR`, `~`, `%VAR%`, `on_path`);
+optional `hub` (`state_dir_env`, `state_dir`, `state_file`, `port_key`, `start`,
+`start_timeout`) for a program that talks to a background process; `max_output`;
+`blocked_flags`; `blocked_short`; `commands` and `capabilities`, whose command
+rules take `name`, `subs`, `require_sub`, `positional` (second word is free text),
+`needs_word`, `except`, `no_flags`, `only_flags` (flag name to takes-a-value, and
+nothing else is accepted) and `deny` (second+third word pairs). A broken file is
+reported in the helper log and by `goui plugins`, and skipped.
+
+Then: `goui remote plugin demo list`, `goui remote plugin demo -- get item 7`.
+Keep a plugin's rules tight: the manifest is the only thing between the host and
+the program.

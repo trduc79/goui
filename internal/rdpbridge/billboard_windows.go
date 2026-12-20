@@ -47,6 +47,10 @@ type Billboard struct {
 	busyMax   time.Duration
 	busyTimer *time.Timer
 
+	flip       bool // alternates on each repaint tick: see wmTimer
+	paintFails int  // paints whose bitmap copy failed or was cut short
+	forceHand  bool // tests: always draw the code by hand
+
 	logMu    sync.Mutex // guards the debug log; never held with bb.mu taken after it
 	logOn    bool
 	logMax   int
@@ -348,6 +352,9 @@ func (bb *Billboard) redrawLocked() {
 				// light modules, so the decoder still reads the code.
 				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 0, 0xFF, 0xFF
 			} else {
+				if bb.flip && lum >= 128 {
+					lum -= 4 // light module a hair darker: still far above the dark ones
+				}
 				buf[i], buf[i+1], buf[i+2], buf[i+3] = lum, lum, lum, 0xFF
 			}
 			i += 4
@@ -358,7 +365,7 @@ func (bb *Billboard) redrawLocked() {
 
 func (bb *Billboard) invalidate() {
 	if bb.hwnd != 0 {
-		procInvalidateRect.Call(bb.hwnd, 0, 1) // TRUE: erase background
+		procInvalidateRect.Call(bb.hwnd, 0, 0) // no erase: paint draws the whole window
 	}
 }
 
@@ -418,6 +425,7 @@ func (bb *Billboard) run(errc chan<- error) {
 	bbStore(hwnd, bb)
 	procShowWindow.Call(hwnd, swShow)
 	procSetFocus.Call(hwnd)
+	procSetTimer.Call(hwnd, repaintTimerID, repaintEvery, 0)
 	errc <- nil
 
 	var msg msgStruct
@@ -433,9 +441,31 @@ func (bb *Billboard) run(errc chan<- error) {
 	close(bb.quit)
 }
 
+// paint draws the whole window into a memory bitmap and copies it to the screen
+// in one step. Drawing straight on the window (erase to white, then the code, row
+// by row) let a remote desktop client send a half-drawn frame: a white or torn
+// billboard the host cannot read, which stayed that way until something repainted.
 func (bb *Billboard) paint(hwnd uintptr) {
 	var ps paintStruct
 	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	w, h := int32(bb.w), int32(bb.h)
+	memdc, _, _ := procCreateCompatibleDC.Call(hdc)
+	bmp := uintptr(0)
+	target := hdc
+	var old uintptr
+	if memdc != 0 {
+		bmp, _, _ = procCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
+		if bmp != 0 {
+			old, _, _ = procSelectObject.Call(memdc, bmp)
+			target = memdc
+		}
+	}
+	full := rectStruct{0, 0, w, h}
+	white, _, _ := procCreateSolidBrush.Call(0x00FFFFFF)
+	procFillRect.Call(target, uintptr(unsafe.Pointer(&full)), white)
+	procDeleteObject.Call(white)
+
+	var failMsg string
 	bb.mu.Lock()
 	if len(bb.bgra) > 0 && bb.cw > 0 && bb.ch > 0 {
 		bih := bitmapInfoHeader{
@@ -446,19 +476,78 @@ func (bb *Billboard) paint(hwnd uintptr) {
 			biBitCount:    32,
 			biCompression: biRGB,
 		}
-		procStretchDIBits.Call(
-			hdc,
+		lines, _, callErr := procStretchDIBits.Call(
+			target,
 			0, 0, uintptr(int32(bb.cw)), uintptr(int32(bb.ch)),
 			0, 0, uintptr(int32(bb.cw)), uintptr(int32(bb.ch)),
 			uintptr(unsafe.Pointer(&bb.bgra[0])),
 			uintptr(unsafe.Pointer(&bih)),
 			dibRGBColors, srcCopy,
 		)
+		if int32(lines) != int32(bb.ch) || bb.forceHand {
+			// The bitmap copy failed or was cut short: that is a white or half-drawn
+			// code. Say so on the log, and draw the code module by module instead.
+			bb.paintFails++
+			if bb.paintFails <= 3 || bb.paintFails%50 == 0 {
+				// Logged after bb.mu is released: the log line repaints the billboard.
+				failMsg = fmt.Sprintf("helper: billboard paint copied %d of %d rows (%v, memory DC %v); drawing the code by hand", int32(lines), bb.ch, callErr, target == memdc && memdc != 0)
+			}
+			bb.paintByHand(target)
+		}
 	}
-	bb.paintLog(hdc)
-	bb.paintButtons(hdc)
+	bb.paintLog(target)
+	bb.paintButtons(target)
 	bb.mu.Unlock()
+
+	if target == memdc && memdc != 0 {
+		procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memdc, 0, 0, srcCopy)
+		procSelectObject.Call(memdc, old)
+	}
+	if bmp != 0 {
+		procDeleteObject.Call(bmp)
+	}
+	if memdc != 0 {
+		procDeleteDC.Call(memdc)
+	}
 	procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if failMsg != "" {
+		Logf("%s", failMsg)
+	}
+}
+
+// paintByHand draws the code from its pixel buffer as horizontal runs of one
+// colour, with plain fills. It is slower than one bitmap copy but does not depend
+// on it. The caller holds bb.mu.
+func (bb *Billboard) paintByHand(hdc uintptr) {
+	w, h := bb.cw, bb.ch
+	brushes := map[uint32]uintptr{}
+	defer func() {
+		for _, b := range brushes {
+			procDeleteObject.Call(b)
+		}
+	}()
+	for y := 0; y < h; y++ {
+		row := bb.bgra[y*w*4 : (y+1)*w*4]
+		x := 0
+		for x < w {
+			c := uint32(row[x*4]) | uint32(row[x*4+1])<<8 | uint32(row[x*4+2])<<16 // B,G,R
+			x2 := x + 1
+			for x2 < w && uint32(row[x2*4])|uint32(row[x2*4+1])<<8|uint32(row[x2*4+2])<<16 == c {
+				x2++
+			}
+			if c != 0x00FFFFFF { // the canvas is already white
+				br, ok := brushes[c]
+				if !ok {
+					colorref := uintptr(c>>16&0xFF | c&0xFF00 | (c&0xFF)<<16) // BGR -> COLORREF 0x00BBGGRR
+					br, _, _ = procCreateSolidBrush.Call(colorref)
+					brushes[c] = br
+				}
+				r := rectStruct{int32(x), int32(y), int32(x2), int32(y + 1)}
+				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), br)
+			}
+			x = x2
+		}
+	}
 }
 
 func (bb *Billboard) onChar(ch uintptr) {
@@ -510,6 +599,27 @@ func billboardWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			bb.paint(hwnd)
 			return 0
 		}
+	case wmEraseBkgnd:
+		return 1 // paint covers the whole window
+	case wmTimer:
+		// Repaint now and then: a frame a remote desktop client lost or tore is
+		// put right within a few seconds instead of staying until the next change.
+		// The picture is changed a little each time (light modules alternate between
+		// two near-white greys). A remote desktop client can keep a stale or blank
+		// picture of a big area while the helper's own screen is right; an identical
+		// repaint sends nothing, so it would never heal. A different one is sent again.
+		if bb := bbLookup(hwnd); bb != nil {
+			bb.mu.Lock()
+			bb.flip = !bb.flip
+			if bb.code != nil {
+				bb.redrawLocked()
+			}
+			bb.mu.Unlock()
+		}
+		procInvalidateRect.Call(hwnd, 0, 0)
+		// And stay on top: another top-level window must not cover the code.
+		procSetWindowPos.Call(hwnd, ^uintptr(0), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		return 0
 	case wmChar:
 		if bb := bbLookup(hwnd); bb != nil {
 			bb.onChar(wparam)
@@ -563,6 +673,13 @@ var (
 	procShowWindow       = bbUser32.NewProc("ShowWindow")
 	procSetFocus         = bbUser32.NewProc("SetFocus")
 	procLoadCursorW      = bbUser32.NewProc("LoadCursorW")
+	procSetTimer         = bbUser32.NewProc("SetTimer")
+	procSetWindowPos     = bbUser32.NewProc("SetWindowPos")
+
+	procCreateCompatibleDC     = bbGDI32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = bbGDI32.NewProc("CreateCompatibleBitmap")
+	procBitBlt                 = bbGDI32.NewProc("BitBlt")
+	procDeleteDC               = bbGDI32.NewProc("DeleteDC")
 
 	procStretchDIBits    = bbGDI32.NewProc("StretchDIBits")
 	procCreateSolidBrush = bbGDI32.NewProc("CreateSolidBrush")
@@ -587,6 +704,14 @@ const (
 	wmPaint   = 0x000F
 	wmClose   = 0x0010
 	wmChar    = 0x0102
+	wmEraseBkgnd = 0x0014
+	wmTimer      = 0x0113
+
+	swpNoSize      = 0x0001
+	swpNoMove      = 0x0002
+	swpNoActivate  = 0x0010
+	repaintTimerID = 1
+	repaintEvery   = 2000 // ms
 	wmLButtonUp = 0x0202
 
 	dtCenter     = 0x0001

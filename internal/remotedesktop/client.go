@@ -240,6 +240,18 @@ func sessionWindows() []sessionEntry {
 	return out
 }
 
+// VisibleSessions lists the connected, visible mstsc session windows. Unlike
+// Status it does not need the Remote Desktop Connection dialog to be open.
+func VisibleSessions() []Session {
+	out := []Session{}
+	for _, s := range sessionWindows() {
+		if s.Host != "" && s.Visible {
+			out = append(out, s.Session)
+		}
+	}
+	return out
+}
+
 // tabPageCaptions returns the labels of the Settings tab items. Each tab page
 // is a child #32770 dialog captioned with its label, so a visible page would
 // otherwise look like a prompt. It returns an empty set when UI Automation is

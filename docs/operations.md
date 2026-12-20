@@ -20,8 +20,9 @@
 | `-task-timeout` | 2m | longest one task; the light is yellow meanwhile |
 | `-session-timeout` | 20s | end a session after this idle time |
 | `-stop-key` | insert | press 5x quickly to stop the helper |
-| `-edgeai`, `-edge-start` | search, true | edgeai.exe path; start the edgeai hub when it is not running |
-| `-edge-eval` | off | allow `goui remote edge eval <js>` (JavaScript in the page) |
+| `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`); repeatable |
+| `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |
+| `-plugin-start` | true | start a plugin's hub when it is not running (older: `-edge-start`) |
 | `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
 | `-module`, `-quiet` | defaults | must equal the host's |
 | `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
@@ -63,3 +64,14 @@ Dashboard: `goui dashboard [-addr localhost:8787] [-dir]` (see
 goui uses the Teams window already open (visible, not minimised, foreground
 preferred) and never launches Teams or restores it from the tray when a window
 exists. Multiple profiles are supported.
+
+## Troubleshooting: blank or half-drawn billboard
+Seen on the remote: the billboard showed only the top rows of the code and was
+white below, so the host reported that the code was not visible. Cause: the window
+was drawn straight on the screen (erase to white, then the code row by row) and a
+remote desktop client can send, and then keep, a half-drawn frame. The billboard
+now draws into a memory bitmap and copies it in one step, never erases to white,
+and repaints itself every 2 seconds, so a lost or torn frame heals by itself. If
+an older helper is stuck that way, press **Restart helper** on the billboard (the
+bar is still clickable when the code is blank), or restart it from the host by
+clicking the button.

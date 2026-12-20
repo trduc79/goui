@@ -256,7 +256,7 @@ Desktop session can be driven from the local PC over screen (optical codes)
 and keyboard (typed base32), with encrypted, compact frames. Run
 `goui helper serve` in the session and `goui remote <cmd>` locally; a hub
 process reuses one session and `goui dashboard` shows performance.
-`goui remote edge <edgeai command>` drives Microsoft Edge through the edgeai
+`goui remote edge <command>` (and `goui remote plugin <name> ...`) drives Microsoft Edge through the edgeai
 hub in the session (found, or started, by the helper). See
 [docs/](docs/README.md): remote-link, protocol, input-modes, operations,
 metrics-and-tuning, testing. `goui modes` (MCP `goui_input_modes`) shows which

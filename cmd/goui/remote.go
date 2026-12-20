@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	goexec "os/exec"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"goui/internal/appsnap"
-	"goui/internal/edgehub"
+	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/w32"
@@ -41,13 +43,54 @@ func linkKey() ([]byte, error) {
 
 // helperExecutor is the helper's complete allowlist: ping, the app list and the
 // app snapshot. Anything else is refused by the executor.
-// edgeaiPath and edgeAutoStart are set from the helper's flags: where edgeai.exe
-// is (empty = search) and whether the helper may start the edgeai hub.
+// Plugin settings, set from the helper's flags: where a plugin's program is, which
+// opt-in capabilities are on, and whether the helper may start a plugin's hub.
 var (
-	edgeaiPath    string
-	edgeAutoStart = true
-	edgeAllowEval bool
+	pluginExe       = map[string]string{}
+	pluginAllow     = map[string]map[string]bool{}
+	pluginAutoStart = true
+
+	pluginOnce sync.Once
+	pluginReg  *plugin.Registry
 )
+
+// registry loads the plugin manifests once: the built-in ones and the *.json
+// files in plugins folders next to goui.exe and in ~/goui/plugins.
+func registry() *plugin.Registry {
+	pluginOnce.Do(func() {
+		var problems []string
+		pluginReg, problems = plugin.Load(plugin.DefaultDirs()...)
+		for _, p := range problems {
+			rdpbridge.Logf("plugin: %s", p)
+		}
+	})
+	return pluginReg
+}
+
+// allowPlugin turns on one capability, written plugin:capability.
+func allowPlugin(spec string) error {
+	name, cap, ok := strings.Cut(spec, ":")
+	if !ok || name == "" || cap == "" {
+		return fmt.Errorf("-plugin-allow wants <plugin>:<capability>, got %q", spec)
+	}
+	m, err := registry().Get(name)
+	if err != nil {
+		return err
+	}
+	if _, ok := m.Capabilities[cap]; !ok {
+		var have []string
+		for c := range m.Capabilities {
+			have = append(have, c)
+		}
+		sort.Strings(have)
+		return fmt.Errorf("plugin %s has no capability %q (has: %s)", name, cap, strings.Join(have, ", "))
+	}
+	if pluginAllow[name] == nil {
+		pluginAllow[name] = map[string]bool{}
+	}
+	pluginAllow[name][cap] = true
+	return nil
+}
 
 func helperExecutor() *rdpbridge.Executor {
 	exec := rdpbridge.NewExecutor()
@@ -111,21 +154,26 @@ func helperExecutor() *rdpbridge.Executor {
 		}
 		return runLocalTeams(ctx, req.Args)
 	})
-	register("edge", rdpbridge.ExecEdge, func(ctx context.Context, arg string) ([]byte, error) {
+	register("plugin", rdpbridge.ExecPlugin, func(ctx context.Context, arg string) ([]byte, error) {
 		var req struct {
-			Args []string `json:"args"`
+			Plugin string   `json:"plugin"`
+			Args   []string `json:"args"`
 		}
 		if err := json.Unmarshal([]byte(arg), &req); err != nil {
-			return nil, fmt.Errorf("edge argument: %w", err)
+			return nil, fmt.Errorf("plugin argument: %w", err)
 		}
-		if err := edgehub.CheckEval(req.Args, edgeAllowEval); err != nil {
-			return nil, err
-		}
-		exe, err := edgehub.FindExe(edgeaiPath)
+		m, err := registry().Get(req.Plugin)
 		if err != nil {
 			return nil, err
 		}
-		return edgehub.Run(ctx, exe, req.Args, edgeAutoStart, edgeAllowEval)
+		if err := m.Check(req.Args, pluginAllow[req.Plugin]); err != nil {
+			return nil, err
+		}
+		exe, err := m.FindExe(pluginExe[req.Plugin])
+		if err != nil {
+			return nil, err
+		}
+		return m.Run(ctx, exe, req.Args, plugin.RunOptions{AutoStart: pluginAutoStart, Caps: pluginAllow[req.Plugin]})
 	})
 	register("act", rdpbridge.ExecAppAct, func(ctx context.Context, arg string) ([]byte, error) {
 		var req struct {
@@ -173,9 +221,20 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
 	var dwell time.Duration
 	fs.DurationVar(&dwell, "dwell", rdpbridge.HelperDwell, "least time each code of a burst stays on the billboard; the host must read it in this time (raise it if frames are missed, lower it to go faster)")
-	fs.StringVar(&edgeaiPath, "edgeai", "", "path of edgeai.exe for Edge control (default: GOUI_EDGEAI, PATH, then the usual folders)")
-	fs.BoolVar(&edgeAutoStart, "edge-start", true, "start the edgeai hub when it is not running (false: use it only if it already runs)")
-	fs.BoolVar(&edgeAllowEval, "edge-eval", false, "allow the host to run JavaScript in Edge pages (edgeai eval); off by default because it can do anything the signed-in page can")
+	fs.Func("plugin-exe", "path of a plugin's program, as name=path (default: the plugin's environment variable, PATH, then its usual folders); repeatable", func(v string) error {
+		name, path, ok := strings.Cut(v, "=")
+		if !ok || name == "" || path == "" {
+			return fmt.Errorf("-plugin-exe wants <plugin>=<path>, got %q", v)
+		}
+		pluginExe[name] = path
+		return nil
+	})
+	fs.Func("plugin-allow", "turn on an opt-in plugin capability, as plugin:capability (see: goui plugins); repeatable, e.g. edge:clone, edge:eval", allowPlugin)
+	fs.BoolVar(&pluginAutoStart, "plugin-start", true, "start a plugin's hub when it is not running (false: use it only if it already runs)")
+	fs.BoolVar(&pluginAutoStart, "edge-start", true, "same as -plugin-start (older name)")
+	fs.Func("edgeai", "path of edgeai.exe; same as -plugin-exe edge=<path>", func(v string) error { pluginExe["edge"] = v; return nil })
+	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", func(string) error { return allowPlugin("edge:eval") })
+	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", func(string) error { return allowPlugin("edge:clone") })
 	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
 	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
@@ -197,7 +256,7 @@ func cmdHelper(args []string) error {
 		}
 	}
 	rdpbridge.HelperDwell = dwell
-	logEdgeHub()
+	logPlugins()
 	key, err := linkKey()
 	if err != nil {
 		return err
@@ -338,7 +397,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|edge|paste> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|paste> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -356,7 +415,7 @@ func cmdRemote(args []string) error {
 		return nil
 	}
 	switch sub {
-	case "ping", "apps", "snapshot", "teams-snapshot", "act", "restart", "teams", "edge":
+	case "ping", "apps", "snapshot", "teams-snapshot", "act", "restart", "teams", "edge", "plugin":
 	default:
 		return fmt.Errorf("unknown remote subcommand %q", sub)
 	}
@@ -369,24 +428,34 @@ func cmdRemote(args []string) error {
 		teamsSub = args[1]
 		flagArgs = args[2:]
 	}
-	// goui remote edge [goui flags] [--] <edgeai command and arguments>
-	var edgeArgs []string
-	if sub == "edge" {
-		if len(args) < 2 {
-			return errors.New("usage: goui remote edge [options] [--] <edgeai command> [args]   e.g. goui remote edge tabs")
+	// goui remote plugin <name> [goui flags] [--] <program arguments>
+	// goui remote edge   [goui flags] [--] <edgeai arguments>   (plugin "edge")
+	var pluginName string
+	var pluginArgs []string
+	if sub == "edge" || sub == "plugin" {
+		rest := args[1:]
+		pluginName = "edge"
+		if sub == "plugin" {
+			if len(rest) < 1 {
+				return errors.New("usage: goui remote plugin <name> [options] [--] <arguments>   e.g. goui remote plugin edge tabs  (see: goui plugins)")
+			}
+			pluginName, rest = rest[0], rest[1:]
 		}
-		flagArgs, edgeArgs = args[1:], nil
-		for i, a := range args[1:] {
+		if len(rest) == 0 {
+			return fmt.Errorf("usage: goui remote %s [options] [--] <arguments>   e.g. goui remote edge tabs", sub)
+		}
+		flagArgs, pluginArgs = rest, nil
+		for i, a := range rest {
 			if a == "--" {
-				flagArgs, edgeArgs = args[1:1+i], args[2+i:]
+				flagArgs, pluginArgs = rest[:i], rest[i+1:]
 				break
 			}
 		}
-		if edgeArgs == nil {
-			flagArgs, edgeArgs = nil, args[1:]
+		if pluginArgs == nil {
+			flagArgs, pluginArgs = nil, rest
 		}
-		if len(edgeArgs) == 0 {
-			return errors.New("usage: goui remote edge [options] [--] <edgeai command> [args]")
+		if len(pluginArgs) == 0 {
+			return fmt.Errorf("goui remote %s: no arguments after --", sub)
 		}
 	}
 	var teamsChat, teamsDirection string
@@ -436,7 +505,7 @@ func cmdRemote(args []string) error {
 	}
 	rdpbridge.SetTypeDelay(typeDelay)
 
-	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, edgeArgs: edgeArgs, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
+	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, pluginName: pluginName, pluginArgs: pluginArgs, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
 	if err != nil {
 		return err
 	}
@@ -492,19 +561,10 @@ func findSession(hwnd uintptr) (uintptr, error) {
 	if hwnd != 0 {
 		return hwnd, nil
 	}
-	rd, err := remotedesktop.New(0)
-	if err != nil {
-		return 0, err
-	}
-	defer rd.Close()
-	st, err := rd.Status()
-	if err != nil {
-		return 0, err
-	}
-	for _, s := range st.Sessions {
-		if s.Visible {
-			return uintptr(s.HWND), nil
-		}
+	// The session windows are found directly: the Remote Desktop Connection
+	// dialog does not have to be open.
+	if sessions := remotedesktop.VisibleSessions(); len(sessions) > 0 {
+		return uintptr(sessions[0].HWND), nil
 	}
 	return 0, errors.New("no visible remote session found; open it and keep it on screen")
 }
@@ -577,20 +637,36 @@ func pauseHotkey(ctx context.Context) {
 // host. Sending is not among them: it needs the person's confirmation first.
 var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": true, "read": true, "scroll": true, "search": true, "clear-search": true, "snapshot": true}
 
-// logEdgeHub notes at helper start whether an edgeai hub can be used, so a
-// missing install shows up in the log before the first Edge command.
-func logEdgeHub() {
-	exe, err := edgehub.FindExe(edgeaiPath)
-	if err != nil {
-		rdpbridge.Logf("edge: edgeai not found, Edge control unavailable")
-		return
-	}
-	if port, ok := edgehub.Alive(); ok {
-		rdpbridge.Logf("edge: edgeai hub found on port %d (%s)", port, filepath.Base(exe))
-	} else if edgeAutoStart {
-		rdpbridge.Logf("edge: edgeai found (%s), hub not running; it starts on first use", filepath.Base(exe))
-	} else {
-		rdpbridge.Logf("edge: edgeai found (%s), hub not running and -edge-start is off", filepath.Base(exe))
+// logPlugins notes at helper start which plugins can be used, so a missing
+// install or an opt-in that is off shows up in the log before the first command.
+func logPlugins() {
+	reg := registry()
+	for _, name := range reg.Names() {
+		m, _ := reg.Get(name)
+		var caps []string
+		for c := range pluginAllow[name] {
+			caps = append(caps, c)
+		}
+		sort.Strings(caps)
+		on := "no opt-ins"
+		if len(caps) > 0 {
+			on = "opt-ins on: " + strings.Join(caps, ", ")
+		}
+		exe, err := m.FindExe(pluginExe[name])
+		switch {
+		case err != nil:
+			rdpbridge.Logf("plugin %s: program not found, unavailable (%s)", name, on)
+		case m.Hub == nil:
+			rdpbridge.Logf("plugin %s: %s (%s)", name, filepath.Base(exe), on)
+		default:
+			if port, ok := m.Alive(); ok {
+				rdpbridge.Logf("plugin %s: hub found on port %d (%s; %s)", name, port, filepath.Base(exe), on)
+			} else if pluginAutoStart {
+				rdpbridge.Logf("plugin %s: %s found, hub not running; it starts on first use (%s)", name, filepath.Base(exe), on)
+			} else {
+				rdpbridge.Logf("plugin %s: %s found, hub not running and -plugin-start is off (%s)", name, filepath.Base(exe), on)
+			}
+		}
 	}
 }
 
