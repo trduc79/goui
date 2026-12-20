@@ -1,0 +1,71 @@
+# Radar: implementation notes
+
+These notes go with [plan-radar.md](plan-radar.md) (the full design). The plan is
+large (phases R0-R6); this branch implements the first self-contained part of
+**Phase R1** that does not need the real remote environment. The rest is listed
+at the end.
+
+## What is implemented
+
+| Area | Code | Tests |
+|---|---|---|
+| Failure classifier: rules as data, first match by priority, named-group extraction, stable signature | `internal/shellx/classify.go`, `rules_default.json` | `classify_test.go` |
+| Seed rules for every category of the plan's section 4 | `rules_default.json` | `classify_test.go` |
+| Redaction: URL query strings (SAS), bearer/key=value secrets, duplicate key values, long digit runs; stack lines cut to 200 | `internal/shellx/redact.go` | `redact_test.go` |
+| `adf.why`: failure chain through Execute Pipeline, ForEach (grouped), IfCondition/Switch/Until, Fail dependency; skipped/cancelled never roots; depth limit; resource extraction | `internal/shellx/why.go` | `why_test.go` |
+| `adf.copy`: read/written rows, durations, IR, source/sink types and stores, mapping count, pre-copy script presence | `internal/shellx/copy.go` | `copy_test.go` |
+| `adf.failures`: top-level failures only, root cause, recovered runs, capped why walks | `internal/shellx/adf_failures.go` | `adf_failures_test.go` |
+| SQL triage: `sql.pk`, `sql.dups`, `sql.refs`, `sql.fresh`, `ssis.errors`, `ssis.recent` | `internal/shellx/sql_recipes.go` | `sql_recipes_test.go` |
+
+Everything is read-only and goes through the existing families, allowlists,
+guards and byte budgets. No new dependency was added.
+
+## Concerns and what I am not confident about
+
+1. **Real ADF JSON shapes (the biggest one).** The walker and the resource
+   extractor were written against the documented shape of activity runs
+   (`input`, `output`, `error.errorCode`, `pipelineRunId`, ...) and tested with
+   fixtures. Phase R0 exists exactly to check these against the real factories.
+   If the real `input` nests the source/sink differently, only
+   `resFrom`/`storeOf` need adjusting; the walk and the classifier do not.
+2. **Container windows.** Inner activities are matched to a ForEach/If/Switch/
+   Until by time window (the plan's own rule for ForEach). Parallel sibling
+   activities that overlap the window can be picked up as children. Runs do not
+   carry a parent activity id, so without the pipeline definition this cannot be
+   perfect. In the tests the windows are disjoint; real factories may need the
+   definition to disambiguate.
+3. **The Fail dependency** is a heuristic: the activity that ended last before
+   the Fail started. With the pipeline definition's `dependsOn` it would be
+   exact.
+4. **Lease/error extract.** The blob URL comes from the message text; when a
+   message has no URL, only `blob.leased` under a prefix from `rules.json` can
+   find it. That mapping (`ssisout`) is not implemented yet.
+5. **`sql.dups` returns counts only.** The plan allows key values in raw mode,
+   but raw mode must be enabled on the helper (compliance). There is no helper
+   setting for that yet, so the detail rows are not offered at all rather than
+   offered without the gate.
+6. **`sql.dups where=`** is a predicate pasted into the SELECT. It goes through
+   the read-only guard (one statement, SELECT only), but it can still change the
+   query's meaning (a UNION, an OR). Bind values where possible.
+7. **`ssis.*`** assume the SQL alias points at SSISDB (or its database is set)
+   and that the login has `ssis_logreader`. The execution id is a parameter, but
+   which column carries it in real ADF error text is an R0 question.
+8. **`adf.failures` recovery** is "a later run of the same pipeline succeeded and
+   is latest". The plan also distinguishes a rerun by `runGroupId`; the field is
+   read but the check is the simpler one.
+9. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
+   `rules.json`: the recipes use the compiled-in defaults. The plan wants the
+   file next to `goui.exe` (or a flag), which belongs with the helper flags in
+   `cmd/goui/remote.go`.
+10. **Power BI, Databricks, blob, the watch, the map, the dashboard and the AI
+    layer are not touched here.** They are R1's other families and R3-R6.
+11. **The PR base.** The branch is cut from the local `main` tip, which is ahead
+    of `origin/main`; the pull request therefore also shows the earlier local
+    commits unless `main` is pushed first.
+
+## Next steps, in the plan's order
+
+1. R0: collect the real shapes and messages; turn 20-30 real failures into rules
+   and fixtures.
+2. Wire `rules.json` into the helper flags; add the `dbx` and `blob` families.
+3. `adf.deps`, then the map (R3), the watch (R4), the dashboard (R5).

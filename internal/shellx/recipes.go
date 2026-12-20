@@ -141,6 +141,20 @@ func recipeList() []*recipe {
 		{Name: "sql.top", Doc: "the first rows of a table: sql.top <schema.table> [n=10]",
 			Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true}, recipeParam{Name: "n", Kind: "int", Default: "10", Positional: true}),
 			run:    sqlTop},
+		{Name: "sql.pk", Doc: "the key columns of a table's primary key and unique indexes: sql.pk <schema.table>",
+			Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true}), run: sqlPK},
+		{Name: "sql.dups", Doc: "counts of duplicate key groups (no key values): sql.dups <schema.table> keys=a,b [where=predicate]",
+			Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true},
+				recipeParam{Name: "keys", Kind: "keys", Positional: true, Required: true}, recipeParam{Name: "where", Kind: "text"}), run: sqlDups},
+		{Name: "sql.refs", Doc: "what a procedure or view reads and writes: sql.refs <schema.name>",
+			Params: append(sqlHostParams(), recipeParam{Name: "name", Kind: "ident", Positional: true, Required: true}), run: sqlRefs},
+		{Name: "sql.fresh", Doc: "how old a table's data is: sql.fresh <schema.table> col=<date column>",
+			Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true},
+				recipeParam{Name: "col", Kind: "col", Positional: true, Required: true}), run: sqlFresh},
+		{Name: "ssis.errors", Doc: "the OnError and OnTaskFailed messages of one SSIS execution: ssis.errors <execution id>",
+			Params: append(sqlHostParams(), recipeParam{Name: "id", Kind: "idnum", Positional: true, Required: true}), run: ssisErrors},
+		{Name: "ssis.recent", Doc: "recent SSIS executions: ssis.recent [package] [since=24h]",
+			Params: append([]recipeParam{{Name: "package", Kind: "like", Positional: true}, sinceParam()}, sqlHostParams()...), run: ssisRecent},
 		{Name: "adf.factories", Doc: "data factories you can see (rg= limits to one group)", run: adfFactories},
 		{Name: "adf.pipelines", Doc: "pipelines: name, folder, activity count, parameters", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "pipeline", "list"}, "/pipelines", []colSpec{
@@ -159,6 +173,10 @@ func recipeList() []*recipe {
 		{Name: "adf.acts", Doc: "activity runs of one pipeline run: adf.acts <run id> [status=Failed]", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "status", Kind: "enum", Values: adfStatuses}},
 			run:    adfActs},
+		{Name: "adf.why", Doc: "the failure chain of a run, from the top pipeline down to the root activity: adf.why <run id>", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfWhy},
+		{Name: "adf.copy", Doc: "what a copy activity read and wrote: adf.copy <run id> [activity]", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "activity", Kind: "name", Positional: true}}, run: adfCopy},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},
@@ -193,6 +211,8 @@ func recipeList() []*recipe {
 			run:    adfCancel},
 		{Name: "adf.health", Doc: "per pipeline: ok, failed, running, last failure: since=24h", Needs: factoryNeeds,
 			Params: []recipeParam{sinceParam()}, run: adfHealth},
+		{Name: "adf.failures", Doc: "the top-level failures of the window with their root cause and whether they recovered: adf.failures [since=24h]", Needs: factoryNeeds,
+			Params: []recipeParam{sinceParam()}, run: adfFailures},
 	}
 }
 
@@ -322,6 +342,22 @@ func checkParam(p recipeParam, v string) (string, error) {
 	case "like":
 		if len(v) > 100 || strings.ContainsAny(v, "\x00\r\n") {
 			return "", fmt.Errorf("%s: at most 100 characters, one line", p.Name)
+		}
+	case "text":
+		if len(v) > 500 || strings.ContainsAny(v, "\x00\r\n") {
+			return "", fmt.Errorf("%s: at most 500 characters, one line", p.Name)
+		}
+	case "keys":
+		if _, err := parseKeyList(v); err != nil {
+			return "", err
+		}
+	case "col":
+		if _, err := sqlColumn(v); err != nil {
+			return "", err
+		}
+	case "idnum":
+		if !numIDRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q is not a number", p.Name, shorten(v, 20))
 		}
 	case "int":
 		if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 1000 {
@@ -809,8 +845,12 @@ func adfRun(ctx context.Context, c *recipeCall) (*Table, error) {
 }
 
 func (c *recipeCall) showRun(ctx context.Context) (*obj, error) {
-	data, err := c.call(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelineruns/" + url.PathEscape(c.p["id"])},
-		append([]string{"datafactory", "pipeline-run", "show", "--run-id", c.p["id"]}, c.factoryArgs()...)...)
+	return c.showRunID(ctx, c.p["id"])
+}
+
+func (c *recipeCall) showRunID(ctx context.Context, id string) (*obj, error) {
+	data, err := c.call(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelineruns/" + url.PathEscape(id)},
+		append([]string{"datafactory", "pipeline-run", "show", "--run-id", id}, c.factoryArgs()...)...)
 	if err != nil {
 		return nil, err
 	}
