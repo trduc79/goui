@@ -27,6 +27,7 @@ import (
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
+	"goui/internal/dotenv"
 	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
@@ -168,6 +169,9 @@ goui_pin MCP tool) only when a window must stay in front.
 `
 
 func main() {
+	// GOUI_LINK_KEY and friends may live in a .env next to goui.exe; variables
+	// already set in the environment win, and no value is ever printed.
+	dotenv.LoadNextToExecutable()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "goui:", err)
 		os.Exit(1)

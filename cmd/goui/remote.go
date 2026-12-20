@@ -34,7 +34,7 @@ const defaultRemoteMax = 200
 func linkKey() ([]byte, error) {
 	v := os.Getenv(linkKeyEnv)
 	if v == "" {
-		return nil, fmt.Errorf("set %s to the shared link key (create one with: goui remote keygen)", linkKeyEnv)
+		return nil, fmt.Errorf("set %s (or put it in a .env next to goui.exe) to the shared link key (create one with: goui remote keygen)", linkKeyEnv)
 	}
 	return rdpbridge.ParseLinkKey(v)
 }

@@ -4,6 +4,10 @@
 1. `goui remote keygen` once; put the key in `.env` as `GOUI_LINK_KEY`
    (gitignored). Host commands do not read `.env` themselves:
    `set -a && . ./.env && set +a` (bash) or set the env var in PowerShell.
+   Alternatively put `GOUI_LINK_KEY=<key>` in a `.env` file in the same folder as
+   `goui.exe`: goui loads it at start (only `GOUI_*` and `EDGEAI_*` names, and a
+   variable already set in the environment wins). `.env` is gitignored; never
+   commit or print it.
 2. Build with `.\build.ps1` (vet, tests, `bin\goui.exe`).
 3. Copy the **same** exe to the remote session and run `goui helper serve`.
    Stop any running hub first (`goui remote hub -stop`).
