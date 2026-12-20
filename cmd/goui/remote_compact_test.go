@@ -56,3 +56,16 @@ func TestPlanEdgeCall(t *testing.T) {
 		t.Fatalf("unexpected call: op %#x arg %s", call.op, call.arg)
 	}
 }
+
+// TestPlanEdgeProfile: a call that names a profile carries it to the helper; one
+// that does not leaves the field out, so the helper's default applies.
+func TestPlanEdgeProfile(t *testing.T) {
+	fs := newFlagSet("remote edge")
+	call, err := planRemoteCall("edge", fs, remoteOpts{pluginName: "edge", pluginArgs: []string{"tabs"}, pluginProfile: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.arg != `{"args":["tabs"],"plugin":"edge","profile":"work"}` {
+		t.Fatalf("arg = %s", call.arg)
+	}
+}

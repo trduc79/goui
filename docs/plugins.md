@@ -36,6 +36,8 @@ The manifest is enforced by the **helper**, never by the host's command line:
 | `-plugin-allow <plugin>:<capability>` | turn an opt-in on; repeatable |
 | `-plugin-exe <plugin>=<path>` | the program's path; repeatable |
 | `-plugin-start` (default true) | start a plugin's hub when it is not running |
+| `-edgeai-profile <name>`, `-ep <name>` | default edgeai profile for calls that name none; env `GOUI_EDGEAI_PROFILE` (the flag wins) |
+| `-plugin-profile <plugin>=<profile>` | the same for any plugin whose manifest has a `profile_flag`; repeatable |
 | `-edgeai`, `-edge-eval`, `-edge-clone`, `-edge-start` | older names for the edge ones above |
 
 At start the helper logs, for each plugin, whether the program was found, whether
@@ -68,15 +70,32 @@ goui helper serve -plugin-allow edge:clone -task-timeout 30m
 
 # on the host
 goui remote edge profiles                        # lists the Edge profile folders
-goui remote -timeout 30m edge -- profile-open clone --profile Default --text work --yes
-goui remote edge tabs --use work                 # then drive the clone
+goui remote edge -timeout 30m -- profile-open clone --profile Default --text work --yes
+goui remote edge -ep work tabs                   # then drive the clone
 ```
 The first copy takes minutes, so raise the helper's `-task-timeout` and the host's
 `-timeout` (a task that runs past the helper's limit is stopped). Cookies and
 saved passwords may not decrypt in the copy, so someone signs in once in the
 clone's Edge window on the remote; those sign-ins then stay. To avoid naming the
-profile every time, put `EDGEAI_PROFILE=work` in the `.env` next to `goui.exe` on
-the remote (edgeai reads it).
+profile every time, start the helper with `-ep work` or put
+`GOUI_EDGEAI_PROFILE=work` in the `.env` next to `goui.exe` on the remote.
+
+### Choosing the profile
+edgeai needs to know which profile a command is for. With **one** profile (usually
+only `attach`) it uses that one; nothing to choose. With **several**:
+
+1. A call can name it: `goui remote edge -ep work tabs`, or
+   `goui remote edge -ep work -- teams chats --json`, or `--use work` inside the
+   edgeai arguments. The MCP tool `goui_remote_edge` takes a `profile` input.
+2. Otherwise the helper's default applies: `-edgeai-profile` / `-ep` at start, or
+   `GOUI_EDGEAI_PROFILE`.
+3. Otherwise edgeai answers `NO PROFILE SELECTED` and lists the choices.
+
+The helper adds `--use <profile>` to the command; a command that already has
+`--use` keeps it, and `profiles`, `profile-open` and `session` never get one. A
+profile name is letters, digits, space, `.`, `_`, `-` (at most 64, no leading
+dash), so it cannot be taken for a flag. For another plugin, set `profile_flag` in
+its manifest (and optionally `no_profile`).
 
 ## Adding a plugin
 Put a JSON file in `plugins\` next to `goui.exe`, or in `~/goui/plugins`. A file

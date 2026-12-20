@@ -32,6 +32,12 @@ type Manifest struct {
 	// BlockedShort lists single letters refused as short flags, also inside
 	// bundles such as -jy.
 	BlockedShort string `json:"blocked_short,omitempty"`
+	// ProfileFlag is the program's flag that picks which of several profiles a
+	// command is for (edgeai: --use). The helper adds it, with the profile the host
+	// asked for or the helper's default, to commands that do not already carry it.
+	ProfileFlag string `json:"profile_flag,omitempty"`
+	// NoProfile lists commands that never get the profile flag.
+	NoProfile []string `json:"no_profile,omitempty"`
 	// Commands are the commands allowed without any opt-in.
 	Commands []Command `json:"commands"`
 	// Capabilities are opt-in extras, enabled with the helper's -plugin-allow

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -147,6 +148,34 @@ type RunOptions struct {
 	AutoStart bool
 	// Caps are the enabled capabilities of this plugin.
 	Caps map[string]bool
+	// Profile is the profile this command is for. Empty means the program's own
+	// choice (its environment, or the only profile when there is just one).
+	Profile string
+}
+
+var profileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$`)
+
+// ValidProfile reports whether name is a safe profile name: it cannot start with
+// a dash, so it can never be taken for a flag.
+func ValidProfile(name string) bool { return profileName.MatchString(name) }
+
+// withProfile adds the manifest's profile flag and the profile to args, unless the
+// command already names a profile or never takes one.
+func (m *Manifest) withProfile(args []string, profile string) []string {
+	if profile == "" || m.ProfileFlag == "" || len(args) == 0 {
+		return args
+	}
+	for _, c := range m.NoProfile {
+		if args[0] == c {
+			return args
+		}
+	}
+	for _, a := range args {
+		if a == m.ProfileFlag || strings.HasPrefix(a, m.ProfileFlag+"=") {
+			return args
+		}
+	}
+	return append(append([]string(nil), args...), m.ProfileFlag, profile)
 }
 
 // Run checks args against the manifest, makes sure the hub is up, runs the
@@ -155,6 +184,10 @@ func (m *Manifest) Run(ctx context.Context, exe string, args []string, o RunOpti
 	if err := m.Check(args, o.Caps); err != nil {
 		return nil, err
 	}
+	if o.Profile != "" && !ValidProfile(o.Profile) {
+		return nil, fmt.Errorf("%s: %q is not a valid profile name (letters, digits, space, . _ -; at most 64)", m.Name, o.Profile)
+	}
+	args = m.withProfile(args, o.Profile)
 	if m.Hub != nil {
 		if o.AutoStart {
 			if _, err := m.Ensure(ctx, exe); err != nil {

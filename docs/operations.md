@@ -22,6 +22,7 @@
 | `-stop-key` | insert | press 5x quickly to stop the helper |
 | `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`); repeatable |
 | `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |
+| `-edgeai-profile`, `-ep` | none | default edgeai profile when there are several (env `GOUI_EDGEAI_PROFILE`); a call can override it |
 | `-plugin-start` | true | start a plugin's hub when it is not running (older: `-edge-start`) |
 | `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
 | `-module`, `-quiet` | defaults | must equal the host's |

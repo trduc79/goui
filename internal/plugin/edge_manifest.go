@@ -21,6 +21,8 @@ const edgeManifest = `{
     "start_timeout": "60s"
   },
   "max_output": 65536,
+  "profile_flag": "--use",
+  "no_profile": ["profiles", "profile-open", "session"],
   "blocked_flags": ["yes", "allow-eval", "file", "no-session", "endpoint", "user-data-dir", "force-restart"],
   "blocked_short": "yEFOed",
   "commands": [

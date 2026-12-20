@@ -49,6 +49,9 @@ var (
 	pluginExe       = map[string]string{}
 	pluginAllow     = map[string]map[string]bool{}
 	pluginAutoStart = true
+	// pluginProfile is the default profile per plugin (the helper's -edgeai-profile
+	// or GOUI_EDGEAI_PROFILE); a call that names a profile overrides it.
+	pluginProfile = map[string]string{}
 
 	pluginOnce sync.Once
 	pluginReg  *plugin.Registry
@@ -156,11 +159,16 @@ func helperExecutor() *rdpbridge.Executor {
 	})
 	register("plugin", rdpbridge.ExecPlugin, func(ctx context.Context, arg string) ([]byte, error) {
 		var req struct {
-			Plugin string   `json:"plugin"`
-			Args   []string `json:"args"`
+			Plugin  string   `json:"plugin"`
+			Args    []string `json:"args"`
+			Profile string   `json:"profile"`
 		}
 		if err := json.Unmarshal([]byte(arg), &req); err != nil {
 			return nil, fmt.Errorf("plugin argument: %w", err)
+		}
+		profile := req.Profile
+		if profile == "" {
+			profile = pluginProfile[req.Plugin]
 		}
 		m, err := registry().Get(req.Plugin)
 		if err != nil {
@@ -173,7 +181,7 @@ func helperExecutor() *rdpbridge.Executor {
 		if err != nil {
 			return nil, err
 		}
-		return m.Run(ctx, exe, req.Args, plugin.RunOptions{AutoStart: pluginAutoStart, Caps: pluginAllow[req.Plugin]})
+		return m.Run(ctx, exe, req.Args, plugin.RunOptions{AutoStart: pluginAutoStart, Caps: pluginAllow[req.Plugin], Profile: profile})
 	})
 	register("act", rdpbridge.ExecAppAct, func(ctx context.Context, arg string) ([]byte, error) {
 		var req struct {
@@ -232,6 +240,16 @@ func cmdHelper(args []string) error {
 	fs.Func("plugin-allow", "turn on an opt-in plugin capability, as plugin:capability (see: goui plugins); repeatable, e.g. edge:clone, edge:eval", allowPlugin)
 	fs.BoolVar(&pluginAutoStart, "plugin-start", true, "start a plugin's hub when it is not running (false: use it only if it already runs)")
 	fs.BoolVar(&pluginAutoStart, "edge-start", true, "same as -plugin-start (older name)")
+	fs.Func("edgeai-profile", "default edgeai profile for commands that do not name one (when there are several); env GOUI_EDGEAI_PROFILE; a call can override it", setEdgeProfile)
+	fs.Func("ep", "same as -edgeai-profile", setEdgeProfile)
+	fs.Func("plugin-profile", "default profile of a plugin, as plugin=profile; repeatable", func(v string) error {
+		name, prof, ok := strings.Cut(v, "=")
+		if !ok || name == "" || !plugin.ValidProfile(prof) {
+			return fmt.Errorf("-plugin-profile wants <plugin>=<profile>, got %q", v)
+		}
+		pluginProfile[name] = prof
+		return nil
+	})
 	fs.Func("edgeai", "path of edgeai.exe; same as -plugin-exe edge=<path>", func(v string) error { pluginExe["edge"] = v; return nil })
 	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", func(string) error { return allowPlugin("edge:eval") })
 	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", func(string) error { return allowPlugin("edge:clone") })
@@ -256,6 +274,12 @@ func cmdHelper(args []string) error {
 		}
 	}
 	rdpbridge.HelperDwell = dwell
+	if v := os.Getenv("GOUI_EDGEAI_PROFILE"); v != "" && pluginProfile["edge"] == "" {
+		if !plugin.ValidProfile(v) {
+			return fmt.Errorf("GOUI_EDGEAI_PROFILE: %q is not a valid profile name", v)
+		}
+		pluginProfile["edge"] = v
+	}
 	logPlugins()
 	key, err := linkKey()
 	if err != nil {
@@ -432,6 +456,7 @@ func cmdRemote(args []string) error {
 	// goui remote edge   [goui flags] [--] <edgeai arguments>   (plugin "edge")
 	var pluginName string
 	var pluginArgs []string
+	var edgeProfile string // -edgeai-profile / -ep: the profile this call is for
 	if sub == "edge" || sub == "plugin" {
 		rest := args[1:]
 		pluginName = "edge"
@@ -440,6 +465,20 @@ func cmdRemote(args []string) error {
 				return errors.New("usage: goui remote plugin <name> [options] [--] <arguments>   e.g. goui remote plugin edge tabs  (see: goui plugins)")
 			}
 			pluginName, rest = rest[0], rest[1:]
+		}
+		// A profile flag in front needs no "--": goui remote edge -ep work tabs
+		for len(rest) > 0 {
+			name, val, hasVal := strings.Cut(strings.TrimLeft(rest[0], "-"), "=")
+			if !strings.HasPrefix(rest[0], "-") || (name != "ep" && name != "edgeai-profile") {
+				break
+			}
+			if hasVal {
+				edgeProfile, rest = val, rest[1:]
+			} else if len(rest) >= 2 {
+				edgeProfile, rest = rest[1], rest[2:]
+			} else {
+				return fmt.Errorf("goui remote %s: -%s needs a profile name", sub, name)
+			}
 		}
 		if len(rest) == 0 {
 			return fmt.Errorf("usage: goui remote %s [options] [--] <arguments>   e.g. goui remote edge tabs", sub)
@@ -478,6 +517,8 @@ func cmdRemote(args []string) error {
 	fs.DurationVar(&typeDelay, "type-delay", 8*time.Millisecond, "pause after each character typed into the session; lower is faster but the remote desktop client may drop keys")
 	fs.Uint64Var(&hwnd, "hwnd", 0, "remote desktop session window (default: first visible session)")
 	fs.StringVar(&app, "app", "teams", "snapshot: app name ("+strings.Join(remoteAppNames(), ", ")+")")
+	fs.StringVar(&edgeProfile, "edgeai-profile", edgeProfile, "edge/plugin: which profile this call is for (overrides the helper's default)")
+	fs.StringVar(&edgeProfile, "ep", edgeProfile, "same as -edgeai-profile")
 	fs.StringVar(&out, "o", "", "snapshot: output file (default %LOCALAPPDATA%\\goui\\remote-<app>.json)")
 	fs.IntVar(&max, "max", defaultRemoteMax, "snapshot: maximum named elements")
 	fs.DurationVar(&timeout, "timeout", 3*time.Minute, "how long to wait for the helper")
@@ -505,7 +546,7 @@ func cmdRemote(args []string) error {
 	}
 	rdpbridge.SetTypeDelay(typeDelay)
 
-	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, pluginName: pluginName, pluginArgs: pluginArgs, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
+	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, pluginName: pluginName, pluginArgs: pluginArgs, pluginProfile: edgeProfile, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
 	if err != nil {
 		return err
 	}
@@ -639,6 +680,15 @@ var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": tru
 
 // logPlugins notes at helper start which plugins can be used, so a missing
 // install or an opt-in that is off shows up in the log before the first command.
+// setEdgeProfile is the -edgeai-profile / -ep flag of the helper.
+func setEdgeProfile(v string) error {
+	if !plugin.ValidProfile(v) {
+		return fmt.Errorf("-edgeai-profile: %q is not a valid profile name", v)
+	}
+	pluginProfile["edge"] = v
+	return nil
+}
+
 func logPlugins() {
 	reg := registry()
 	for _, name := range reg.Names() {
@@ -651,6 +701,9 @@ func logPlugins() {
 		on := "no opt-ins"
 		if len(caps) > 0 {
 			on = "opt-ins on: " + strings.Join(caps, ", ")
+		}
+		if d := pluginProfile[name]; d != "" {
+			on += "; default profile " + d
 		}
 		exe, err := m.FindExe(pluginExe[name])
 		switch {

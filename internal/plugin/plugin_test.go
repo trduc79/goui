@@ -156,3 +156,40 @@ func TestFindExe(t *testing.T) {
 		t.Fatalf("unexpected: %v", err)
 	}
 }
+
+func TestWithProfile(t *testing.T) {
+	r, _ := Load()
+	m, _ := r.Get("edge")
+	cases := []struct {
+		args    []string
+		profile string
+		want    string
+	}{
+		{[]string{"tabs"}, "work", "tabs --use work"},
+		{[]string{"teams", "chats", "--json"}, "work", "teams chats --json --use work"},
+		{[]string{"tabs", "--use", "other"}, "work", "tabs --use other"}, // the call's own --use wins
+		{[]string{"tabs", "--use=other"}, "work", "tabs --use=other"},
+		{[]string{"profiles"}, "work", "profiles"}, // never for these
+		{[]string{"session"}, "work", "session"},
+		{[]string{"tabs"}, "", "tabs"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(m.withProfile(c.args, c.profile), " "); got != c.want {
+			t.Errorf("withProfile(%v, %q) = %q, want %q", c.args, c.profile, got, c.want)
+		}
+	}
+	// --use must pass the policy, or a caller could not name a profile itself.
+	if err := m.Check([]string{"tabs", "--use", "work"}, nil); err != nil {
+		t.Errorf("--use refused: %v", err)
+	}
+	for _, bad := range []string{"-x", "--yes", "a;b", "", " lead", "x/y"} {
+		if ValidProfile(bad) {
+			t.Errorf("ValidProfile(%q) = true", bad)
+		}
+	}
+	for _, good := range []string{"work", "OR", "Profile 1", "a.b_c-d"} {
+		if !ValidProfile(good) {
+			t.Errorf("ValidProfile(%q) = false", good)
+		}
+	}
+}

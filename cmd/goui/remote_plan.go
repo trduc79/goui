@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 )
 
@@ -19,6 +20,7 @@ type remoteOpts struct {
 	teamsSub                        string
 	pluginName                      string
 	pluginArgs                      []string
+	pluginProfile                   string
 	actForeground                   bool
 	actAction, actName, actType     string
 	actValue                        string
@@ -68,7 +70,14 @@ func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, err
 		}
 		return remoteCall{rdpbridge.ExecTeams, string(arg), jsonOut}, nil
 	case "edge", "plugin":
-		arg, err := json.Marshal(map[string]any{"plugin": o.pluginName, "args": o.pluginArgs})
+		req := map[string]any{"plugin": o.pluginName, "args": o.pluginArgs}
+		if o.pluginProfile != "" {
+			if !plugin.ValidProfile(o.pluginProfile) {
+				return remoteCall{}, fmt.Errorf("-edgeai-profile %q is not a valid profile name (letters, digits, space, . _ -; no leading dash)", o.pluginProfile)
+			}
+			req["profile"] = o.pluginProfile
+		}
+		arg, err := json.Marshal(req)
 		if err != nil {
 			return remoteCall{}, err
 		}
