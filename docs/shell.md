@@ -143,6 +143,15 @@ goui remote adf -list                            # all recipes
 `24h` or `7d` (at most 30 days). A run id is a GUID or a `#short id` from an earlier
 reply. All the usual options work (`-cols`, `-max-rows`, `-json`...).
 
+### Watching: `-changed`
+`goui remote adf runs since=2h -changed` sends only the rows that are new or different since the
+last identical call (same recipe, parameters and context) and says how many it left out
+(`-- 2 changed or new rows, 48 unchanged`). The first call, and the first after a helper
+restart, sends everything. A row is the same when all its cells are the same; rows are matched
+by the first of the columns `run`, `id`, `name`, `activity`, `pipeline`, `trigger`, `key`
+(else the first column). Rows that disappeared are not reported. The state is in the helper's
+memory (32 calls at most).
+
 ### Fast path (REST)
 The helper asks az once for an ARM token (`account get-access-token`, an internal call
 that is not available to the host), keeps it **in memory only** until 5 minutes before
@@ -256,6 +265,15 @@ lower-case letters, digits and `_`. The script is run from a private temp file
 if group policy still refuses script files the helper retries with
 `-EncodedCommand` (scripts up to about 10 KB; the command line limit).
 
+**Script cache.** A script of 60 bytes or more is sent with `keep` the first time; the hub
+remembers that, and every later call with the same script sends only its 16-digit hash plus the
+options and parameters (a 285-byte script: 158 bytes on the link the first time, 45 after). The
+helper keeps up to 32 scripts (`-shell-script-cache`, 0 = off, 2 MB in all, oldest out) **in
+memory only**: nothing the host sent is written to disk, the audit log still has hashes only
+(`script#` marks a call by hash), and a helper restart empties it. When the helper does not hold
+a hash it answers `need-script` and the hub sends the text again by itself; the caller sees
+only a slower first call. Calls made with `goui remote -direct` always send the text.
+
 **There is no safe subset of PowerShell.** Whoever holds the link key can run
 anything the remote user can. So the family is opt-in (`-shell ps`), prints a
 warning at start, **switches itself off 60 minutes after the helper starts**
@@ -289,6 +307,7 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 | `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |
 | `-shell-audit hash\|full\|off` | hash | what the audit log records |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` output |
+| `-shell-script-cache` | 32 | ps scripts kept in memory to run again by hash (0 = none) |
 | `-shell-adf-rest` | true | ADF recipes call the REST API directly (token kept in memory), az as the fallback |
 | `-shell-dir` | `~/goui/shell` | context, audit log, temp scripts |
 

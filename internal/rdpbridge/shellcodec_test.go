@@ -347,3 +347,21 @@ func TestExtraDictionariesShrinkShellMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestChangedFlagCompactRoundTrip(t *testing.T) {
+	for _, o := range []shellreq.Opts{
+		{Changed: true},
+		{Changed: true, As: shellreq.AsJSON, MaxRows: 10},
+		{As: shellreq.AsTable},
+	} {
+		arg := mustJSON(t, shellreq.RecipeReq{Name: "adf.runs", Args: []string{"since=1h"}, Opts: o})
+		b, ok := encodeRecipe(arg)
+		if !ok {
+			t.Fatalf("%+v: not compact", o)
+		}
+		back, err := decodeRecipe(b)
+		if err != nil || !sameShellArg(ExecRecipe, arg, back) {
+			t.Errorf("round trip: %s -> %s (%v)", arg, back, err)
+		}
+	}
+}

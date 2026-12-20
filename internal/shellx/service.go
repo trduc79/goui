@@ -37,6 +37,10 @@ type Config struct {
 	SQLMaxTimeout time.Duration // longest a call may ask for (100s)
 	SQLReadRows   int           // rows read from the server (2000); a call can ask for up to 5000
 
+	// ScriptCache is how many PowerShell scripts the helper keeps in memory for the
+	// host to run again by hash. Zero: none.
+	ScriptCache int
+
 	// NoRest turns the ADF fast path off (the recipes then always run az).
 	NoRest bool
 
@@ -105,6 +109,8 @@ type Service struct {
 	runSQL sqlRunner
 	now    func() time.Time // tests set it
 	tokenState
+	scripts scriptCache
+	changed changedState
 	armBase string // tests point this at a local server
 	azLoc   azLocator
 }

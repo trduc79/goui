@@ -99,6 +99,17 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	if err := strictDecode(arg, &req); err != nil {
 		return nil, fmt.Errorf("ps request: %w", err)
 	}
+	if req.Hash != "" {
+		if req.Script != "" {
+			return nil, errors.New("ps: give the script or its hash, not both")
+		}
+		script, ok := s.scripts.get(req.Hash)
+		if !ok {
+			return nil, fmt.Errorf("%s %s", shellreq.NeedScript, req.Hash)
+		}
+		req.Script = script
+		ent.Verb = "script#"
+	}
 	if strings.TrimSpace(req.Script) == "" {
 		return nil, errors.New("ps: the script is empty")
 	}
@@ -114,6 +125,9 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		return nil, fmt.Errorf("ps: -as must be text, table or json, not %q", as)
 	}
 	ent.ScriptSHA = sha(req.Script)
+	if req.Keep && s.cfg.ScriptCache > 0 {
+		s.scripts.put(shellreq.ScriptHash(req.Script), req.Script, s.cfg.ScriptCache)
+	}
 	if s.cfg.Audit == "full" {
 		ent.Script = req.Script
 	}

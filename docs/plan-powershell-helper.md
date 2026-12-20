@@ -726,8 +726,15 @@ installed on the development machine).
 
 ### Phase 3: speed and compression
 - [x] `Pack` with several dictionaries (6.4) and the dictionaries themselves (`internal/rdpbridge/dicts.go`; flags 2 PS, 3 SQL, 4 az/ADF).
-- [ ] Script cache by hash (6.6).
-- [ ] Persistent PowerShell worker for recipes (5.2).
+- [x] Script cache by hash (6.6), `internal/shellx/scriptcache.go`, `cmd/goui/scriptcache.go`. Deviation:
+      memory only (no `scripts\<hex>.ps1` on disk, so nothing sent is stored and the audit stays
+      hashes only) and no `sent.json` on the host: the hub keeps the set in memory and the
+      `need-script` retry covers a restarted helper. 285-byte script: 158 B first call, 45 B repeat.
+- [x] Persistent PowerShell worker (5.2): **evaluated, not built.** The recipes run through az
+      and REST (no PowerShell), the sql family starts PowerShell once per call at about 0.3 s, and
+      a long-lived runspace would keep database and Az sessions and tokens alive between calls,
+      which weakens the "nothing stays in memory but the ARM token" model. Revisit if a recipe
+      needs `Az` modules.
 - [x] ADF fast path (`internal/shellx/arm.go`): the helper takes an ARM token (asked from
       az internally, kept in memory, refreshed 5 min before expiry) and calls the ADF
       REST API directly from Go (api-version 2018-06-01) for factories, the lists,
@@ -738,8 +745,8 @@ installed on the development machine).
       extension is needed on this path. Checked live against the signed-in az: token,
       subscription lookup and the factories list work (the default subscription has no
       factory, so the run shapes are still only tested against synthetic data).
-- [ ] `-changed` mode; `-sum`; `job get` filters.
-- [ ] Report the bytes before and after in metrics-and-tuning.md.
+- [x] `-changed` mode (`internal/shellx/changed.go`, `-changed` on adf/recipe/sql); `-sum` and `job get` filters came with the jobs (Phase 2c).
+- [x] Report the bytes before and after in metrics-and-tuning.md ("Shell calls").
 
 ### Phase 4: godisktalk as a plugin, and the bulk path (later)
 See section 11.

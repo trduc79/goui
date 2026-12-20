@@ -63,6 +63,9 @@ const (
 	azTokLiteral = 0xFF
 )
 
+// asChanged is set in the "as" byte of the options block when Opts.Changed is on.
+const asChanged = 0x80
+
 const (
 	optMaxBytes = 1 << iota
 	optMaxRows
@@ -110,6 +113,9 @@ func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
 	ac, ok := asCode(o.As)
 	if !ok {
 		return nil, false
+	}
+	if o.Changed {
+		ac |= asChanged // rides in the as byte: the flags byte is full
 	}
 	var flags byte
 	if o.MaxBytes > 0 {
@@ -190,11 +196,15 @@ func (r *reader) opts() shellreq.Opts {
 	}
 	if flags&optAs != 0 {
 		c, _ := r.byte()
-		as, ok := asFromCode(c)
-		if !ok {
-			r.fail()
+		o.Changed = c&asChanged != 0
+		c &^= asChanged
+		if c != 0 {
+			as, ok := asFromCode(c)
+			if !ok {
+				r.fail()
+			}
+			o.As = as
 		}
-		o.As = as
 	}
 	if flags&optWait != 0 {
 		o.Wait = int(r.uvarint())

@@ -84,6 +84,7 @@ type hubServer struct {
 	locate func(hwnd uintptr) (session, input uintptr, err error)
 
 	// owned by the worker goroutine
+	scripts  scriptsSent
 	sess     *rdpbridge.HostSession
 	sessKey  string
 	sessHWND uintptr
@@ -187,7 +188,14 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			return rep
 		}
 		t0 := time.Now()
-		res, err := sess.Call(ctx, req.Op, req.Arg)
+		var res rdpbridge.Result
+		_, _, _ = h.scripts.callScript(req.Op, req.Arg, func(arg string) ([]byte, bool, error) {
+			res, err = sess.Call(ctx, req.Op, arg)
+			if err != nil {
+				return nil, false, err
+			}
+			return res.Data, res.OK, nil
+		})
 		rep.CallMs = time.Since(t0).Milliseconds()
 		h.lastDone = time.Now()
 		if err != nil {

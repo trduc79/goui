@@ -42,6 +42,7 @@ type tableReply struct {
 	Y    int      `json:"y,omitempty"`  // the year of every shortened time
 	TZ   string   `json:"tz,omitempty"` // "Z" when shortened times were UTC
 	MS   int64    `json:"ms,omitempty"`
+	Same int      `json:"same,omitempty"` // changed mode: rows left out because they did not change
 }
 
 // textReply is the wire form of plain text output.

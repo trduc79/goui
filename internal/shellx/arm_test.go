@@ -252,3 +252,35 @@ func TestRESTSubscriptionFromContext(t *testing.T) {
 		t.Errorf("last path = %s", got[len(got)-1])
 	}
 }
+
+func TestRecipeChangedMode(t *testing.T) {
+	s, _, _ := armSvc(t, func(w http.ResponseWriter, r *http.Request, rec armRec) {
+		io.WriteString(w, runsPage2)
+	})
+	call := func(changed bool) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"name": "adf.runs", "args": []string{"since=6h"}, "changed": changed})
+		out, err := s.Recipe(context.Background(), string(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(out, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	first := call(true)
+	rows1 := len(first["rows"].([]any))
+	if rows1 == 0 || first["same"] != nil {
+		t.Fatalf("first call: %v", first)
+	}
+	second := call(true)
+	if r, _ := second["rows"].([]any); len(r) != 0 || int(second["same"].(float64)) != rows1 {
+		t.Fatalf("second call: %v", second)
+	}
+	// Without the flag everything comes back.
+	if r := call(false)["rows"].([]any); len(r) != rows1 {
+		t.Errorf("no flag: %d rows", len(r))
+	}
+}

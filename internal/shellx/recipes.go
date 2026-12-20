@@ -390,11 +390,16 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	if err != nil {
 		return nil, err
 	}
+	same := 0
+	if req.Changed {
+		t, same = s.changed.diff(recipeSig(r.Name, req.Args, c.rg, c.df), t)
+	}
 	cfg := s.shape(req.Opts, strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact)
 	out, err := buildTableReply(t, cfg)
 	if err != nil {
 		return nil, err
 	}
+	out.Same = same
 	out.More = out.More || c.more
 	out.MS = time.Since(t0).Milliseconds()
 	ent.Rows = out.N

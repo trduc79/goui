@@ -31,6 +31,7 @@
 | `-shell-ps-clm` | off | run `ps` scripts in Constrained Language mode |
 | `-shell-audit` | hash | audit log: `hash` (hash of the request), `full`, `off` |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` results |
+| `-shell-script-cache` | 32 | `ps` scripts kept in memory so the host can run them again by hash (0 = none) |
 | `-shell-adf-rest` | true | ADF recipes call the ADF REST API directly from the helper (az is the fallback) |
 | `-shell-dir` | `~/goui/shell` | context file, audit log, stored job results |
 | `-shell-wait` | 15s | how long a call waits before it becomes a background job (a call can ask for up to 100s) |

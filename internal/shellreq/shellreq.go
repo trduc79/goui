@@ -5,6 +5,11 @@
 // parses cannot drift apart. It has no dependencies.
 package shellreq
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
 // Limits shared by the host's checks and the helper's.
 const (
 	MaxScript = 100_000 // PowerShell script text, bytes
@@ -36,6 +41,9 @@ type Opts struct {
 	// Wait is how many seconds the host waits for the answer before the call goes
 	// on in the background as a job (helper default 15, at most 100).
 	Wait int `json:"wait,omitempty"`
+	// Changed (recipes): send only the rows that are new or different since the
+	// last call of the same recipe with the same parameters ("same" counts the rest).
+	Changed bool `json:"changed,omitempty"`
 }
 
 // AzReq is one Azure CLI command. Args are the words after "az": the command
@@ -49,10 +57,29 @@ type AzReq struct {
 
 // PSReq is one PowerShell script. Params reach the script as $P.<name>; they are
 // never pasted into the script text.
+//
+// Script cache: a script the helper has kept (Keep) can be run again by its Hash
+// alone, so a script that is run many times crosses the link once. When the helper
+// does not have the hash it answers NeedScript and the host sends the text again.
 type PSReq struct {
-	Script string            `json:"script"`
+	Script string            `json:"script,omitempty"`
+	Hash   string            `json:"hash,omitempty"` // ScriptHash of a script the helper kept; with no Script
+	Keep   bool              `json:"keep,omitempty"` // keep Script in the helper's memory under its hash
 	Params map[string]string `json:"params,omitempty"`
 	Opts
+}
+
+// NeedScript is what the helper's error says when it does not hold a script hash.
+const NeedScript = "need-script"
+
+// MinCacheScript is the shortest script worth caching: a hash costs about 25 bytes
+// of JSON, so a shorter script is sent as it is.
+const MinCacheScript = 60
+
+// ScriptHash is the short hash (16 hex digits) the script cache uses.
+func ScriptHash(script string) string {
+	h := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(h[:8])
 }
 
 // SQLReq is one read-only SELECT. Host is an alias the helper's operator

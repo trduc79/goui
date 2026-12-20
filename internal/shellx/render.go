@@ -23,6 +23,7 @@ type View struct {
 	Cols   []string
 	Rows   [][]string // cells already as display text
 	N      int        // rows (or lines) in the whole result
+	Same   int        // changed mode: rows that did not change and were left out
 	More   bool       // the helper left some out
 	MS     int64      // how long the helper took
 	Job    int        // the helper keeps the whole result as this job
@@ -43,6 +44,7 @@ func ParseReply(data []byte) (*View, error) {
 		Rows  [][]any  `json:"rows"`
 		N     int      `json:"n"`
 		More  bool     `json:"more"`
+		Same  int      `json:"same"`
 		Y     int      `json:"y"`
 		TZ    string   `json:"tz"`
 		MS    int64    `json:"ms"`
@@ -50,7 +52,7 @@ func ParseReply(data []byte) (*View, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("the helper's reply is not a shell reply: %v", err)
 	}
-	v := &View{N: m.N, More: m.More, MS: m.MS, Job: m.Job}
+	v := &View{N: m.N, More: m.More, MS: m.MS, Job: m.Job, Same: m.Same}
 	if m.Job > 0 && m.State != "" && m.Text == nil && m.Cols == nil {
 		v.State = m.State
 		return v, nil
@@ -203,6 +205,9 @@ func (v *View) Summary() string {
 		return strings.TrimPrefix(took, ", ")
 	case v.More:
 		return fmt.Sprintf("-- %d of %d rows (more were left out: raise -max-rows / -max-bytes, pick -cols, or filter with --query)%s", len(v.Rows), v.N, took)
+	}
+	if v.Same > 0 {
+		return fmt.Sprintf("-- %d changed or new rows, %d unchanged%s%s", len(v.Rows), v.Same, job, took)
 	}
 	return fmt.Sprintf("-- %d rows%s%s", len(v.Rows), job, took)
 }

@@ -37,3 +37,22 @@ Where time went before the optimisations: typing 46%, dwell 24%, helper task 24%
 - `-module` / `-quiet`: bigger code means more bytes per screenshot but needs
   more screen; must match on both sides.
 - Reuse sessions through the hub; avoid `-direct` for scripts.
+
+## Shell calls (az, adf, sql, ps)
+Request sizes on the link after `Pack`, measured by the tests (`go test ./cmd/goui ./internal/rdpbridge -v`):
+
+| Request | JSON | On the link |
+|---|---|---|
+| `adf runs since=24h status=Failed` (compact form) | 62 B | about 5 B |
+| SQL `SELECT TOP ...` (dictionary friendly) | 138 B | 56 B (dictionary 3) |
+| PowerShell one-liner (dictionary friendly) | 188 B | 86 B (dictionary 2) |
+| 285-byte PowerShell script, first call | 328 B | 158 B |
+| the same script again (script cache, hash) | 40 B | 45 B |
+
+Other things that save time rather than bytes: the ADF REST fast path avoids the 1-3 s start of
+az per call (a call is one HTTPS request to ARM, about 0.3-1 s once the token is cached; the
+first call also asks az once for the token, about 2 s); `-changed` cuts a repeated watch from a
+full table to the few changed rows; every reply is columnar and budgeted (6 KB, 200 rows by
+default) and the rest stays on the helper as a job. Typing is the bottleneck (about 60-80 B/s
+host to helper), so the preview line `goui: request N bytes on the link ... about Xs of typing`
+tells what a command will cost before it is sent.

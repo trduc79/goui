@@ -40,6 +40,7 @@ type shellCLI struct {
 	raw      bool
 	fullIDs  bool
 	cell     int
+	changed  bool
 
 	asJSON bool
 	asCSV  bool
@@ -86,7 +87,7 @@ func (c shellCLI) opts() (shellreq.Opts, error) {
 	if err != nil {
 		return shellreq.Opts{}, err
 	}
-	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as, Wait: c.wait}
+	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as, Wait: c.wait, Changed: c.changed}
 	if o.MaxRows < 0 || o.Cell < 0 || o.Wait < 0 || o.Wait > 100 {
 		return o, errors.New("-max-rows and -cell cannot be negative, and -wait is 0..100 seconds")
 	}
@@ -403,6 +404,7 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
 	}
 	if sub == "adf" || sub == "recipe" || sub == "sql" {
+		fs.BoolVar(&cli.changed, "changed", false, "send only the rows that are new or different since the last identical call (watching runs)")
 		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
 	}
 	if sub == "job" {

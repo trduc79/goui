@@ -60,7 +60,7 @@ var KeyTable = []string{
 	"snapshot", "unpinned", "logs", "prompt", "module", "quiet", "dir", "cmd", "op", "arg", "auth",
 	"connect_ms", "call_ms", "queued_ms", "timeout_ms", "type_delay_ms", "new", "m", "t", "at", "age", "status_text",
 	// shell replies (columnar tables from the helper's az / PowerShell operations)
-	"cols", "rows", "n", "more", "ms", "tz", "s", "key", "job", "state", "verb",
+	"cols", "rows", "n", "more", "ms", "tz", "s", "key", "job", "state", "verb", "same", "changed",
 }
 
 // ValueTable holds string values that repeat in results. Append only.
