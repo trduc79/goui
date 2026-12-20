@@ -696,6 +696,11 @@ Deviations from the plan as written:
 - MCP tools are not added (Phase 2).
 
 ### Phase 2: ADF and SQL recipes, jobs
+Step 2b (done): the sql family (`internal/shellx/sql*.go`), op 0x28 with a compact form,
+`goui remote sql` and the `sql.*` recipes. The template uses the guard copied from godisktalk,
+read-only intent, a rolled-back transaction, aliases from `GOUI_SQL_<ALIAS>_*`, and the three
+auth modes. Deviations: the `-shell-job-timeout` is not there (no jobs yet); `sql` recipes are
+Go code. Not verified against a real SQL Server.
 Step 2a (done): built-in ADF recipes in Go (`internal/shellx/recipes.go`), op 0x29
 with its compact form, `goui remote adf|recipe`. Deviations: recipes are Go code,
 not JSON; file recipes are not implemented yet; `kind: ps` recipes neither. The
@@ -704,7 +709,7 @@ installed on the development machine).
 - [x] Recipe engine (built-in) and op 0x29 with its compact form. (File recipes: open.)
 - [x] ADF recipes (9.2), including paging with `continuationToken` and
       `adf.health`.
-- [ ] SQL: copy the guard and its tests, the PS/.NET template, the
+- [x] SQL: copy the guard and its tests, the PS/.NET template, the
       `GOUI_SQL_<ALIAS>_*` settings, the three auth modes, op 0x28 and the SQL
       recipes, redaction.
 - [ ] Jobs: wait-or-detach, the spool, retention, `job` op 0x2A, `-follow` on the

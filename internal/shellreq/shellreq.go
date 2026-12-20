@@ -12,6 +12,8 @@ const (
 	MaxQuery  = 512     // az --query (JMESPath) text, bytes
 	MaxValue  = 1024    // one az argument value, bytes
 	MaxCols   = 64
+	MaxSQL    = 20_000 // SQL text, bytes
+	MaxParams = 100    // SQL parameters (@p1..@pN)
 )
 
 // Output modes of a PowerShell call.
@@ -47,6 +49,18 @@ type AzReq struct {
 type PSReq struct {
 	Script string            `json:"script"`
 	Params map[string]string `json:"params,omitempty"`
+	Opts
+}
+
+// SQLReq is one read-only SELECT. Host is an alias the helper's operator
+// configured (GOUI_SQL_<ALIAS>_SERVER...); the server name itself never crosses
+// the link. Params are scalars bound as @p1..@pN. Timeout is in seconds.
+type SQLReq struct {
+	Host    string   `json:"host,omitempty"` // default: the context value "sql"
+	DB      string   `json:"db,omitempty"`   // default: the alias's database, or the context value "db"
+	Query   string   `json:"query"`
+	Params  []string `json:"params,omitempty"`
+	Timeout int      `json:"timeout,omitempty"`
 	Opts
 }
 

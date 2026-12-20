@@ -147,7 +147,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		// command passed on the command line is not a script file.
 		if enc := encodeCommand(content); len(enc) <= 30_000 {
 			res, err = runProc(ctx, procSpec{
-				Exe: exe, Env: env, Dir: s.tmpDir(), MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10,
+				Exe: exe, Env: env, Scrub: scrubEnv, Dir: s.tmpDir(), MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10,
 				Args: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", enc},
 			})
 			if err != nil {
@@ -223,7 +223,7 @@ func (s *Service) runPS(ctx context.Context, exe, content string, env []string) 
 		return procResult{}, werr
 	}
 	return runProc(ctx, procSpec{
-		Exe: exe, Env: env, Dir: dir, MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10,
+		Exe: exe, Env: env, Scrub: scrubEnv, Dir: dir, MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10,
 		Args: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-File", path},
 	})
 }

@@ -94,7 +94,7 @@ func winQuote(s string) string {
 
 // spec builds the process to run for the given az arguments.
 func (t azTool) spec(args []string) (procSpec, error) {
-	s := procSpec{Env: azEnv(), MaxStderr: 8 << 10}
+	s := procSpec{Env: azEnv(), Scrub: scrubEnv, MaxStderr: 8 << 10}
 	if !t.viaCmd {
 		s.Exe = t.exe
 		s.Args = append(append([]string(nil), t.pre...), args...)

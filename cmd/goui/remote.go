@@ -238,7 +238,10 @@ func registerShellOps(exec *rdpbridge.Executor) {
 	if cfg.Has("ps") {
 		reg("ps", rdpbridge.ExecPS, shellSvc.PS)
 	}
-	if cfg.Has("az") {
+	if cfg.Has("sql") {
+		reg("sql", rdpbridge.ExecSQL, shellSvc.SQL)
+	}
+	if cfg.Has("az") || cfg.Has("sql") {
 		reg("recipe", rdpbridge.ExecRecipe, shellSvc.Recipe)
 	}
 	reg("ctx", rdpbridge.ExecCtx, shellSvc.Ctx)
@@ -319,7 +322,7 @@ func cmdHelper(args []string) error {
 	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", func(string) error { return allowPlugin("edge:clone") })
 	var shellFamilies string
 	var shellCfg shellx.Config
-	fs.StringVar(&shellFamilies, "shell", os.Getenv("GOUI_SHELL"), "serve shell operations for the host: a comma-separated list of az (read-only Azure CLI), ps (FREE POWERSHELL SCRIPTS, high risk); env GOUI_SHELL; default none (see docs/shell.md)")
+	fs.StringVar(&shellFamilies, "shell", os.Getenv("GOUI_SHELL"), "serve shell operations for the host: a comma-separated list of az (read-only Azure CLI and the adf recipes), sql (read-only SELECT on servers set as GOUI_SQL_<ALIAS>_*), ps (FREE POWERSHELL SCRIPTS, high risk); env GOUI_SHELL; default none (see docs/shell.md)")
 	fs.StringVar(&shellCfg.PSExe, "shell-exe", "", "PowerShell program for the ps family (default powershell.exe, Windows PowerShell 5.1)")
 	fs.BoolVar(&shellCfg.UsePwsh, "shell-pwsh", false, "run ps scripts with pwsh.exe (PowerShell 7) instead of powershell.exe")
 	fs.StringVar(&shellCfg.AzExe, "az-exe", "", "path of az.cmd (or az) for the az family (default: PATH)")
@@ -515,7 +518,7 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "recipe" {
+	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {

@@ -24,7 +24,7 @@
 | `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |
 | `-edgeai-profile`, `-ep` | none | default edgeai profile when there are several (env `GOUI_EDGEAI_PROFILE`); a call can override it |
 | `-plugin-start` | true | start a plugin's hub when it is not running (older: `-edge-start`) |
-| `-shell families` | none | turn on shell commands: `az`, `ps` (comma list; env `GOUI_SHELL`); see shell.md. `adf`/`sql` are refused until Phase 2 |
+| `-shell families` | none | turn on shell commands: `az` (also the adf recipes), `sql`, `ps` (comma list; env `GOUI_SHELL`); see shell.md. `sql` also needs `GOUI_SQL_<ALIAS>_*` in the `.env` |
 | `-shell-exe`, `-shell-pwsh`, `-az-exe` | search | program paths for PowerShell 5.1, PowerShell 7 and Azure CLI |
 | `-shell-max-bytes`, `-shell-max-rows` | 6KB, 200 | default size of a reply (a call can ask for another) |
 | `-shell-ps-ttl` | 60m | `ps` stays available this long after the helper starts, then it is refused |
@@ -42,7 +42,7 @@ still hears goodbye while a result is unacked.
 
 ## Host (`goui remote <sub>`)
 Subcommands: keygen, ping, apps, snapshot, act, teams (status, chats, open,
-read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx`, `adf` (shell.md), hub, paste.
+read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx`, `adf`, `sql` (shell.md), hub, paste.
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
 `-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),

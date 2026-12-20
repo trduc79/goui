@@ -226,3 +226,26 @@ func TestPlanRecipe(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanSQL(t *testing.T) {
+	c, err := planShellCall("sql", []string{"SELECT", "1"}, shellCLI{host: "rpt", db: "Reporting", params: []string{"7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.op != rdpbridge.ExecSQL || !strings.Contains(c.arg, `"host":"rpt"`) || !strings.Contains(c.arg, `"query":"SELECT 1"`) || !strings.Contains(c.arg, `"params":["7"]`) {
+		t.Fatalf("call = %+v", c)
+	}
+	// A recipe name runs a recipe, and -host/-db travel as arguments.
+	c, err = planShellCall("sql", []string{"top", "dbo.orders", "5"}, shellCLI{host: "rpt"})
+	if err != nil || c.op != rdpbridge.ExecRecipe || !strings.Contains(c.arg, `"name":"sql.top"`) || !strings.Contains(c.arg, `host=rpt`) {
+		t.Fatalf("recipe call = %+v %v", c, err)
+	}
+	for _, args := range [][]string{nil, {"DELETE", "FROM", "t"}, {"SELECT", "1;", "DROP", "TABLE", "t"}, {"top"}, {"cols", "a;b"}} {
+		if _, err := planShellCall("sql", args, shellCLI{}); err == nil {
+			t.Errorf("sql %v was accepted", args)
+		}
+	}
+	if _, err := planShellCall("sql", []string{"SELECT 1"}, shellCLI{host: "Bad Alias"}); err == nil {
+		t.Error("bad alias accepted")
+	}
+}

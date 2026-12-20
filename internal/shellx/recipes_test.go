@@ -264,7 +264,7 @@ func TestRecipeFamiliesParse(t *testing.T) {
 	if _, err := ParseFamilies("adf"); err == nil || !strings.Contains(err.Error(), "az family") {
 		t.Errorf("adf: %v", err)
 	}
-	if _, err := ParseFamilies("sql"); err == nil {
-		t.Error("sql accepted")
+	if f, err := ParseFamilies("sql,az"); err != nil || len(f) != 2 {
+		t.Errorf("sql,az: %v %v", f, err)
 	}
 }

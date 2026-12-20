@@ -293,6 +293,48 @@ func decodeRecipe(b []byte) (string, error) {
 	return string(out), err
 }
 
+// encodeSQL: options, host, db, query, uvarint timeout, uvarint param count, params.
+func encodeSQL(arg string) ([]byte, bool) {
+	var a shellreq.SQLReq
+	if strictUnmarshal(arg, &a) != nil || len(a.Params) > shellreq.MaxParams || a.Timeout < 0 {
+		return nil, false
+	}
+	b, ok := appendOpts(nil, a.Opts)
+	if !ok {
+		return nil, false
+	}
+	b = appendStr(b, a.Host)
+	b = appendStr(b, a.DB)
+	b = appendStr(b, a.Query)
+	b = binary.AppendUvarint(b, uint64(a.Timeout))
+	b = binary.AppendUvarint(b, uint64(len(a.Params)))
+	for _, p := range a.Params {
+		b = appendStr(b, p)
+	}
+	return b, true
+}
+
+func decodeSQL(b []byte) (string, error) {
+	r := reader{b: b}
+	a := shellreq.SQLReq{Opts: r.opts()}
+	a.Host = r.str()
+	a.DB = r.str()
+	a.Query = r.str()
+	a.Timeout = int(r.uvarint())
+	n := r.uvarint()
+	if n > shellreq.MaxParams {
+		return "", errTruncated
+	}
+	for i := uint64(0); i < n; i++ {
+		a.Params = append(a.Params, r.str())
+	}
+	if r.err != nil || len(r.b) != 0 {
+		return "", errTruncated
+	}
+	out, err := json.Marshal(a)
+	return string(out), err
+}
+
 func decodeAz(b []byte) (string, error) {
 	r := reader{b: b}
 	a := shellreq.AzReq{Opts: r.opts()}
@@ -395,6 +437,9 @@ func sameShellArg(op uint8, a, b string) bool {
 	switch op {
 	case ExecAz:
 		var x, y shellreq.AzReq
+		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+	case ExecSQL:
+		var x, y shellreq.SQLReq
 		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 	case ExecRecipe:
 		var x, y shellreq.RecipeReq

@@ -211,3 +211,34 @@ func TestRecipeExpandRejectsGarbage(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLCompactRoundTrip(t *testing.T) {
+	for _, req := range []shellreq.SQLReq{
+		{Query: "SELECT 1"},
+		{Host: "rpt", DB: "Reporting", Query: "SELECT TOP 10 * FROM dbo.Txs WHERE id = @p1", Params: []string{"42"}, Timeout: 90,
+			Opts: shellreq.Opts{MaxRows: 50, Cols: []string{"id", "amount"}}},
+	} {
+		arg := mustJSON(t, req)
+		b, ok := encodeSQL(arg)
+		if !ok {
+			t.Fatalf("%v: not compact", req)
+		}
+		back, err := decodeSQL(b)
+		if err != nil || !sameShellArg(ExecSQL, arg, back) {
+			t.Errorf("round trip: %s -> %s (%v)", arg, back, err)
+		}
+		ex := Exec{ID: 5, Op: ExecSQL, Arg: arg}
+		got, err := DecodeExec(ex.Encode())
+		if err != nil || got.Op != ExecSQL || !sameShellArg(ExecSQL, got.Arg, arg) {
+			t.Errorf("exec round trip: %+v %v", got, err)
+		}
+	}
+	for _, b := range [][]byte{nil, {0}, {0, 1, 'a'}} {
+		if _, err := expandArg(ExecSQL, b); err == nil {
+			t.Errorf("expandArg accepted % x", b)
+		}
+	}
+	if !IsShellOp(ExecSQL) {
+		t.Error("ExecSQL is not a shell op")
+	}
+}

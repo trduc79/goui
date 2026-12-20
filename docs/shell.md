@@ -147,6 +147,52 @@ checked against synthetic output, **not** yet against a real factory (plan Phase
 so a column may come back empty until they are; `goui remote az datafactory
 pipeline-run show ... ` with `-raw` shows what the CLI really prints.
 
+## `goui remote sql` (read-only SQL Server)
+Start the helper with `-shell sql` and give it the servers in the `.env` next to
+`goui.exe` (the server name never crosses the link; the host says only the alias):
+
+```dotenv
+GOUI_SQL_RPT_SERVER=sqlprod01.corp.local     # alias "rpt"; host\instance and host,port work
+GOUI_SQL_RPT_DATABASE=Reporting              # default database (optional)
+GOUI_SQL_RPT_AUTH=windows                    # windows (default) | aad | sql
+GOUI_SQL_RPT_TRUST_CERT=no                   # yes: accept the server certificate unchecked
+# only for AUTH=sql (avoid if you can):
+GOUI_SQL_RPT_USER=...
+GOUI_SQL_RPT_PASSWORD=...
+```
+
+```
+goui remote ctx set sql=rpt db=Reporting
+goui remote sql "SELECT TOP 20 * FROM dbo.Txs WHERE status = @p1 ORDER BY id DESC" -p FAILED
+goui remote sql tables orders        # recipes: hosts, dbs, tables, cols, count, top
+goui remote sql cols sales.orders
+goui remote sql top sales.orders 5
+```
+
+How it stays read-only: (1) the guard accepts exactly one `SELECT`/`WITH` statement and
+refuses every write, DDL, exec and session keyword (comments and string literals are
+masked first; a few column names are reserved, so put them in `[brackets]`); the host
+checks first, the helper checks again before anything starts; (2) the connection says
+`ApplicationIntent=ReadOnly`; (3) the query runs in a transaction that is always rolled
+back, never committed; (4) the login should only have read permissions. (4) is the
+real boundary: a guard on text is never complete. Use a read-only login or group.
+
+`windows` uses the Windows user of the helper's session. `aad` asks `az` for a token
+for `database.windows.net` (kept in the helper's memory until 5 minutes before it
+expires, never logged or sent). `sql` passes the password to the query process in its
+environment only. No child process the helper starts (az, ps scripts, the SQL query)
+inherits `GOUI_SQL_*` or `GOUI_LINK_KEY` except the one SQL variable its own call needs.
+
+Limits: 20 KB of SQL, 100 parameters (bound as `@p1`... text), 60 s default timeout
+(`-t`, at most 100 s), 2000 rows read from the server (`-max-rows` up to 5000; the reply
+is cut to the byte budget as usual and says `more`). Results go through the same shaping
+as `az`, and card numbers and e-mail addresses are masked (`-shell-redact`, on by default).
+Error text has the server name and login replaced by the alias and `<login>`.
+
+Not verified against a real SQL Server on the development machine (none is installed):
+the template's value conversion was tested with real PowerShell on a `DataTable`, and the
+connection path up to a refused connection. Check with `goui remote sql "SELECT 1"` first.
+
 ## `goui remote ps` (free PowerShell, high risk)
 ```
 goui remote ps -c "<script>" [-p name=value ...] [-as text|table|json] [options]

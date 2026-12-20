@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -18,9 +19,12 @@ type procSpec struct {
 	// for cmd.exe, whose quoting rules differ from the usual ones.
 	RawCmdLine string
 	Env        []string // added to the helper's environment
-	Dir        string
-	MaxStdout  int // bytes kept; the rest is read and thrown away
-	MaxStderr  int // the last bytes are kept
+	// Scrub lists variable name prefixes (case-insensitive) that the child does not
+	// inherit: the link key and the SQL settings stay out of scripts and az.
+	Scrub     []string
+	Dir       string
+	MaxStdout int // bytes kept; the rest is read and thrown away
+	MaxStderr int // the last bytes are kept
 }
 
 type procResult struct {
@@ -67,6 +71,34 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// childEnv is the helper's environment without the scrubbed variables.
+func childEnv(scrub []string) []string {
+	env := os.Environ()
+	if len(scrub) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env))
+next:
+	for _, kv := range env {
+		name := strings.ToUpper(kv)
+		if i := strings.IndexByte(name, '='); i > 0 {
+			name = name[:i]
+		}
+		for _, p := range scrub {
+			if strings.HasPrefix(name, strings.ToUpper(p)) {
+				continue next
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// scrubEnv is what no child of the helper inherits: the pre-shared link key and
+// the SQL settings (including passwords). The SQL runner adds back only what its
+// own call needs.
+var scrubEnv = []string{"GOUI_SQL_", "GOUI_LINK_KEY"}
+
 // runProc runs the child to the end, or until ctx is done. When ctx ends, the
 // child and everything it started are killed (on Windows through a Job Object,
 // so az's Python or a script's children cannot outlive the call). A non-zero
@@ -77,7 +109,7 @@ func runProc(ctx context.Context, s procSpec) (procResult, error) {
 	}
 	cmd := exec.Command(s.Exe, s.Args...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Env = append(childEnv(s.Scrub), s.Env...)
 	var out, errw capWriter
 	out.max = s.MaxStdout
 	errw.max, errw.tail = s.MaxStderr, true

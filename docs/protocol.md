@@ -71,6 +71,9 @@ are used only when the round trip is exact and shorter, like the other ops.
 Examples: `datafactory pipeline list -g @rg --factory-name @df` 76 -> 12 bytes;
 `ctx show` 13 -> 2.
 
+SQL requests (op 0x28, `shellreq.SQLReq`): options, host alias, database, query text,
+timeout, parameter count and parameters, all length-prefixed strings.
+
 Recipe requests (op 0x29, `shellreq.RecipeReq`: `name`, `args`, options) pack as
 options, an argument count, the name token and the argument tokens, with the same
 token codes as az (recipe names and `since=24h`, `status=Failed` are in the word

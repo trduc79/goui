@@ -31,8 +31,8 @@ const (
 	ExecEdge uint8 = 0x25
 
 	// The shell operations exist on a helper only when it was started with -shell
-	// (see docs/plan-powershell-helper.md). 0x28 (SQL) and 0x2A
-	// (jobs) are reserved for the next phases.
+	// (see docs/plan-powershell-helper.md). 0x2A
+	// (jobs) is reserved for the next phases.
 
 	// ExecPS runs one PowerShell script as the helper's user. Argument: JSON
 	// shellreq.PSReq. High risk: only with -shell ps.
@@ -46,12 +46,15 @@ const (
 	// ExecRecipe runs a built-in recipe (adf.runs, adf.health...). Argument: JSON
 	// shellreq.RecipeReq (compact form available).
 	ExecRecipe uint8 = 0x29
+	// ExecSQL runs one read-only SELECT on a configured SQL Server alias. Argument:
+	// JSON shellreq.SQLReq (compact form available). Only with -shell sql.
+	ExecSQL uint8 = 0x28
 )
 
 // IsShellOp reports whether op belongs to the shell family of operations.
 func IsShellOp(op uint8) bool {
 	switch op {
-	case ExecPS, ExecAz, ExecCtx, ExecRecipe:
+	case ExecPS, ExecAz, ExecCtx, ExecRecipe, ExecSQL:
 		return true
 	}
 	return false

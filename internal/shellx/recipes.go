@@ -58,6 +58,8 @@ type recipeCall struct {
 	rg  string
 	df  string
 	now time.Time
+	// more is set by a recipe that knows the source had more rows than it read.
+	more bool
 }
 
 // az runs one allowlisted az command and returns its raw JSON output.
@@ -105,6 +107,18 @@ var factoryNeeds = []string{"rg", "df"}
 // recipeList is the built-in set, in the order the list shows them.
 func recipeList() []*recipe {
 	return []*recipe{
+		{Name: "sql.hosts", Doc: "the configured server aliases and their default database (no server names)", run: sqlHosts},
+		{Name: "sql.dbs", Doc: "databases on the server: host=<alias>", Params: sqlHostParams(), run: sqlRecipe(
+			"SELECT name, state_desc AS state FROM sys.databases ORDER BY name", nil)},
+		{Name: "sql.tables", Doc: "tables and views, optionally filtered: sql.tables <like>", Params: append(sqlHostParams(), recipeParam{Name: "like", Kind: "like", Positional: true}),
+			run: sqlTables},
+		{Name: "sql.cols", Doc: "columns of a table: sql.cols <schema.table>", Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true}),
+			run: sqlCols},
+		{Name: "sql.count", Doc: "approximate row count of a table (from the partition statistics, fast): sql.count <schema.table>",
+			Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true}), run: sqlCount},
+		{Name: "sql.top", Doc: "the first rows of a table: sql.top <schema.table> [n=10]",
+			Params: append(sqlHostParams(), recipeParam{Name: "table", Kind: "ident", Positional: true, Required: true}, recipeParam{Name: "n", Kind: "int", Default: "10", Positional: true}),
+			run:    sqlTop},
 		{Name: "adf.factories", Doc: "data factories you can see (rg= limits to one group)", run: adfFactories},
 		{Name: "adf.pipelines", Doc: "pipelines: name, folder, activity count, parameters", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "pipeline", "list"}, []colSpec{
@@ -206,7 +220,7 @@ func bindRecipe(r *recipe, args []string) (map[string]string, error) {
 	for _, a := range args {
 		key, val, named := strings.Cut(a, "=")
 		if named {
-			if _, ok := byName[key]; !ok && key != "rg" && key != "df" {
+			if _, ok := byName[key]; !ok && key != "rg" && key != "df" && !(strings.HasPrefix(r.Name, "sql.") && (key == "host" || key == "db")) {
 				named = false // an "=" inside a positional value
 			}
 		}
@@ -218,6 +232,11 @@ func bindRecipe(r *recipe, args []string) (map[string]string, error) {
 		}
 		if _, dup := vals[key]; dup {
 			return nil, fmt.Errorf("%s: %s given twice", r.Name, key)
+		}
+		if key == "host" || key == "db" {
+			if _, declared := byName[key]; !declared {
+				return nil, fmt.Errorf("%s: unexpected argument %q", r.Name, key+"=")
+			}
 		}
 		if key == "rg" || key == "df" {
 			if !nameRe.MatchString(val) {
@@ -260,6 +279,26 @@ func checkParam(p recipeParam, v string) (string, error) {
 		if !nameRe.MatchString(v) {
 			return "", fmt.Errorf("%s=%q is not a valid name", p.Name, shorten(v, 40))
 		}
+	case "alias":
+		if !sqlAliasRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q is not a server alias", p.Name, shorten(v, 30))
+		}
+	case "dbname":
+		if !sqlDBRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q is not a valid database name", p.Name, shorten(v, 40))
+		}
+	case "ident":
+		if _, err := sqlIdent(v); err != nil {
+			return "", fmt.Errorf("%s: %w", p.Name, err)
+		}
+	case "like":
+		if len(v) > 100 || strings.ContainsAny(v, "\x00\r\n") {
+			return "", fmt.Errorf("%s: at most 100 characters, one line", p.Name)
+		}
+	case "int":
+		if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 1000 {
+			return "", fmt.Errorf("%s=%q is not a number from 1 to 1000", p.Name, shorten(v, 20))
+		}
 	case "id":
 		if !runIDRe.MatchString(v) {
 			return "", fmt.Errorf("%s=%q is not a run id (a GUID or a #short id)", p.Name, shorten(v, 40))
@@ -297,6 +336,9 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	if strings.HasPrefix(r.Name, "adf.") && !s.cfg.Has("az") {
 		return nil, errors.New("the adf recipes need the az family: start the helper with -shell az")
 	}
+	if strings.HasPrefix(r.Name, "sql.") && !s.cfg.Has("sql") {
+		return nil, errors.New("the sql recipes need the sql family: start the helper with -shell sql")
+	}
 	p, err := bindRecipe(r, req.Args)
 	if err != nil {
 		return nil, err
@@ -327,11 +369,12 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	if err != nil {
 		return nil, err
 	}
-	cfg := s.shape(req.Opts, false)
+	cfg := s.shape(req.Opts, strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact)
 	out, err := buildTableReply(t, cfg)
 	if err != nil {
 		return nil, err
 	}
+	out.More = out.More || c.more
 	out.MS = time.Since(t0).Milliseconds()
 	ent.Rows = out.N
 	s.ctx.save()
@@ -853,4 +896,95 @@ func adfHealth(ctx context.Context, c *recipeCall) (*Table, error) {
 		t.Rows = append(t.Rows, []any{"(more runs than were read)", nil, nil, nil, nil, nil})
 	}
 	return t, nil
+}
+
+// ---- SQL recipes ----
+//
+// Each builds fixed SQL from a template; identifiers are validated and bracketed,
+// everything else is a bound parameter. The SQL passes the guard like any query.
+
+func sqlHostParams() []recipeParam {
+	return []recipeParam{{Name: "host", Kind: "alias"}, {Name: "db", Kind: "dbname"}}
+}
+
+func sqlHosts(ctx context.Context, c *recipeCall) (*Table, error) {
+	t := &Table{Cols: []string{"alias", "db", "auth"}, Rows: [][]any{}}
+	for _, a := range c.s.sqlAliases() {
+		h := c.s.cfg.SQLHosts[a]
+		t.Rows = append(t.Rows, []any{a, h.Database, h.Auth})
+	}
+	return t, nil
+}
+
+func sqlRecipe(query string, params func(c *recipeCall) []string) func(context.Context, *recipeCall) (*Table, error) {
+	return func(ctx context.Context, c *recipeCall) (*Table, error) {
+		var ps []string
+		if params != nil {
+			ps = params(c)
+		}
+		return c.sql(ctx, query, ps)
+	}
+}
+
+func (c *recipeCall) sql(ctx context.Context, query string, params []string) (*Table, error) {
+	t, more, err := c.s.sqlTable(ctx, shellreq.SQLReq{Host: c.p["host"], DB: c.p["db"], Query: query, Params: params}, c.ent)
+	c.more = c.more || more
+	return t, err
+}
+
+// sqlIdent turns "schema.table" (or "table", or "db.schema.table") into the
+// bracketed form, with "]" doubled, and returns the parts too.
+func sqlIdent(v string) (string, error) {
+	parts := strings.Split(v, ".")
+	if len(parts) > 3 {
+		return "", fmt.Errorf("%q: at most database.schema.table", shorten(v, 40))
+	}
+	for i, p := range parts {
+		if !sqlIdentRe.MatchString(p) {
+			return "", fmt.Errorf("%q is not a plain table name (letters, digits, _ $ # @ - and spaces)", shorten(v, 40))
+		}
+		parts[i] = "[" + strings.ReplaceAll(p, "]", "]]") + "]"
+	}
+	return strings.Join(parts, "."), nil
+}
+
+var sqlIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_ $#@\-]{0,127}$`)
+
+// schemaTable splits "t" or "s.t" for catalog views, defaulting the schema to dbo.
+func schemaTable(v string) (schema, table string) {
+	parts := strings.Split(v, ".")
+	if len(parts) >= 2 {
+		return parts[len(parts)-2], parts[len(parts)-1]
+	}
+	return "dbo", parts[0]
+}
+
+func sqlTables(ctx context.Context, c *recipeCall) (*Table, error) {
+	like := "%"
+	if l := c.p["like"]; l != "" {
+		like = "%" + l + "%"
+	}
+	return c.sql(ctx, "SELECT TABLE_SCHEMA AS s, TABLE_NAME AS t, TABLE_TYPE AS k FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME LIKE @p1 ORDER BY 1, 2", []string{like})
+}
+
+func sqlCols(ctx context.Context, c *recipeCall) (*Table, error) {
+	schema, table := schemaTable(c.p["table"])
+	return c.sql(ctx, "SELECT COLUMN_NAME AS name, DATA_TYPE + CASE WHEN CHARACTER_MAXIMUM_LENGTH IS NULL THEN '' WHEN CHARACTER_MAXIMUM_LENGTH = -1 THEN '(max)' "+
+		"ELSE '(' + CAST(CHARACTER_MAXIMUM_LENGTH AS varchar(10)) + ')' END AS type, IS_NULLABLE AS nullable, ORDINAL_POSITION AS pos "+
+		"FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = @p1 AND TABLE_NAME = @p2 ORDER BY ORDINAL_POSITION", []string{schema, table})
+}
+
+func sqlCount(ctx context.Context, c *recipeCall) (*Table, error) {
+	schema, table := schemaTable(c.p["table"])
+	return c.sql(ctx, "SELECT SUM(p.rows) AS approx_rows FROM sys.partitions p JOIN sys.tables t ON t.object_id = p.object_id "+
+		"JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE p.index_id IN (0, 1) AND s.name = @p1 AND t.name = @p2", []string{schema, table})
+}
+
+func sqlTop(ctx context.Context, c *recipeCall) (*Table, error) {
+	ident, err := sqlIdent(c.p["table"])
+	if err != nil {
+		return nil, err
+	}
+	n, _ := strconv.Atoi(c.p["n"])
+	return c.sql(ctx, fmt.Sprintf("SELECT TOP (%d) * FROM %s", n, ident), nil)
 }

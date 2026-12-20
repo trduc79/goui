@@ -18,12 +18,13 @@ import (
 	"goui/internal/shellx"
 )
 
-// goui remote az | ps | ctx | adf | recipe: shell commands run by the helper in the remote
+// goui remote az | ps | ctx | adf | sql | recipe: shell commands run by the helper in the remote
 // session (the helper must have been started with -shell; see docs/shell.md).
 //
 //	goui remote ctx show | set rg=rg-data df=adf-prod | unset df
 //	goui remote az [options] <az arguments>        e.g. datafactory pipeline list -g @rg --factory-name @df
 //	goui remote adf runs since=24h status=Failed   (recipes: adf -list)
+//	goui remote sql [-host rpt] "SELECT TOP 5 * FROM dbo.Txs"   |   sql tables orders   (read-only)
 //	goui remote ps [options] -c "<script>" | -f script.ps1 [-p name=value ...]
 //
 // Requests are kept as small as possible (the screen link is slow): "@rg" is a
@@ -43,12 +44,15 @@ type shellCLI struct {
 	asCSV  bool
 	out    string
 
-	query  string // az
-	list   bool   // az: print the allowlist and stop
-	script string // ps
-	file   string
-	as     string
-	params []string
+	host    string // sql: server alias
+	db      string
+	timeout int    // sql: seconds
+	query   string // az
+	list    bool   // az: print the allowlist and stop
+	script  string // ps
+	file    string
+	as      string
+	params  []string
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.
@@ -184,6 +188,51 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		arg, err := marshalArg(shellreq.RecipeReq{Name: name, Args: args[1:], Opts: opts})
 		return remoteCall{op: rdpbridge.ExecRecipe, arg: arg, render: render}, err
 
+	case "sql":
+		opts, err := c.opts()
+		if err != nil {
+			return remoteCall{}, err
+		}
+		opts.As = ""
+		if len(args) > 0 && sqlRecipeNames[args[0]] {
+			rargs := append([]string(nil), args[1:]...)
+			if c.host != "" {
+				rargs = append(rargs, "host="+c.host)
+			}
+			if c.db != "" {
+				rargs = append(rargs, "db="+c.db)
+			}
+			name := "sql." + args[0]
+			if err := shellx.CheckRecipe(name, rargs); err != nil {
+				return remoteCall{}, err
+			}
+			arg, err := marshalArg(shellreq.RecipeReq{Name: name, Args: rargs, Opts: opts})
+			return remoteCall{op: rdpbridge.ExecRecipe, arg: arg, render: render}, err
+		}
+		query := strings.Join(args, " ")
+		if c.file != "" {
+			if query != "" {
+				return remoteCall{}, errors.New("sql: give the query as arguments or with -f, not both")
+			}
+			b, err := os.ReadFile(c.file)
+			if err != nil {
+				return remoteCall{}, err
+			}
+			if !utf8.Valid(b) {
+				return remoteCall{}, fmt.Errorf("sql: %s is not UTF-8", c.file)
+			}
+			query = string(b)
+		}
+		if strings.TrimSpace(query) == "" {
+			return remoteCall{}, errors.New("usage: goui remote sql [-host alias] [-db name] \"SELECT ...\"   or   goui remote sql hosts|dbs|tables|cols|count|top ...   (-p value binds @p1, @p2...)")
+		}
+		req := shellreq.SQLReq{Host: c.host, DB: c.db, Query: query, Params: c.params, Timeout: c.timeout, Opts: opts}
+		if err := shellx.CheckSQLRequest(req); err != nil {
+			return remoteCall{}, err
+		}
+		arg, err := marshalArg(req)
+		return remoteCall{op: rdpbridge.ExecSQL, arg: arg, render: render}, err
+
 	case "ps":
 		if len(args) > 0 {
 			return remoteCall{}, fmt.Errorf("ps: unexpected argument %q (give the script with -c or -f)", args[0])
@@ -233,6 +282,8 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 	}
 	return remoteCall{}, fmt.Errorf("unknown shell command %q", sub)
 }
+
+var sqlRecipeNames = map[string]bool{"hosts": true, "dbs": true, "tables": true, "cols": true, "count": true, "top": true}
 
 // renderer prints a reply as a table, CSV or JSON, to stdout or to the -o file,
 // with a one-line summary on stderr.
@@ -308,8 +359,18 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.BoolVar(&cli.asCSV, "csv", false, "print CSV")
 		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
 	}
-	if sub == "adf" || sub == "recipe" {
+	if sub == "adf" || sub == "recipe" || sub == "sql" {
 		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
+	}
+	if sub == "sql" {
+		fs.StringVar(&cli.host, "host", "", "server alias (default: the context value sql)")
+		fs.StringVar(&cli.db, "db", "", "database (default: the context value db, else the alias's own)")
+		fs.IntVar(&cli.timeout, "t", 0, "query timeout in seconds (default 60, at most 100)")
+		fs.StringVar(&cli.file, "f", "", "run the query in this file (UTF-8)")
+		fs.Func("p", "a value bound as @p1, @p2... in order; repeatable", func(v string) error {
+			cli.params = append(cli.params, v)
+			return nil
+		})
 	}
 	if sub == "az" {
 		fs.StringVar(&cli.query, "query", "", "JMESPath query run by az on the remote, to return only what you need (the cheapest way to save bytes)")
@@ -328,8 +389,11 @@ func cmdRemoteShell(sub string, args []string) error {
 		return err
 	}
 	if cli.list {
-		if sub == "adf" || sub == "recipe" {
+		if sub == "adf" || sub == "recipe" || sub == "sql" {
 			for _, l := range shellx.RecipeNames() {
+				if sub == "sql" && !strings.HasPrefix(l, "sql.") {
+					continue
+				}
 				fmt.Println(l)
 			}
 			return nil

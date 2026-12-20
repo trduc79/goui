@@ -24,11 +24,18 @@ import (
 
 // Config is how the helper's operator set the shell family up.
 type Config struct {
-	// Families switched on: "az", "ps". ("adf" and "sql" arrive with the next phase.)
+	// Families switched on: "az", "ps", "sql". (The adf recipes are part of az.)
 	Families []string
 	PSExe    string // PowerShell to run; default powershell.exe (5.1)
 	UsePwsh  bool   // default to pwsh.exe (PowerShell 7) instead
 	AzExe    string // az.cmd (or az) path; default: PATH
+
+	// SQLHosts are the servers the sql family may reach, by alias. Nil: read
+	// GOUI_SQL_<ALIAS>_* from the environment.
+	SQLHosts      map[string]SQLHost
+	SQLTimeout    time.Duration // default query timeout (60s)
+	SQLMaxTimeout time.Duration // longest a call may ask for (100s)
+	SQLReadRows   int           // rows read from the server (2000); a call can ask for up to 5000
 
 	MaxBytes int // default byte budget of a reply (6 KB)
 	MaxRows  int // default row limit of a reply (200)
@@ -64,13 +71,11 @@ func ParseFamilies(v string) ([]string, error) {
 			continue
 		}
 		switch f {
-		case "az", "ps":
+		case "az", "ps", "sql":
 			out = append(out, f)
 			seen[f] = true
 		case "adf":
 			return nil, errors.New("-shell adf: the adf recipes are part of the az family; use -shell az")
-		case "sql":
-			return nil, errors.New("-shell sql is not available yet (planned for the next step of phase 2)")
 		default:
 			return nil, fmt.Errorf("-shell: unknown family %q (az, ps)", f)
 		}
@@ -85,8 +90,10 @@ type Service struct {
 	audit *auditLog
 	start time.Time
 
-	runAz azRunner
-	now   func() time.Time // tests set it
+	runAz  azRunner
+	runSQL sqlRunner
+	now    func() time.Time // tests set it
+	sqlTokenState
 	azLoc azLocator
 }
 
@@ -121,6 +128,27 @@ func New(cfg Config) (*Service, error) {
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("shell state folder: %w", err)
 	}
+	if cfg.Has("sql") {
+		if cfg.SQLHosts == nil {
+			hosts, err := LoadSQLHosts(os.Environ())
+			if err != nil {
+				return nil, err
+			}
+			cfg.SQLHosts = hosts
+		}
+		if len(cfg.SQLHosts) == 0 {
+			return nil, errors.New("-shell sql: no server is configured; set GOUI_SQL_<ALIAS>_SERVER (and _DATABASE, _AUTH) in the .env next to goui.exe")
+		}
+		if cfg.SQLTimeout <= 0 {
+			cfg.SQLTimeout = 60 * time.Second
+		}
+		if cfg.SQLMaxTimeout <= 0 {
+			cfg.SQLMaxTimeout = 100 * time.Second
+		}
+		if cfg.SQLReadRows <= 0 {
+			cfg.SQLReadRows = 2000
+		}
+	}
 	s := &Service{
 		cfg:   cfg,
 		ctx:   newCtxStore(filepath.Join(cfg.Dir, "ctx.json")),
@@ -128,6 +156,7 @@ func New(cfg Config) (*Service, error) {
 		start: time.Now(),
 	}
 	s.runAz = s.defaultAzRunner()
+	s.runSQL = s.defaultSQLRunner()
 	return s, nil
 }
 
@@ -156,6 +185,12 @@ func (s *Service) Describe() []string {
 				out = append(out, "shell az: ON ("+t.exe+" through cmd.exe: queries with & | < > ^ \" are refused)")
 			} else {
 				out = append(out, "shell az: ON ("+t.exe+")")
+			}
+		case "sql":
+			if exe, err := findPS(s.cfg.PSExe, s.cfg.UsePwsh); err != nil {
+				out = append(out, "shell sql: ON, but "+err.Error())
+			} else {
+				out = append(out, fmt.Sprintf("shell sql: ON, read-only SELECT through %s on: %s", exe, strings.Join(s.sqlAliases(), ", ")))
 			}
 		case "ps":
 			exe, err := findPS(s.cfg.PSExe, s.cfg.UsePwsh)
