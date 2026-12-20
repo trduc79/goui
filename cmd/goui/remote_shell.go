@@ -390,6 +390,7 @@ func cmdRemoteShell(sub string, args []string) error {
 	fs.DurationVar(&c.timeout, "timeout", 3*time.Minute, "how long to wait for the helper (it stops a command at its own -task-timeout, 2m by default)")
 	fs.IntVar(&c.module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&c.quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
+	fs.BoolVar(&cli.asJSON, "json", false, "print the helper's reply as JSON")
 	if sub != "ctx" {
 		fs.StringVar(&cli.maxBytes, "max-bytes", "", "size budget of the reply, e.g. 6k (helper default 6k, at most 256k); rows are added while they fit")
 		fs.IntVar(&cli.maxRows, "max-rows", 0, "row limit of the reply (helper default 200)")
@@ -398,7 +399,6 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.BoolVar(&cli.fullIDs, "full-ids", false, "keep GUIDs whole instead of #short ids")
 		fs.IntVar(&cli.cell, "cell", 0, "longest text cell in characters (default 160)")
 		fs.IntVar(&cli.wait, "wait", 0, "seconds to wait for the answer before the call goes on as a background job (helper default 15, at most 100); job get -wait waits for a running job")
-		fs.BoolVar(&cli.asJSON, "json", false, "print the helper's reply as JSON")
 		fs.BoolVar(&cli.asCSV, "csv", false, "print CSV")
 		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
 	}

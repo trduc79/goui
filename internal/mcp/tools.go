@@ -1318,5 +1318,6 @@ func tools(e *automation.Engine) []tool {
 		},
 	}
 	ts = append(ts, remoteEdgeTool())
+	ts = append(ts, remoteShellTools()...)
 	return ts
 }

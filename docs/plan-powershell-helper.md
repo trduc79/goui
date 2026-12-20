@@ -696,6 +696,7 @@ Deviations from the plan as written:
 - MCP tools are not added (Phase 2).
 
 ### Phase 2: ADF and SQL recipes, jobs
+Step 2d (done): the six MCP tools.
 Step 2c (done): jobs (`internal/shellx/jobs.go`), op 0x2A, `goui remote job`, `-wait` on every
 call, helper flags `-shell-wait/-shell-jobs/-shell-job-timeout/-shell-keep`.
 Step 2b (done): the sql family (`internal/shellx/sql*.go`), op 0x28 with a compact form,
@@ -718,7 +719,7 @@ installed on the development machine).
       (`job get -wait`). Deviation: no `-follow` flag on the host (`job get -wait 90` is the
       same with one round trip); results are stored as the shaped reply (256 KB / 5000 rows),
       not as the full unbounded output.
-- [ ] MCP tools.
+- [x] MCP tools (`internal/mcp/remote_shell.go`): adf, az, sql, ps, job, ctx; they run `goui remote <sub> -json`.
 - [ ] Done when `adf runs -s Failed` (50 runs) comes back in under 10 s and
       `adf acts #id` works from a short ID. `sql top` honors caps and redaction. A
       2-minute query detaches and is fetched with `job wait`.

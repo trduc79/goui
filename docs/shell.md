@@ -251,6 +251,18 @@ default (`-shell-redact`): card-like numbers (13-19 digits that pass the Luhn
 check) become `****1234` and e-mail addresses `a***@domain`. This is a safety
 net, not a guarantee.
 
+## MCP tools
+`goui mcp` offers the same operations to an AI client: `goui_remote_adf`, `goui_remote_az`,
+`goui_remote_sql`, `goui_remote_ps`, `goui_remote_job` and `goui_remote_ctx`. Each one runs
+`goui remote <sub> -json ...`, so the hub, the host-side checks and the helper's allowlists are
+exactly those of the command line, and a helper without the family answers that it does not
+serve it. The reply is the helper's columnar JSON as it is (`cols`, `rows`, `n`, `more`, `job`)
+so the model can see that more exists and should filter with `goui_remote_job` (`where`, `sort`,
+`cols`, `sum`, `from`) instead of asking for more rows. The descriptions tell the model to prefer
+recipes over free `az`, `az` over `ps`, and never to ask for customer data it does not need. The
+`goui_remote_ps` tool exists but is useless unless the person running the helper chose
+`-shell ps`; whether to expose it to an AI client at all is a compliance question (plan section 13).
+
 ## Helper flags
 | Flag | Default | Meaning |
 |---|---|---|
