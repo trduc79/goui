@@ -1,0 +1,326 @@
+//go:build windows
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"goui/internal/rdpbridge"
+	"goui/internal/shellreq"
+	"goui/internal/shellx"
+)
+
+// goui remote az | ps | ctx: shell commands run by the helper in the remote
+// session (the helper must have been started with -shell; see docs/shell.md).
+//
+//	goui remote ctx show | set rg=rg-data df=adf-prod | unset df
+//	goui remote az [options] <az arguments>        e.g. datafactory pipeline list -g @rg --factory-name @df
+//	goui remote ps [options] -c "<script>" | -f script.ps1 [-p name=value ...]
+//
+// Requests are kept as small as possible (the screen link is slow): "@rg" is a
+// context value the helper holds, "#a1b2c3d4" a short id it handed out, and the
+// reply is columns and rows with a size budget.
+
+// shellCLI holds the options of az and ps.
+type shellCLI struct {
+	maxBytes string
+	maxRows  int
+	cols     string
+	raw      bool
+	fullIDs  bool
+	cell     int
+
+	asJSON bool
+	asCSV  bool
+	out    string
+
+	query  string // az
+	list   bool   // az: print the allowlist and stop
+	script string // ps
+	file   string
+	as     string
+	params []string
+}
+
+// parseSize reads 6144, 6k, 6K, 1m.
+func parseSize(s string) (int, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return 0, nil
+	}
+	mult := 1
+	switch {
+	case strings.HasSuffix(s, "k"):
+		mult, s = 1<<10, strings.TrimSuffix(s, "k")
+	case strings.HasSuffix(s, "m"):
+		mult, s = 1<<20, strings.TrimSuffix(s, "m")
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("-max-bytes: %q is not a size (examples: 6144, 6k, 1m)", s)
+	}
+	return n * mult, nil
+}
+
+func (c shellCLI) opts() (shellreq.Opts, error) {
+	n, err := parseSize(c.maxBytes)
+	if err != nil {
+		return shellreq.Opts{}, err
+	}
+	o := shellreq.Opts{MaxBytes: n, MaxRows: c.maxRows, Raw: c.raw, FullIDs: c.fullIDs, Cell: c.cell, As: c.as}
+	if o.MaxRows < 0 || o.Cell < 0 {
+		return o, errors.New("-max-rows and -cell cannot be negative")
+	}
+	if c.cols != "" {
+		for _, col := range strings.Split(c.cols, ",") {
+			if col = strings.TrimSpace(col); col != "" {
+				o.Cols = append(o.Cols, col)
+			}
+		}
+		if len(o.Cols) > shellreq.MaxCols {
+			return o, fmt.Errorf("-cols: at most %d columns", shellreq.MaxCols)
+		}
+	}
+	return o, nil
+}
+
+// marshalArg encodes a request without HTML escaping, so "<" and "&" are one byte.
+func marshalArg(v any) (string, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+// planShellCall builds the helper call for az, ps or ctx. It checks everything
+// the host can check (the az allowlist, ctx values, sizes) so a refusal costs no
+// link time; the helper checks again.
+func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
+	render := c.renderer()
+	switch sub {
+	case "ctx":
+		req := shellreq.CtxReq{Op: shellreq.CtxShow}
+		if len(args) > 0 {
+			req.Op = args[0]
+		}
+		switch req.Op {
+		case shellreq.CtxShow:
+			if len(args) > 1 {
+				return remoteCall{}, errors.New("usage: goui remote ctx show")
+			}
+		case shellreq.CtxSet:
+			if len(args) < 2 {
+				return remoteCall{}, errors.New("usage: goui remote ctx set <key>=<value> ...   (keys: sub rg df sql db tz, or any name of your own)")
+			}
+			req.KV = map[string]string{}
+			for _, a := range args[1:] {
+				k, v, ok := strings.Cut(a, "=")
+				if !ok {
+					return remoteCall{}, fmt.Errorf("ctx set: %q is not key=value", a)
+				}
+				req.KV[k] = v
+			}
+			if err := shellx.CheckCtxKV(req.KV); err != nil {
+				return remoteCall{}, err
+			}
+		case shellreq.CtxUnset:
+			if len(args) < 2 {
+				return remoteCall{}, errors.New("usage: goui remote ctx unset <key> ...")
+			}
+			req.Keys = args[1:]
+		default:
+			return remoteCall{}, fmt.Errorf("ctx: unknown action %q (show, set, unset)", req.Op)
+		}
+		arg, err := marshalArg(req)
+		return remoteCall{op: rdpbridge.ExecCtx, arg: arg, render: render}, err
+
+	case "az":
+		if len(args) == 0 {
+			return remoteCall{}, errors.New("usage: goui remote az [options] <az arguments>   e.g. goui remote az datafactory pipeline list -g @rg --factory-name @df   (goui remote az -list shows what is allowed)")
+		}
+		opts, err := c.opts()
+		if err != nil {
+			return remoteCall{}, err
+		}
+		opts.As = "" // not an az option
+		check := append([]string(nil), args...)
+		if c.query != "" {
+			check = append(check, "--query", c.query)
+		}
+		if err := shellx.CheckAz(check); err != nil {
+			return remoteCall{}, err
+		}
+		arg, err := marshalArg(shellreq.AzReq{Args: args, Query: c.query, Opts: opts})
+		return remoteCall{op: rdpbridge.ExecAz, arg: arg, render: render}, err
+
+	case "ps":
+		if len(args) > 0 {
+			return remoteCall{}, fmt.Errorf("ps: unexpected argument %q (give the script with -c or -f)", args[0])
+		}
+		script := c.script
+		if c.file != "" {
+			if script != "" {
+				return remoteCall{}, errors.New("ps: give -c or -f, not both")
+			}
+			b, err := os.ReadFile(c.file)
+			if err != nil {
+				return remoteCall{}, err
+			}
+			if !utf8.Valid(b) {
+				return remoteCall{}, fmt.Errorf("ps: %s is not UTF-8", c.file)
+			}
+			script = string(b)
+		}
+		if strings.TrimSpace(script) == "" {
+			return remoteCall{}, errors.New("usage: goui remote ps -c \"<script>\"  or  -f script.ps1  [-p name=value ...] [-as text|table|json]")
+		}
+		if len(script) > shellreq.MaxScript {
+			return remoteCall{}, fmt.Errorf("ps: the script is %d bytes; the limit is %d", len(script), shellreq.MaxScript)
+		}
+		opts, err := c.opts()
+		if err != nil {
+			return remoteCall{}, err
+		}
+		switch opts.As {
+		case "", shellreq.AsText, shellreq.AsTable, shellreq.AsJSON:
+		default:
+			return remoteCall{}, fmt.Errorf("-as must be text, table or json, not %q", opts.As)
+		}
+		req := shellreq.PSReq{Script: script, Opts: opts}
+		for _, p := range c.params {
+			k, v, ok := strings.Cut(p, "=")
+			if !ok || k == "" {
+				return remoteCall{}, fmt.Errorf("-p wants name=value, got %q", p)
+			}
+			if req.Params == nil {
+				req.Params = map[string]string{}
+			}
+			req.Params[k] = v
+		}
+		arg, err := marshalArg(req)
+		return remoteCall{op: rdpbridge.ExecPS, arg: arg, render: render}, err
+	}
+	return remoteCall{}, fmt.Errorf("unknown shell command %q", sub)
+}
+
+// renderer prints a reply as a table, CSV or JSON, to stdout or to the -o file,
+// with a one-line summary on stderr.
+func (c shellCLI) renderer() func(res []byte, session uintptr) error {
+	return func(res []byte, _ uintptr) error {
+		if c.asJSON {
+			var v any
+			if err := json.Unmarshal(res, &v); err != nil {
+				return err
+			}
+			return printJSON(v)
+		}
+		view, err := shellx.ParseReply(res)
+		if err != nil {
+			return err
+		}
+		w := os.Stdout
+		if c.out != "" {
+			f, err := os.OpenFile(c.out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			w = f
+		}
+		if c.asCSV {
+			err = view.WriteCSV(w)
+		} else {
+			err = view.WriteTable(w)
+		}
+		if err != nil {
+			return err
+		}
+		note := view.Summary()
+		if c.out != "" {
+			note += " -> " + c.out
+		}
+		fmt.Fprintln(os.Stderr, note)
+		return nil
+	}
+}
+
+// requestPreview says how big the request is on the link and about how long it
+// takes to type, so tuning a command is a matter of reading one line.
+func requestPreview(call remoteCall, typeDelay time.Duration) string {
+	wire := len(rdpbridge.Pack(rdpbridge.Exec{ID: 1, Op: call.op, Arg: call.arg}.Encode()))
+	// Typed as base32 (5 bits a character) inside a frame of about 20 bytes more.
+	chars := ((wire+20)*8 + 4) / 5
+	return fmt.Sprintf("goui: request %d bytes on the link (JSON %d), about %.1fs of typing", wire, len(call.arg), float64(chars)*typeDelay.Seconds())
+}
+
+func cmdRemoteShell(sub string, args []string) error {
+	fs := newFlagSet("remote " + sub)
+	var cli shellCLI
+	var c remoteConn
+	var stopKey string
+	fs.BoolVar(&c.direct, "direct", false, "connect to the helper from this process instead of through the hub (no session reuse)")
+	fs.BoolVar(&c.showStats, "stats", true, "print the request size and a performance summary")
+	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop goui at once")
+	fs.DurationVar(&c.typeDelay, "type-delay", 8*time.Millisecond, "pause after each character typed into the session")
+	fs.Uint64Var(&c.hwnd, "hwnd", 0, "remote desktop session window (default: first visible session)")
+	fs.DurationVar(&c.timeout, "timeout", 3*time.Minute, "how long to wait for the helper (it stops a command at its own -task-timeout, 2m by default)")
+	fs.IntVar(&c.module, "module", defaultCodeModule, "code module size in px; must match the helper")
+	fs.IntVar(&c.quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
+	if sub != "ctx" {
+		fs.StringVar(&cli.maxBytes, "max-bytes", "", "size budget of the reply, e.g. 6k (helper default 6k, at most 256k); rows are added while they fit")
+		fs.IntVar(&cli.maxRows, "max-rows", 0, "row limit of the reply (helper default 200)")
+		fs.StringVar(&cli.cols, "cols", "", "only these columns, comma separated, in this order")
+		fs.BoolVar(&cli.raw, "raw", false, "do not shorten times, ids or long text")
+		fs.BoolVar(&cli.fullIDs, "full-ids", false, "keep GUIDs whole instead of #short ids")
+		fs.IntVar(&cli.cell, "cell", 0, "longest text cell in characters (default 160)")
+		fs.BoolVar(&cli.asJSON, "json", false, "print the helper's reply as JSON")
+		fs.BoolVar(&cli.asCSV, "csv", false, "print CSV")
+		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
+	}
+	if sub == "az" {
+		fs.StringVar(&cli.query, "query", "", "JMESPath query run by az on the remote, to return only what you need (the cheapest way to save bytes)")
+		fs.BoolVar(&cli.list, "list", false, "print the az commands the helper allows and stop")
+	}
+	if sub == "ps" {
+		fs.StringVar(&cli.script, "c", "", "the PowerShell script to run")
+		fs.StringVar(&cli.file, "f", "", "run the script in this file (UTF-8)")
+		fs.StringVar(&cli.as, "as", "", "how the output comes back: text (default), table (objects as columns) or json")
+		fs.Func("p", "a parameter, name=value; the script reads it as $P.name; repeatable", func(v string) error {
+			cli.params = append(cli.params, v)
+			return nil
+		})
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if cli.list {
+		for _, l := range shellx.AzAllowList() {
+			fmt.Println(l)
+		}
+		return nil
+	}
+	stopVK, err := parseStopKey(stopKey)
+	if err != nil {
+		return err
+	}
+	c.stopVK = stopVK
+	call, err := planShellCall(sub, fs.Args(), cli)
+	if err != nil {
+		return err
+	}
+	if c.showStats {
+		fmt.Fprintln(os.Stderr, requestPreview(call, c.typeDelay))
+	}
+	return executeRemote(call, c)
+}

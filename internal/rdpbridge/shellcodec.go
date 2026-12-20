@@ -1,0 +1,364 @@
+package rdpbridge
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"reflect"
+	"regexp"
+	"sort"
+
+	"goui/internal/shellreq"
+)
+
+// Compact requests for the shell operations (see argcodec.go for the idea): the
+// Azure CLI words that make up an ADF exploration, the context keys and the
+// options become one byte each. A typed byte costs about 15-25 ms over the link,
+// so "az datafactory pipeline-run query-by-factory -g @rg --factory-name @df" goes
+// from about 100 bytes of JSON to about 10.
+//
+// Layout of the options block that starts az requests:
+//
+//	flags  byte  0x01 max_bytes, 0x02 max_rows, 0x04 raw, 0x08 full_ids,
+//	             0x10 cols, 0x20 cell, 0x40 as
+//	then, in that order, for each flag set: uvarint max_bytes, uvarint max_rows,
+//	(nothing for raw / full_ids), uvarint count + strings, uvarint cell, one byte
+//	(1 text, 2 table, 3 json).
+//
+// az:  options, query (string), uvarint token count, tokens
+// ctx: op byte (1 show, 2 set, 3 unset), uvarint count, items
+//
+// An az token is a code 1..len(cAzWords) from cAzWords, 0xFD + a key byte for
+// "@<well-known key>", 0xFE + 4 bytes for "#<8 hex>", or 0xFF + string.
+
+// cAzWords are the az words the ADF/SQL exploration uses most. Append only: a
+// word's position is its code, and both ends must agree. At most 252 entries.
+var cAzWords = []string{
+	// groups and sub-groups
+	"datafactory", "pipeline", "pipeline-run", "activity-run", "trigger", "trigger-run", "dataset",
+	"linked-service", "integration-runtime", "data-flow", "account", "group", "resource", "monitor",
+	"activity-log", "sql", "server", "db", "storage", "version",
+	// verbs
+	"list", "show", "query-by-factory", "query-by-pipeline-run", "get-status", "get-monitoring-data",
+	// flags
+	"--resource-group", "-g", "--factory-name", "--name", "-n", "--pipeline-name", "--run-id",
+	"--last-updated-after", "--last-updated-before", "--filters", "--query", "--subscription", "--top",
+	"--resource-type", "--server", "--trigger-name", "--dataset-name", "--linked-service-name",
+	"--integration-runtime-name",
+	// filter and status values
+	"operand=Status", "operator=Equals", "values=Failed", "values=Succeeded", "values=InProgress",
+	"operand=PipelineName", "operand=TriggerName", "operator=In", "Failed", "Succeeded", "InProgress",
+	"Cancelled", "Queued",
+	// the most common projection
+	"[].name",
+}
+
+const (
+	azTokCtx     = 0xFD
+	azTokShortID = 0xFE
+	azTokLiteral = 0xFF
+)
+
+const (
+	optMaxBytes = 1 << iota
+	optMaxRows
+	optRaw
+	optFullIDs
+	optCols
+	optCell
+	optAs
+)
+
+var shortIDTokenRe = regexp.MustCompile(`^#[0-9a-f]{8}$`)
+
+func asCode(as string) (byte, bool) {
+	switch as {
+	case "":
+		return 0, true
+	case shellreq.AsText:
+		return 1, true
+	case shellreq.AsTable:
+		return 2, true
+	case shellreq.AsJSON:
+		return 3, true
+	}
+	return 0, false
+}
+
+func asFromCode(c byte) (string, bool) {
+	switch c {
+	case 1:
+		return shellreq.AsText, true
+	case 2:
+		return shellreq.AsTable, true
+	case 3:
+		return shellreq.AsJSON, true
+	}
+	return "", false
+}
+
+// appendOpts writes the options block; it reports false for options it cannot hold.
+func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
+	if o.MaxBytes < 0 || o.MaxRows < 0 || o.Cell < 0 || len(o.Cols) > shellreq.MaxCols {
+		return nil, false
+	}
+	ac, ok := asCode(o.As)
+	if !ok {
+		return nil, false
+	}
+	var flags byte
+	if o.MaxBytes > 0 {
+		flags |= optMaxBytes
+	}
+	if o.MaxRows > 0 {
+		flags |= optMaxRows
+	}
+	if o.Raw {
+		flags |= optRaw
+	}
+	if o.FullIDs {
+		flags |= optFullIDs
+	}
+	if len(o.Cols) > 0 {
+		flags |= optCols
+	}
+	if o.Cell > 0 {
+		flags |= optCell
+	}
+	if ac != 0 {
+		flags |= optAs
+	}
+	b = append(b, flags)
+	if flags&optMaxBytes != 0 {
+		b = binary.AppendUvarint(b, uint64(o.MaxBytes))
+	}
+	if flags&optMaxRows != 0 {
+		b = binary.AppendUvarint(b, uint64(o.MaxRows))
+	}
+	if flags&optCols != 0 {
+		b = binary.AppendUvarint(b, uint64(len(o.Cols)))
+		for _, c := range o.Cols {
+			b = appendStr(b, c)
+		}
+	}
+	if flags&optCell != 0 {
+		b = binary.AppendUvarint(b, uint64(o.Cell))
+	}
+	if flags&optAs != 0 {
+		b = append(b, ac)
+	}
+	return b, true
+}
+
+func (r *reader) opts() shellreq.Opts {
+	var o shellreq.Opts
+	flags, _ := r.byte()
+	if flags&optMaxBytes != 0 {
+		o.MaxBytes = int(r.uvarint())
+	}
+	if flags&optMaxRows != 0 {
+		o.MaxRows = int(r.uvarint())
+	}
+	o.Raw = flags&optRaw != 0
+	o.FullIDs = flags&optFullIDs != 0
+	if flags&optCols != 0 {
+		n := r.uvarint()
+		if n > shellreq.MaxCols {
+			r.fail()
+			return o
+		}
+		for i := uint64(0); i < n; i++ {
+			o.Cols = append(o.Cols, r.str())
+		}
+	}
+	if flags&optCell != 0 {
+		o.Cell = int(r.uvarint())
+	}
+	if flags&optAs != 0 {
+		c, _ := r.byte()
+		as, ok := asFromCode(c)
+		if !ok {
+			r.fail()
+		}
+		o.As = as
+	}
+	return o
+}
+
+// encodeAz returns the compact form of an az request, or false when it has none.
+func encodeAz(arg string) ([]byte, bool) {
+	var a shellreq.AzReq
+	if strictUnmarshal(arg, &a) != nil || len(a.Args) > shellreq.MaxTokens {
+		return nil, false
+	}
+	b, ok := appendOpts(nil, a.Opts)
+	if !ok {
+		return nil, false
+	}
+	b = appendStr(b, a.Query)
+	b = binary.AppendUvarint(b, uint64(len(a.Args)))
+	for _, tok := range a.Args {
+		b = appendAzToken(b, tok)
+	}
+	return b, true
+}
+
+func appendAzToken(b []byte, tok string) []byte {
+	for i, w := range cAzWords {
+		if w == tok {
+			return append(b, byte(i+1))
+		}
+	}
+	if len(tok) > 1 && tok[0] == '@' {
+		for i, k := range shellreq.CtxKeys {
+			if tok[1:] == k {
+				return append(b, azTokCtx, byte(i+1))
+			}
+		}
+	}
+	if shortIDTokenRe.MatchString(tok) {
+		raw, _ := hex.DecodeString(tok[1:])
+		return append(append(b, azTokShortID), raw...)
+	}
+	return appendStr(append(b, azTokLiteral), tok)
+}
+
+func (r *reader) azToken() string {
+	c, ok := r.byte()
+	if !ok {
+		return ""
+	}
+	switch {
+	case c == azTokLiteral:
+		return r.str()
+	case c == azTokCtx:
+		k, _ := r.byte()
+		if k == 0 || int(k) > len(shellreq.CtxKeys) {
+			r.fail()
+			return ""
+		}
+		return "@" + shellreq.CtxKeys[k-1]
+	case c == azTokShortID:
+		if len(r.b) < 4 {
+			r.fail()
+			return ""
+		}
+		s := "#" + hex.EncodeToString(r.b[:4])
+		r.b = r.b[4:]
+		return s
+	case c >= 1 && int(c) <= len(cAzWords):
+		return cAzWords[c-1]
+	}
+	r.fail()
+	return ""
+}
+
+func decodeAz(b []byte) (string, error) {
+	r := reader{b: b}
+	a := shellreq.AzReq{Opts: r.opts()}
+	a.Query = r.str()
+	n := r.uvarint()
+	if n > shellreq.MaxTokens {
+		return "", errTruncated
+	}
+	a.Args = make([]string, 0, n)
+	for i := uint64(0); i < n; i++ {
+		a.Args = append(a.Args, r.azToken())
+	}
+	if r.err != nil || len(r.b) != 0 {
+		return "", errTruncated
+	}
+	out, err := json.Marshal(a)
+	return string(out), err
+}
+
+var ctxOps = []string{shellreq.CtxShow, shellreq.CtxSet, shellreq.CtxUnset}
+
+// encodeCtx returns the compact form of a ctx request, or false.
+func encodeCtx(arg string) ([]byte, bool) {
+	var c shellreq.CtxReq
+	if strictUnmarshal(arg, &c) != nil {
+		return nil, false
+	}
+	var b []byte
+	switch c.Op {
+	case shellreq.CtxShow:
+		if len(c.KV) > 0 || len(c.Keys) > 0 {
+			return nil, false
+		}
+		b = append(b, 1, 0)
+	case shellreq.CtxSet:
+		if len(c.Keys) > 0 || len(c.KV) == 0 || len(c.KV) > 32 {
+			return nil, false
+		}
+		keys := make([]string, 0, len(c.KV))
+		for k := range c.KV {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b = append(b, 2)
+		b = binary.AppendUvarint(b, uint64(len(keys)))
+		for _, k := range keys {
+			b = appendCode(b, shellreq.CtxKeys, k)
+			b = appendStr(b, c.KV[k])
+		}
+	case shellreq.CtxUnset:
+		if len(c.KV) > 0 || len(c.Keys) == 0 || len(c.Keys) > 32 {
+			return nil, false
+		}
+		b = append(b, 3)
+		b = binary.AppendUvarint(b, uint64(len(c.Keys)))
+		for _, k := range c.Keys {
+			b = appendCode(b, shellreq.CtxKeys, k)
+		}
+	default:
+		return nil, false
+	}
+	return b, true
+}
+
+func decodeCtx(b []byte) (string, error) {
+	r := reader{b: b}
+	op, _ := r.byte()
+	n := r.uvarint()
+	if n > 32 {
+		return "", errTruncated
+	}
+	var c shellreq.CtxReq
+	switch op {
+	case 1:
+		c.Op = shellreq.CtxShow
+	case 2:
+		c.Op = shellreq.CtxSet
+		c.KV = map[string]string{}
+		for i := uint64(0); i < n; i++ {
+			k := r.code(shellreq.CtxKeys)
+			c.KV[k] = r.str()
+		}
+	case 3:
+		c.Op = shellreq.CtxUnset
+		for i := uint64(0); i < n; i++ {
+			c.Keys = append(c.Keys, r.code(shellreq.CtxKeys))
+		}
+	default:
+		return "", errTruncated
+	}
+	if r.err != nil || len(r.b) != 0 {
+		return "", errTruncated
+	}
+	out, err := json.Marshal(c)
+	return string(out), err
+}
+
+// sameShellArg reports whether two argument texts of a shell op mean the same.
+func sameShellArg(op uint8, a, b string) bool {
+	switch op {
+	case ExecAz:
+		var x, y shellreq.AzReq
+		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+	case ExecCtx:
+		var x, y shellreq.CtxReq
+		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+	}
+	return a == b
+}

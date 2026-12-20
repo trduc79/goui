@@ -181,6 +181,11 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			return rep
 		}
 		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
+		if err := checkHelperOffers(sess, req.Op); err != nil {
+			sess.Release()
+			rep.Err = err.Error()
+			return rep
+		}
 		t0 := time.Now()
 		res, err := sess.Call(ctx, req.Op, req.Arg)
 		rep.CallMs = time.Since(t0).Milliseconds()

@@ -261,6 +261,7 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 type HostSession struct {
 	pipe *MessagePipe
 	sid  string
+	hello Hello
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -334,6 +335,7 @@ func HostConnect(ctx context.Context, pipe *MessagePipe, allow func(Hello) bool)
 	s := &HostSession{
 		pipe:    pipe,
 		sid:     hello.Token,
+		hello:   hello,
 		ctx:     sctx,
 		cancel:  cancel,
 		waiters: map[uint32]chan Result{},
@@ -344,6 +346,11 @@ func HostConnect(ctx context.Context, pipe *MessagePipe, allow func(Hello) bool)
 
 // SID returns the session id bound at handshake.
 func (s *HostSession) SID() string { return s.sid }
+
+// HelperHello returns the helper's opening message: who it is and what it offers
+// (Caps). The host reads it to refuse an operation the helper was not started
+// for before typing anything.
+func (s *HostSession) HelperHello() Hello { return s.hello }
 
 // Close says goodbye to the helper, so it frees the session at once, and stops
 // the session's receive loop. The goodbye is best effort: if it cannot be
@@ -511,3 +518,10 @@ func randomToken() string {
 // Busy reports whether a command is running. The helper does not end an idle
 // session while one is, so a long app action is not cut short.
 func (e *Executor) Busy() bool { return e.running.Load() > 0 }
+
+// Has reports whether op is registered, that is, whether the helper would run it.
+func (e *Executor) Has(op uint8) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.ops[op] != nil
+}

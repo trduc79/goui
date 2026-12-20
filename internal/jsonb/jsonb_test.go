@@ -165,3 +165,35 @@ func TestSnapshotIsMuchSmaller(t *testing.T) {
 	}
 	t.Logf("indented: %d bytes -> %d bytes", len(ind), len(encInd))
 }
+
+// A duplicate table entry would waste a code and make the order matter; both
+// tables are append only, so catch a repeat when it is added.
+func TestTablesHaveNoDuplicates(t *testing.T) {
+	for name, tab := range map[string][]string{"KeyTable": KeyTable, "ValueTable": ValueTable} {
+		seen := map[string]int{}
+		for i, s := range tab {
+			if j, dup := seen[s]; dup {
+				t.Errorf("%s: %q at %d and %d", name, s, j, i)
+			}
+			seen[s] = i
+		}
+	}
+}
+
+// A shell reply (columns and rows) must survive the binary form exactly and be
+// well under its JSON size.
+func TestShellReplyRoundTrip(t *testing.T) {
+	in := []byte(`{"cols":["pipeline","status","start","s","run"],"rows":[["ingest_daily","Failed","12-19T03:12:44",184,"#a1b2c3d4"],["load_dwh","Succeeded","12-19T04:00:01",1290,"#b2c3d4e5"]],"n":2,"ms":2140}`)
+	enc, err := Encode(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Decode(enc)
+	if err != nil || string(out) != string(in) {
+		t.Fatalf("round trip: %s, %v", out, err)
+	}
+	if len(enc) >= len(in) {
+		t.Errorf("encoded %d bytes, JSON is %d", len(enc), len(in))
+	}
+	t.Logf("%d -> %d bytes", len(in), len(enc))
+}

@@ -1,0 +1,206 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"goui/internal/rdpbridge"
+	"goui/internal/shellreq"
+	"goui/internal/shellx"
+)
+
+func TestParseSize(t *testing.T) {
+	for in, want := range map[string]int{"": 0, "6144": 6144, "6k": 6 << 10, "6K": 6 << 10, "1m": 1 << 20, " 2k ": 2 << 10} {
+		if got, err := parseSize(in); err != nil || got != want {
+			t.Errorf("parseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"x", "-1", "1g", "k", "1.5k"} {
+		if _, err := parseSize(bad); err == nil {
+			t.Errorf("parseSize(%q) accepted", bad)
+		}
+	}
+}
+
+func TestPlanAz(t *testing.T) {
+	call, err := planShellCall("az", strings.Fields("datafactory pipeline list -g @rg --factory-name @df"),
+		shellCLI{query: "[].name", maxRows: 20, cols: "name, status", maxBytes: "2k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.op != rdpbridge.ExecAz {
+		t.Errorf("op = %#x", call.op)
+	}
+	var req shellreq.AzReq
+	if err := json.Unmarshal([]byte(call.arg), &req); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(req.Args, " ") != "datafactory pipeline list -g @rg --factory-name @df" || req.Query != "[].name" ||
+		req.MaxRows != 20 || req.MaxBytes != 2048 || strings.Join(req.Cols, "|") != "name|status" || req.As != "" {
+		t.Errorf("request = %+v", req)
+	}
+	// A small request must get the compact form: that is the point of the codec.
+	wire := len(rdpbridge.Pack(rdpbridge.Exec{ID: 1, Op: call.op, Arg: call.arg}.Encode()))
+	if wire >= len(call.arg)/2 {
+		t.Errorf("request is %d bytes on the link for %d bytes of JSON", wire, len(call.arg))
+	}
+}
+
+func TestPlanAzRefusesOnTheHost(t *testing.T) {
+	for _, args := range [][]string{
+		strings.Fields("account get-access-token"),
+		strings.Fields("datafactory pipeline delete --name p"),
+		strings.Fields("group list -o tsv"),
+		{},
+	} {
+		if _, err := planShellCall("az", args, shellCLI{}); err == nil {
+			t.Errorf("%v was planned", args)
+		}
+	}
+	// The query field is checked like --query.
+	if _, err := planShellCall("az", []string{"group", "list"}, shellCLI{query: strings.Repeat("a", 600)}); err == nil {
+		t.Error("an oversized query was planned")
+	}
+	if _, err := planShellCall("az", []string{"group", "list"}, shellCLI{maxBytes: "lots"}); err == nil {
+		t.Error("a bad -max-bytes was planned")
+	}
+}
+
+func TestPlanCtx(t *testing.T) {
+	call, err := planShellCall("ctx", []string{"set", "rg=rg-data", "df=adf-prod"}, shellCLI{})
+	if err != nil || call.op != rdpbridge.ExecCtx {
+		t.Fatalf("set: %v", err)
+	}
+	var req shellreq.CtxReq
+	_ = json.Unmarshal([]byte(call.arg), &req)
+	if req.Op != "set" || req.KV["rg"] != "rg-data" || req.KV["df"] != "adf-prod" {
+		t.Errorf("set request = %+v", req)
+	}
+	call, err = planShellCall("ctx", nil, shellCLI{})
+	if err != nil || call.arg != `{"op":"show"}` {
+		t.Errorf("show = %q, %v", call.arg, err)
+	}
+	call, _ = planShellCall("ctx", []string{"unset", "df", "x"}, shellCLI{})
+	if call.arg != `{"op":"unset","keys":["df","x"]}` {
+		t.Errorf("unset = %q", call.arg)
+	}
+	for _, args := range [][]string{{"set"}, {"set", "rg"}, {"set", "rg=a;b"}, {"set", "Bad=x"}, {"unset"}, {"drop"}, {"show", "x"}} {
+		if _, err := planShellCall("ctx", args, shellCLI{}); err == nil {
+			t.Errorf("ctx %v was planned", args)
+		}
+	}
+}
+
+func TestPlanPS(t *testing.T) {
+	call, err := planShellCall("ps", nil, shellCLI{script: "Get-Service | ? Name -like $P.n", as: "table", params: []string{"n=win*", "x=a=b"}})
+	if err != nil || call.op != rdpbridge.ExecPS {
+		t.Fatalf("plan: %v", err)
+	}
+	var req shellreq.PSReq
+	if err := json.Unmarshal([]byte(call.arg), &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Script != "Get-Service | ? Name -like $P.n" || req.As != "table" || req.Params["n"] != "win*" || req.Params["x"] != "a=b" {
+		t.Errorf("request = %+v", req)
+	}
+	if strings.Contains(call.arg, `\u003c`) || strings.Contains(call.arg, `\u0026`) {
+		t.Errorf("the request is HTML escaped: %s", call.arg)
+	}
+
+	file := filepath.Join(t.TempDir(), "s.ps1")
+	if err := os.WriteFile(file, []byte("Get-Date"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call, err = planShellCall("ps", nil, shellCLI{file: file})
+	if err != nil || !strings.Contains(call.arg, "Get-Date") {
+		t.Errorf("-f: %q, %v", call.arg, err)
+	}
+	if err := os.WriteFile(file, []byte{0xff, 0xfe, 0x00}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := planShellCall("ps", nil, shellCLI{file: file}); err == nil {
+		t.Error("a non-UTF-8 file was planned")
+	}
+	for name, cli := range map[string]shellCLI{
+		"nothing":     {},
+		"both":        {script: "1", file: file},
+		"bad as":      {script: "1", as: "xml"},
+		"bad param":   {script: "1", params: []string{"novalue"}},
+		"huge script": {script: strings.Repeat("a", shellreq.MaxScript+1)},
+		"missing":     {file: file + ".nope"},
+	} {
+		if _, err := planShellCall("ps", nil, cli); err == nil {
+			t.Errorf("%s: planned", name)
+		}
+	}
+	if _, err := planShellCall("ps", []string{"stray"}, shellCLI{script: "1"}); err == nil {
+		t.Error("a stray argument was ignored")
+	}
+}
+
+func TestRequestPreview(t *testing.T) {
+	call, _ := planShellCall("az", strings.Fields("datafactory pipeline list -g @rg --factory-name @df"), shellCLI{})
+	line := requestPreview(call, 8*time.Millisecond)
+	if !strings.Contains(line, "bytes on the link") || !strings.Contains(line, "typing") {
+		t.Errorf("preview = %q", line)
+	}
+}
+
+func TestShellOpsNeedTheHelpersCapability(t *testing.T) {
+	// The hub and the direct path both call checkHelperOffers; the rule itself:
+	if !rdpbridge.IsShellOp(rdpbridge.ExecAz) || rdpbridge.IsShellOp(rdpbridge.ExecTeams) {
+		t.Fatal("IsShellOp is wrong")
+	}
+	if !strings.Contains(errShellNotOffered.Error(), "-shell") {
+		t.Errorf("unhelpful message: %v", errShellNotOffered)
+	}
+}
+
+// The helper registers shell operations only for the families it was started
+// with; everything else stays refused by the executor.
+func TestHelperRegistersOnlyTheFamiliesSwitchedOn(t *testing.T) {
+	t.Cleanup(func() { shellSvc = nil })
+	shell := []uint8{rdpbridge.ExecAz, rdpbridge.ExecPS, rdpbridge.ExecCtx}
+	has := func(e *rdpbridge.Executor) (out [3]bool) {
+		for i, op := range shell {
+			out[i] = e.Has(op)
+		}
+		return
+	}
+
+	shellSvc = nil
+	if got := has(helperExecutor()); got != [3]bool{} {
+		t.Errorf("without -shell: az/ps/ctx registered = %v", got)
+	}
+	if !helperExecutor().Has(rdpbridge.ExecLinkPing) {
+		t.Error("the ordinary operations are gone")
+	}
+
+	cfg := shellx.Config{Dir: t.TempDir(), Audit: "off"}
+	for families, want := range map[string][3]bool{
+		"az":    {true, false, true},
+		"ps":    {false, true, true},
+		"az,ps": {true, true, true},
+	} {
+		shellSvc = nil
+		if err := setupShell(families, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := has(helperExecutor()); got != want {
+			t.Errorf("-shell %s: az/ps/ctx registered = %v, want %v", families, got, want)
+		}
+	}
+	shellSvc = nil
+	if err := setupShell("", cfg); err != nil || shellSvc != nil {
+		t.Errorf("an empty -shell must leave the shell off: %v", err)
+	}
+	if err := setupShell("adf", cfg); err == nil {
+		t.Error("-shell adf accepted before it exists")
+	}
+}

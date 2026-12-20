@@ -29,4 +29,30 @@ const (
 	// hub, which is started when it is not running. Argument: JSON {plugin, args}.
 	ExecPlugin uint8 = 0x25
 	ExecEdge uint8 = 0x25
+
+	// The shell operations exist on a helper only when it was started with -shell
+	// (see docs/plan-powershell-helper.md). 0x28 (SQL), 0x29 (recipes) and 0x2A
+	// (jobs) are reserved for the next phases.
+
+	// ExecPS runs one PowerShell script as the helper's user. Argument: JSON
+	// shellreq.PSReq. High risk: only with -shell ps.
+	ExecPS uint8 = 0x26
+	// ExecAz runs one read-only Azure CLI command from the helper's allowlist.
+	// Argument: JSON shellreq.AzReq (compact form available).
+	ExecAz uint8 = 0x27
+	// ExecCtx shows or changes the helper's context values (subscription, resource
+	// group, data factory...). Argument: JSON shellreq.CtxReq (compact form available).
+	ExecCtx uint8 = 0x2B
 )
+
+// IsShellOp reports whether op belongs to the shell family of operations.
+func IsShellOp(op uint8) bool {
+	switch op {
+	case ExecPS, ExecAz, ExecCtx:
+		return true
+	}
+	return false
+}
+
+// HelloCapShell is the Hello.Caps bit a helper sets when it serves shell operations.
+const HelloCapShell uint16 = 2

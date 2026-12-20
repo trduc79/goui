@@ -1,0 +1,186 @@
+# Shell commands: Azure CLI and PowerShell in the remote session
+
+The helper can run the Azure CLI (read-only) and, if you switch it on, PowerShell
+in the remote session, and send back small, structured results over the screen
+link. The main use is exploring **Azure Data Factory** (pipelines, runs, activity
+runs, triggers, linked services) with `az`. The design and the phases still to
+come (ADF and SQL recipes, background jobs, a script cache) are in
+[plan-powershell-helper.md](plan-powershell-helper.md).
+
+```
+# on the remote, in the session where az is logged in
+goui helper serve -shell az                 # read-only Azure CLI
+goui helper serve -shell az,ps              # ... and free PowerShell scripts (high risk, below)
+
+# on the host
+goui remote ctx set rg=rg-data df=adf-prod
+goui remote az datafactory pipeline list -g @rg --factory-name @df --query "[].name"
+goui remote ps -c "Get-Service | Where-Object Status -eq Running | Select-Object -First 5 Name,Status" -as table
+```
+`GOUI_SHELL=az` in the `.env` next to `goui.exe` does the same as `-shell az`
+(the flag wins).
+
+## Why it looks the way it does
+The link types text into the remote at about 60-80 bytes a second and reads
+results from screen codes at a few hundred bytes a second. So:
+
+- **Requests are tiny.** The helper keeps *context* (`@rg`, `@df`, `@sub`...), so
+  you do not send the resource group and factory name with every call. Common az
+  words become one byte each. A `datafactory pipeline list` request is **12
+  bytes** on the link instead of 76 of JSON.
+- **Replies are columns and rows with a budget.** Keys appear once, times, ids
+  and long text are shortened, and rows are added only while they fit the budget
+  (6 KB and 200 rows by default). Measured with the real code on 50 synthetic ADF
+  runs: az prints **41,911 bytes**; the reply is **782 bytes** on the link with
+  the useful columns picked.
+- **Use `--query`.** A JMESPath query runs *inside* az on the remote, so only
+  what you ask for is ever returned. It is the cheapest saving there is.
+
+`goui remote az` and `ps` print the size of each request on stderr ("request 12
+bytes on the link (JSON 76), about 0.4s of typing") so you can see what a command
+costs.
+
+## Context
+```
+goui remote ctx show
+goui remote ctx set rg=rg-data df=adf-prod sub="My Subscription"
+goui remote ctx unset df
+```
+Kept on the remote in `~/goui/shell/ctx.json`, so they survive a helper restart.
+`sub`, `rg`, `df`, `sql`, `db` and `tz` are the well-known keys (`sql`, `db` and
+`tz` are stored now and used by later phases); any other name made of lower-case
+letters, digits and `_` is your own variable. In an az argument, `@name` is
+replaced by its value (in a whole word or after `=`). `sub` is also added as
+`--subscription` to every az call that accepts it, unless the call has its own.
+Values may contain letters, digits, space and `_ . ( ) / + : , -` (at most 128,
+first character a letter or digit).
+
+**Short ids.** A GUID in a reply (a pipeline run id) is shown as `#a1b2c3d4`; the
+helper remembers the full id (the last 5,000) and expands it when you use it:
+
+```
+goui remote az datafactory pipeline-run show -g @rg --factory-name @df --run-id #a1b2c3d4
+```
+If two ids share the first 8 characters the later one is shown longer; a prefix
+that matches more than one id is refused. `-full-ids` keeps GUIDs whole.
+
+## `goui remote az`
+```
+goui remote az [options] <az arguments>      # options come first
+goui remote az -list                          # the commands the helper allows
+```
+| Option | Meaning |
+|---|---|
+| `-query <jmespath>` | run this query in az (same as `--query` in the arguments) |
+| `-max-bytes 6k`, `-max-rows 200` | size budget of the reply (helper default 6 KB / 200 rows, hard limit 256 KB / 5000 rows) |
+| `-cols a,b` | only these columns, in this order (names match without regard to case) |
+| `-raw` | no shortening of times, ids or long text |
+| `-full-ids`, `-cell N` | keep GUIDs whole; longest text cell (default 160) |
+| `-json`, `-csv`, `-o file` | print the reply as JSON or CSV; write to a file |
+| `-timeout`, `-direct`, `-stats`, `-type-delay` | as for the other `goui remote` commands |
+
+**Allowed:** `version`, `account show|list`, `group list|show`, `resource
+list|show`, `datafactory list|show`, `datafactory pipeline list|show`,
+`pipeline-run show|query-by-factory`, `activity-run query-by-pipeline-run`,
+`trigger list|show|query-by-factory`, `trigger-run query-by-factory`, `dataset`,
+`linked-service` and `data-flow` `list|show`, `integration-runtime
+list|show|get-status|get-monitoring-data`, `monitor activity-log list`, `sql
+server|db list|show`, `storage account list|show`. `goui remote az -list` is the
+authoritative list.
+
+**Refused, by the host before anything is typed and again by the helper:**
+- anything not on the list, and every write verb (`create`, `update`, `delete`,
+  `start`, `stop`, `cancel`, `create-run`, `set`...);
+- `rest`, `login`, `logout`, `configure`, `extension`, `keyvault`, `ad`, `role`;
+- any command word or flag name containing `key`, `keys`, `secret`, `token`,
+  `credential`, `password`, `sas`, `connection-string` (so `get-access-token`,
+  `list-keys`, `generate-sas` are out);
+- the flags `-o/--output` (the helper owns the format), `--debug`, `--verbose`,
+  `--help`, `--yes`, `--no-wait`;
+- an argument that starts with `@` unless it is a context value (az would read a
+  file); control characters; more than 64 arguments.
+
+The output of az is always JSON. An array of objects becomes columns (in the
+order of the objects, or of your `--query` projection), a single object becomes
+`key`/`value` rows, `{"value":[...]}` is unwrapped.
+
+az is started as its own Python (`<CLI2>\python.exe -IBm azure.cli`), **not**
+through `az.cmd` and cmd.exe, so a JMESPath query with quotes or `|` arrives
+intact. An install without that layout falls back to cmd.exe and then refuses
+arguments containing `& | < > ^ % " ` !`. Telemetry, colour and the "install this
+extension?" prompt are switched off (a missing `datafactory` extension is an
+error that says how to add it).
+
+## `goui remote ps` (free PowerShell, high risk)
+```
+goui remote ps -c "<script>" [-p name=value ...] [-as text|table|json] [options]
+goui remote ps -f script.ps1 ...
+```
+`-as text` (default) returns what a console would print; `table` returns objects
+as columns (the helper runs `ConvertTo-Csv`); `json` uses `ConvertTo-Json`.
+Parameters reach the script as `$P.name` through an environment variable, **never
+pasted into the script text**, so a value cannot inject code. Names are
+lower-case letters, digits and `_`. The script is run from a private temp file
+(deleted afterwards) with `-NoProfile -NonInteractive -ExecutionPolicy Bypass`;
+if group policy still refuses script files the helper retries with
+`-EncodedCommand` (scripts up to about 10 KB; the command line limit).
+
+**There is no safe subset of PowerShell.** Whoever holds the link key can run
+anything the remote user can. So the family is opt-in (`-shell ps`), prints a
+warning at start, **switches itself off 60 minutes after the helper starts**
+(`-shell-ps-ttl`, 0 = never), and every call is in the audit log. Options:
+`-shell-ps-clm` runs scripts in ConstrainedLanguage mode; `-shell-pwsh` or
+`-shell-exe <path>` choose pwsh 7 or another PowerShell. Output is masked by
+default (`-shell-redact`): card-like numbers (13-19 digits that pass the Luhn
+check) become `****1234` and e-mail addresses `a***@domain`. This is a safety
+net, not a guarantee.
+
+## Helper flags
+| Flag | Default | Meaning |
+|---|---|---|
+| `-shell az,ps` | none (env `GOUI_SHELL`) | families to serve; `adf` and `sql` are planned and refused for now |
+| `-az-exe <path>` | PATH | path of `az.cmd` (or `az`) |
+| `-shell-exe <path>`, `-shell-pwsh` | powershell.exe | the PowerShell for `ps` |
+| `-shell-max-bytes`, `-shell-max-rows` | 6144, 200 | default reply budget |
+| `-shell-ps-ttl` | 60m | `ps` switches off this long after start (0 = never) |
+| `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |
+| `-shell-audit hash\|full\|off` | hash | what the audit log records |
+| `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` output |
+| `-shell-dir` | `~/goui/shell` | context, audit log, temp scripts |
+
+At start the helper logs, per family, what is on and whether az and PowerShell
+were found. The helper tells the host it serves shell commands in its hello, so a
+host talking to a helper without `-shell` (or an older build) gets *"the helper
+does not serve shell commands: start it with -shell az"* before anything is typed.
+
+## Limits and behavior to know about
+- A command that runs longer than the helper's `-task-timeout` (2 minutes by
+  default) is stopped, with its whole process tree (a Windows Job Object kills
+  `powershell.exe`, az's Python and anything they started). Raise `-task-timeout`
+  and the host's `-timeout` for slow calls. Background jobs that outlive the call
+  come with the next phase.
+- One command runs at a time; the billboard code is yellow while it does, so the
+  host does not type into a busy helper.
+- At most 8 MB of a command's output is read; an az or `-as table|json` result
+  over that is an error ("narrow it with --query"), text is cut.
+- az errors are short and secret-free: "az is not logged in on the remote (run az
+  login there)", the last three message lines otherwise, with any line that looks
+  like a credential dropped.
+- **az output is not redacted.** `linked-service show` and similar commands can
+  print connection details stored as plain text in the factory, and run reports
+  can contain user names. Use an identity with the **Reader / Data Factory
+  Reader** role on the remote, and treat the host PC's terminal as holding what
+  the remote user can see.
+
+## Audit log
+`~/goui/shell/audit.jsonl` on the remote, one line per call, rotated at 10 MB:
+```json
+{"t":"2026-12-19T03:12:44Z","op":"az","family":"az","verb":"datafactory pipeline-run query-by-factory","args_sha256":"...","exit":0,"ms":2140,"rows":50,"bytes_out":812}
+```
+It never holds results. By default arguments are only hashed (SHA-256 of the
+request JSON as the helper holds it after expanding the compact form, so a
+reviewer can recompute it from the same request); with
+`-shell-audit full` the az arguments and the script text are written too, and
+those can contain whatever was typed. Refused calls are logged with the reason.
+The helper's console log (and the billboard `-debug` lines) never show arguments
+or error text of shell calls.

@@ -53,5 +53,30 @@ chats 548 -> 436 B, read 242 -> 174 B.
 Operations: ping 0x10, snapshot 0x20, apps 0x21, act 0x22, restart 0x23,
 teams 0x24, plugin 0x25 (JSON `{plugin, args:[...], profile?}`, not table-coded; deflate handles it).
 
+### Shell operations (`shellcodec.go`, `internal/shellreq`)
+Only on a helper started with `-shell` (the helper sets bit 1 of `Hello.Caps`,
+so the host can refuse before typing). `ps` 0x26 (JSON `PSReq`, deflate only),
+`az` 0x27 (JSON `AzReq`, compact form), `ctx` 0x2B (JSON `CtxReq`, compact form);
+0x28 SQL, 0x29 recipes and 0x2A jobs are reserved for the next phases. The
+request types live in `internal/shellreq`, shared by the helper and the codec.
+
+Compact az request: an options byte (`0x01` max_bytes, `0x02` max_rows, `0x04`
+raw, `0x08` full_ids, `0x10` cols, `0x20` cell, `0x40` as; the values follow in
+that order), the query as a string, a token count, then the tokens. A token is a
+code 1..252 from `cAzWords` (az groups, verbs, common flags and filter values),
+`0xFD`+key byte for `@rg`/`@df`/... (`shellreq.CtxKeys`), `0xFE`+4 bytes for a
+short id `#a1b2c3d4`, or `0xFF`+string. Compact ctx: op byte (1 show, 2 set, 3
+unset), count, then keys (table code or `0xFF`+string) and, for set, values. Both
+are used only when the round trip is exact and shorter, like the other ops.
+Examples: `datafactory pipeline list -g @rg --factory-name @df` 76 -> 12 bytes;
+`ctx show` 13 -> 2.
+
+Shell replies are columnar JSON, carried as jsonb: `{"cols":[...],"rows":[[...]],
+"n":N,"more":true,"y":2026,"tz":"Z","ms":N}` or, for text, `{"text":...,"n":lines,
+"more":true}`. `cols`, `rows`, `n`, `more`, `ms`, `tz`, `s`, `key` and the ADF run
+states (`Succeeded`, `Failed`, `InProgress`, `Cancelled`, `Queued`, `Cancelling`)
+were appended to the jsonb tables. Measured: 50 ADF runs, az output 41,911 bytes,
+reply 782 bytes on the link (6 columns picked), request 16 bytes.
+
 The helper also trims `act` results (`compactAct`): action, matched,
 element type and name (60 runes), window (80 runes).

@@ -35,6 +35,17 @@ setvalue/key/type/text), and Teams: `status`, `chats`, `open`, `read`,
 `scroll`, `search`, `clear-search`, `snapshot`. Teams `write` (sending
 messages) is **refused by the helper**; anything else is rejected.
 
+## Shell commands (Azure CLI, PowerShell)
+Off by default. A helper started with `-shell az,ps` also serves `az` (a
+read-only allowlist of Azure CLI commands, for exploring Azure Data Factory and
+the like), `ps` (any PowerShell script; high risk, so it has a time limit,
+an optional Constrained Language mode and an audit log) and `ctx` (a small saved
+context such as `@rg` and `@df`, so requests stay short). The host checks a
+request before typing it and checks again on the helper; the helper never logs
+arguments. Results come back as small tables. Usage, sizes and limits:
+[shell.md](shell.md); design and open compliance questions:
+[plan-powershell-helper.md](plan-powershell-helper.md).
+
 ## Plugins (Edge control and others)
 `goui remote edge ...` runs edgeai inside the remote session; `goui remote plugin
 <name> ...` does the same for any plugin. The helper finds the plugin's program,
@@ -53,4 +64,9 @@ the edge allowlist, cloning an Edge profile and how to add a plugin:
   reports use counts and structure, never message text.
 - Sending anything on someone's behalf needs explicit approval; the helper has
   no write path for chat.
+- Shell commands are opt-in per helper. `az` is a positive allowlist (no
+  writes, no token or login commands, no `rest`/`extension`); `ps` is not
+  restricted and needs a compliance decision before real use (plan section 13).
+  Both run as the session's user, so use a read-only role (for ADF: Data
+  Factory Reader).
 - No IP addresses are stored in the repo (dashboard defaults to `localhost`).

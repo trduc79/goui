@@ -1,0 +1,79 @@
+// Package shellreq holds the request types of the helper's shell operations
+// (PowerShell, Azure CLI, context). Both the helper (internal/shellx) and the
+// link codec (internal/rdpbridge, which packs them into a compact form) use the
+// same definitions, so the JSON text the host builds and the text the helper
+// parses cannot drift apart. It has no dependencies.
+package shellreq
+
+// Limits shared by the host's checks and the helper's.
+const (
+	MaxScript = 100_000 // PowerShell script text, bytes
+	MaxTokens = 64      // arguments of one az command
+	MaxQuery  = 512     // az --query (JMESPath) text, bytes
+	MaxValue  = 1024    // one az argument value, bytes
+	MaxCols   = 64
+)
+
+// Output modes of a PowerShell call.
+const (
+	AsText  = "text"  // the formatted text a console would show (default)
+	AsTable = "table" // objects as CSV, sent as columns and rows
+	AsJSON  = "json"  // objects as JSON, sent as columns and rows
+)
+
+// Opts are the options every shell call may carry. A zero value means the
+// helper's default.
+type Opts struct {
+	MaxBytes int      `json:"max_bytes,omitempty"` // byte budget of the reply rows
+	MaxRows  int      `json:"max_rows,omitempty"`
+	Raw      bool     `json:"raw,omitempty"`      // do not shorten times, ids, long text
+	FullIDs  bool     `json:"full_ids,omitempty"` // keep GUIDs whole instead of #short ids
+	Cols     []string `json:"cols,omitempty"`     // only these columns, in this order
+	Cell     int      `json:"cell,omitempty"`     // longest text cell, in characters
+	As       string   `json:"as,omitempty"`       // ps: text, table or json
+}
+
+// AzReq is one Azure CLI command. Args are the words after "az": the command
+// path first, then its flags. A word may be "@name" (a context value kept by the
+// helper) or "#a1b2c3d4" (a short id the helper handed out earlier).
+type AzReq struct {
+	Args  []string `json:"args"`
+	Query string   `json:"query,omitempty"` // JMESPath, sent as --query
+	Opts
+}
+
+// PSReq is one PowerShell script. Params reach the script as $P.<name>; they are
+// never pasted into the script text.
+type PSReq struct {
+	Script string            `json:"script"`
+	Params map[string]string `json:"params,omitempty"`
+	Opts
+}
+
+// Context operations.
+const (
+	CtxShow  = "show"
+	CtxSet   = "set"
+	CtxUnset = "unset"
+)
+
+// CtxReq reads or changes the helper's context values.
+type CtxReq struct {
+	Op   string            `json:"op"`
+	KV   map[string]string `json:"kv,omitempty"`   // set
+	Keys []string          `json:"keys,omitempty"` // unset
+}
+
+// CtxKeys are the well-known context keys. Append only: the compact request form
+// sends a key as its position in this list.
+//
+//	sub  Azure subscription (id or name); added to az calls as --subscription
+//	rg   resource group
+//	df   data factory name
+//	sql  SQL alias (used by the SQL family)
+//	db   SQL database
+//	tz   display time zone
+//
+// Any other key made of lower-case letters, digits and "_" is a free variable;
+// "@key" in an az argument is replaced by its value.
+var CtxKeys = []string{"sub", "rg", "df", "sql", "db", "tz"}

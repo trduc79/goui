@@ -1,0 +1,171 @@
+package rdpbridge
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"goui/internal/shellreq"
+)
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestAzCompactRoundTrip(t *testing.T) {
+	cases := []shellreq.AzReq{
+		{Args: []string{"datafactory", "pipeline", "list", "-g", "@rg", "--factory-name", "@df"}},
+		{Args: []string{"datafactory", "pipeline-run", "show", "-g", "@rg", "--factory-name", "@df", "--run-id", "#a1b2c3d4"}},
+		{Args: []string{"datafactory", "pipeline-run", "query-by-factory", "--filters", "operand=Status", "operator=Equals", "values=Failed"},
+			Query: "value[].{p:pipelineName}", Opts: shellreq.Opts{MaxRows: 50, MaxBytes: 4096, Cols: []string{"p", "status"}, Cell: 80, Raw: true, FullIDs: true}},
+		{Args: []string{"account", "show"}},
+		{Args: []string{"group", "list", "--query", "[].name"}},
+		{Args: []string{"datafactory", "list", "--subscription", "Some Sub Name", "-g", "@myvar"}},
+		{Args: []string{"group", "list"}, Opts: shellreq.Opts{As: shellreq.AsJSON}},
+	}
+	for _, c := range cases {
+		arg := mustJSON(t, c)
+		b, ok := compactArg(ExecAz, arg)
+		if !ok {
+			t.Errorf("no compact form for %s", arg)
+			continue
+		}
+		back, err := expandArg(ExecAz, b)
+		if err != nil {
+			t.Errorf("expand %s: %v", arg, err)
+			continue
+		}
+		if !sameArg(ExecAz, back, arg) {
+			t.Errorf("round trip changed %s into %s", arg, back)
+		}
+		if len(b) >= len(arg) {
+			t.Errorf("compact form (%d) is not shorter than the JSON (%d): %s", len(b), len(arg), arg)
+		}
+		t.Logf("%3d -> %2d bytes  %s", len(arg), len(b), arg)
+	}
+}
+
+// The first request a user types after setting the context is the common case;
+// pin how small it is.
+func TestAzCompactIsTiny(t *testing.T) {
+	arg := mustJSON(t, shellreq.AzReq{Args: []string{"datafactory", "pipeline", "list", "-g", "@rg", "--factory-name", "@df"}})
+	b, ok := compactArg(ExecAz, arg)
+	if !ok || len(b) > 12 {
+		t.Fatalf("pipeline list request is %d bytes (want at most 12), ok=%v", len(b), ok)
+	}
+}
+
+func TestAzCompactAsExec(t *testing.T) {
+	arg := mustJSON(t, shellreq.AzReq{Args: []string{"group", "list"}})
+	e := Exec{ID: 7, Op: ExecAz, Arg: arg}
+	enc := e.Encode()
+	if enc[2] != ExecAz|execCompact {
+		t.Fatalf("expected the compact op byte, got %#x", enc[2])
+	}
+	got, err := DecodeExec(enc)
+	if err != nil || got.Op != ExecAz || !sameShellArg(ExecAz, got.Arg, arg) {
+		t.Fatalf("decoded %+v, %v", got, err)
+	}
+}
+
+func TestAzCompactFallsBack(t *testing.T) {
+	// An unknown field, a bad "as" and too many tokens have no compact form.
+	for _, arg := range []string{
+		`{"args":["group","list"],"surprise":1}`,
+		`{"args":["group","list"],"as":"xml"}`,
+		`{"args":["group","list"]} trailing`,
+		mustJSON(t, shellreq.AzReq{Args: make([]string, shellreq.MaxTokens+1)}),
+	} {
+		if _, ok := compactArg(ExecAz, arg); ok {
+			t.Errorf("unexpected compact form for %.60s", arg)
+		}
+	}
+}
+
+func TestAzExpandRejectsGarbage(t *testing.T) {
+	for _, b := range [][]byte{
+		nil,
+		{0x00},
+		{0x00, 0x00, 0x01},             // one token promised, none given
+		{0x00, 0x00, 0x01, 0xFD, 0x63}, // ctx key out of range
+		{0x00, 0x00, 0x01, 0xFE, 1, 2}, // short id cut off
+		{0x00, 0x00, 0x01, 0x01, 0x01}, // trailing byte
+		{0x40, 0x00, 0x00, 0x09},       // bad "as" code
+		{0x00, 0x00, 0x01, byte(len(cAzWords) + 1)}, // unknown word code
+	} {
+		if _, err := expandArg(ExecAz, b); err == nil {
+			t.Errorf("expandArg accepted % x", b)
+		}
+	}
+}
+
+func TestAzWordTable(t *testing.T) {
+	if len(cAzWords) > 0xFC {
+		t.Fatalf("cAzWords has %d entries; codes above 0xFC are reserved", len(cAzWords))
+	}
+	seen := map[string]bool{}
+	for _, w := range cAzWords {
+		if seen[w] {
+			t.Errorf("duplicate word %q", w)
+		}
+		seen[w] = true
+	}
+	// Append only: pin the first entries so a reorder is caught.
+	if cAzWords[0] != "datafactory" || cAzWords[1] != "pipeline" || cAzWords[20] != "list" {
+		t.Errorf("cAzWords was reordered: %q %q %q", cAzWords[0], cAzWords[1], cAzWords[20])
+	}
+	if shellreq.CtxKeys[0] != "sub" || shellreq.CtxKeys[1] != "rg" || shellreq.CtxKeys[2] != "df" {
+		t.Error("CtxKeys was reordered")
+	}
+}
+
+func TestCtxCompactRoundTrip(t *testing.T) {
+	cases := []shellreq.CtxReq{
+		{Op: shellreq.CtxShow},
+		{Op: shellreq.CtxSet, KV: map[string]string{"rg": "rg-data-prod", "df": "adf-prod"}},
+		{Op: shellreq.CtxSet, KV: map[string]string{"sub": "11111111-2222-3333-4444-555555555555", "myvar": "x"}},
+		{Op: shellreq.CtxUnset, Keys: []string{"df", "myvar"}},
+	}
+	for _, c := range cases {
+		arg := mustJSON(t, c)
+		b, ok := compactArg(ExecCtx, arg)
+		if !ok {
+			t.Errorf("no compact form for %s", arg)
+			continue
+		}
+		back, err := expandArg(ExecCtx, b)
+		if err != nil || !sameArg(ExecCtx, back, arg) {
+			t.Errorf("round trip of %s gave %s, %v", arg, back, err)
+		}
+		t.Logf("%3d -> %2d bytes  %s", len(arg), len(b), arg)
+	}
+	// Not compactable: an unknown op, a set with nothing to set, extra fields.
+	for _, arg := range []string{
+		`{"op":"drop"}`, `{"op":"set"}`, `{"op":"show","kv":{"a":"b"}}`, `{"op":"unset"}`,
+	} {
+		if _, ok := compactArg(ExecCtx, arg); ok {
+			t.Errorf("unexpected compact form for %s", arg)
+		}
+	}
+}
+
+func TestShellOpsAreShellOps(t *testing.T) {
+	for _, op := range []uint8{ExecPS, ExecAz, ExecCtx} {
+		if !IsShellOp(op) {
+			t.Errorf("op %#x not flagged as a shell op", op)
+		}
+	}
+	for _, op := range []uint8{ExecLinkPing, ExecTeams, ExecPlugin, ExecAppAct} {
+		if IsShellOp(op) {
+			t.Errorf("op %#x flagged as a shell op", op)
+		}
+	}
+	if !strings.Contains(mustJSON(t, shellreq.PSReq{Script: "1"}), `"script"`) {
+		t.Error("PSReq has no script field")
+	}
+}

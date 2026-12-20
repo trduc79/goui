@@ -9,6 +9,8 @@
 | [operations.md](operations.md) | Commands and flags, billboard, safe typing, emergency stop, hub, deployment |
 | [metrics-and-tuning.md](metrics-and-tuning.md) | Metrics, dashboard, test runs, performance history, tuning |
 | [testing.md](testing.md) | Unit and live tests, environment variables, how to run them |
+| [shell.md](shell.md) | **Phase 1 (implemented):** Azure CLI (read-only allowlist), PowerShell and the saved context through the helper: usage, compact results, short ids, helper flags, limits, audit log |
+| [plan-powershell-helper.md](plan-powershell-helper.md) | Plan for the shell work: Phase 1 done, SQL, ADF recipes, jobs, MCP tools, godisktalk plugin and compliance questions still open |
 
 The base project (UI Automation adapters for Slack, Teams, Windows App, mstsc,
 Storage Explorer, OneNote, plus the CLI and MCP server) is described in the

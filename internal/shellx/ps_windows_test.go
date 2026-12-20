@@ -1,0 +1,279 @@
+//go:build windows
+
+package shellx
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"goui/internal/shellreq"
+)
+
+func psArg(t *testing.T, r shellreq.PSReq) string {
+	t.Helper()
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func needPowerShell(t *testing.T) {
+	t.Helper()
+	if _, err := findPS("", false); err != nil {
+		t.Skip("powershell.exe not available")
+	}
+}
+
+func TestPSTextTableJSON(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx := context.Background()
+
+	out, err := s.PS(ctx, psArg(t, shellreq.PSReq{Script: `Write-Output "héllo wörld"; Write-Output 2`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := decodeReply(t, out)
+	if rep["text"] != "héllo wörld\n2" {
+		t.Errorf("text = %q (%s)", rep["text"], out)
+	}
+
+	out, err = s.PS(ctx, psArg(t, shellreq.PSReq{Script: `1..3 | ForEach-Object { [pscustomobject]@{ n = $_; sq = $_ * $_; name = "item, $_" } }`, Opts: shellreq.Opts{As: shellreq.AsTable}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep = decodeReply(t, out)
+	rows := rep["rows"].([]any)
+	if strings.Join(toStrings(rep["cols"]), ",") != "n,sq,name" || len(rows) != 3 || rows[2].([]any)[2] != "item, 3" {
+		t.Errorf("table = %s", out)
+	}
+
+	// JSON mode: always an array, even for one object or none.
+	out, err = s.PS(ctx, psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ a = 1; b = "x" }`, Opts: shellreq.Opts{As: shellreq.AsJSON}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep = decodeReply(t, out)
+	if strings.Join(toStrings(rep["cols"]), ",") != "a,b" || len(rep["rows"].([]any)) != 1 {
+		t.Errorf("json one object = %s", out)
+	}
+	out, err = s.PS(ctx, psArg(t, shellreq.PSReq{Script: `@()`, Opts: shellreq.Opts{As: shellreq.AsJSON}}))
+	if err != nil || decodeReply(t, out)["n"].(float64) != 0 {
+		t.Errorf("json no objects = %s, %v", out, err)
+	}
+}
+
+func toStrings(v any) []string {
+	var out []string
+	for _, x := range v.([]any) {
+		out = append(out, x.(string))
+	}
+	return out
+}
+
+// Parameters are data: a value full of PowerShell syntax must stay text.
+func TestPSParamsAreNotCode(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	hostile := `'; Write-Output pwned; $(Write-Output pwned2) #"`
+	out, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{
+		Script: `$P.name; $P.other.Length`, Params: map[string]string{"name": hostile, "other": "12345"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := decodeReply(t, out)["text"].(string); text != hostile+"\n5" {
+		t.Errorf("output = %q", text)
+	}
+	if _, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `1`, Params: map[string]string{"Bad Name": "x"}})); err == nil {
+		t.Error("a bad parameter name was accepted")
+	}
+}
+
+func TestPSErrors(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx := context.Background()
+	_, err := s.PS(ctx, psArg(t, shellreq.PSReq{Script: `throw "boom from script"`}))
+	if err == nil || !strings.Contains(err.Error(), "boom from script") || !strings.Contains(err.Error(), "exit 1") {
+		t.Errorf("throw = %v", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "At ") {
+		t.Errorf("position lines leaked into the error: %v", err)
+	}
+	_, err = s.PS(ctx, psArg(t, shellreq.PSReq{Script: `exit 7`}))
+	if err == nil || !strings.Contains(err.Error(), "exit 7") {
+		t.Errorf("exit 7 = %v", err)
+	}
+	_, err = s.PS(ctx, psArg(t, shellreq.PSReq{Script: `Get-NoSuchCommandAnywhere`}))
+	if err == nil || !strings.Contains(err.Error(), "Get-NoSuchCommandAnywhere") {
+		t.Errorf("unknown command = %v", err)
+	}
+	for name, req := range map[string]shellreq.PSReq{
+		"empty":   {Script: "  \n "},
+		"bad as":  {Script: "1", Opts: shellreq.Opts{As: "xml"}},
+		"too big": {Script: strings.Repeat("a", shellreq.MaxScript+1)},
+	} {
+		if _, err := s.PS(ctx, psArg(t, req)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestPSRedactsOutput(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	out, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `"card 4111 1111 1111 1111 mail jo@example.com"`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := decodeReply(t, out)["text"].(string); text != "card ****1111 mail j***@example.com" {
+		t.Errorf("text = %q", text)
+	}
+	off, _ := newTestService(t, "ps", func(c *Config) { c.Redact = false })
+	out, _ = off.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `"4111 1111 1111 1111"`}))
+	if !strings.Contains(string(out), "4111 1111 1111 1111") {
+		t.Errorf("redact off still masked: %s", out)
+	}
+}
+
+func TestPSTTL(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", func(c *Config) { c.PSTTL = time.Hour })
+	if _, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `1`})); err != nil {
+		t.Fatal(err)
+	}
+	s.start = time.Now().Add(-2 * time.Hour)
+	_, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `1`}))
+	if err == nil || !strings.Contains(err.Error(), "switched itself off") {
+		t.Errorf("after the TTL: %v", err)
+	}
+}
+
+func TestPSConstrainedLanguage(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", func(c *Config) { c.PSCLM = true })
+	out, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `$ExecutionContext.SessionState.LanguageMode`}))
+	if err != nil || decodeReply(t, out)["text"] != "ConstrainedLanguage" {
+		t.Errorf("language mode = %s, %v", out, err)
+	}
+}
+
+func TestPSBudgetAndTruncation(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	out, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `1..500 | ForEach-Object { "line number $_" }`, Opts: shellreq.Opts{MaxBytes: 300}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := decodeReply(t, out)
+	if rep["more"] != true || rep["n"].(float64) != 500 || len(rep["text"].(string)) > 300 {
+		t.Errorf("budget: more=%v n=%v len=%d", rep["more"], rep["n"], len(rep["text"].(string)))
+	}
+	small, _ := newTestService(t, "ps", func(c *Config) { c.CaptureMax = 1024 })
+	_, err = small.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `1..2000 | ForEach-Object { [pscustomobject]@{ a = $_ } }`, Opts: shellreq.Opts{As: shellreq.AsTable}}))
+	if err == nil || !strings.Contains(err.Error(), "printed more than") {
+		t.Errorf("capture limit on a table: %v", err)
+	}
+}
+
+// The whole process tree must die when the call is cancelled: powershell.exe
+// starts children, and az starts a Python process.
+func TestProcessTreeIsKilled(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	countPings := func() string {
+		out, _ := exec.Command("powershell.exe", "-NoProfile", "-Command",
+			`(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | Measure-Object).Count`).Output()
+		return strings.TrimSpace(string(out))
+	}
+	// Prove the child exists while the script runs, so "0 left" below means something.
+	alive := make(chan string, 1)
+	go func() {
+		time.Sleep(2500 * time.Millisecond)
+		alive <- countPings()
+	}()
+	t0 := time.Now()
+	// The child is a ping with a recognisable arguments list, started from the script.
+	_, err := s.PS(ctx, psArg(t, shellreq.PSReq{Script: `Start-Process -FilePath ping.exe -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru | Out-Null; Start-Sleep -Seconds 60`}))
+	if err == nil || !strings.Contains(err.Error(), "did not finish") {
+		t.Fatalf("cancel = %v", err)
+	}
+	if time.Since(t0) > 15*time.Second {
+		t.Errorf("the call took %v to stop", time.Since(t0))
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := <-alive; n == "0" || n == "" {
+		t.Errorf("the child ping was not running during the call (count %q): the test proves nothing", n)
+	}
+	// Any ping started by this test with "-n 60" must be gone.
+	if n := countPings(); n != "0" {
+		t.Errorf("%s ping process(es) from the cancelled script are still running", n)
+		_ = exec.Command("powershell.exe", "-NoProfile", "-Command",
+			`Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`).Run()
+	}
+}
+
+func TestPSTempFilesAreRemoved(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	if _, err := s.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `1`})); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(s.tmpDir())
+	if len(entries) != 0 {
+		t.Errorf("%d temp script(s) left behind", len(entries))
+	}
+}
+
+func TestEncodeCommandRoundTrip(t *testing.T) {
+	needPowerShell(t)
+	script := `Write-Output "ünï ✓"`
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"+script)).Output()
+	if err != nil || strings.TrimSpace(string(out)) != "ünï ✓" {
+		t.Errorf("encoded command: %q, %v", out, err)
+	}
+}
+
+func TestFindPS(t *testing.T) {
+	needPowerShell(t)
+	p, err := findPS("", false)
+	if err != nil || !strings.HasSuffix(strings.ToLower(p), "powershell.exe") {
+		t.Errorf("findPS = %q, %v", p, err)
+	}
+	if _, err := findPS(`C:\no\such\powershell.exe`, false); err == nil {
+		t.Error("a missing explicit path was accepted")
+	}
+}
+
+func TestLocateAzFindsPythonLayout(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeFile(dir+`\wbin\az.cmd`, "@echo off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(dir+`\python.exe`, "x"); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := locateAz(dir + `\wbin\az.cmd`)
+	if err != nil || tool.viaCmd || !strings.HasSuffix(tool.exe, "python.exe") || strings.Join(tool.pre, " ") != "-IBm azure.cli" {
+		t.Errorf("tool = %+v, %v", tool, err)
+	}
+	// Without the Python next to it, az.cmd is started through cmd.exe.
+	if err := os.Remove(dir + `\python.exe`); err != nil {
+		t.Fatal(err)
+	}
+	tool, err = locateAz(dir + `\wbin\az.cmd`)
+	if err != nil || !tool.viaCmd {
+		t.Errorf("fallback tool = %+v, %v", tool, err)
+	}
+	if _, err := locateAz(dir + `\nothing.cmd`); err == nil {
+		t.Error("a missing -az-exe was accepted")
+	}
+}

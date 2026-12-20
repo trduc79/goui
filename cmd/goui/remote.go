@@ -24,6 +24,7 @@ import (
 	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
+	"goui/internal/shellx"
 	"goui/internal/w32"
 )
 
@@ -56,6 +57,10 @@ var (
 
 	pluginOnce sync.Once
 	pluginReg  *plugin.Registry
+
+	// shellSvc serves the shell operations (PowerShell, Azure CLI, context) when the
+	// helper was started with -shell; nil leaves those operations unregistered.
+	shellSvc *shellx.Service
 )
 
 // registry loads the plugin manifests once: the built-in ones and the *.json
@@ -202,7 +207,62 @@ func helperExecutor() *rdpbridge.Executor {
 		}
 		return json.Marshal(compactAct(res))
 	})
+	registerShellOps(exec)
 	return exec
+}
+
+// registerShellOps adds the shell operations the helper was switched on for.
+// Nothing is registered without -shell, so the executor refuses these opcodes.
+// A failed call logs only that it failed: its message can quote what was asked
+// (resource names, script text); the audit log is the record of the calls.
+func registerShellOps(exec *rdpbridge.Executor) {
+	if shellSvc == nil {
+		return
+	}
+	reg := func(name string, op uint8, fn rdpbridge.ExecFunc) {
+		exec.Register(op, func(ctx context.Context, arg string) ([]byte, error) {
+			rdpbridge.Logf("op %s: started", name)
+			res, err := fn(ctx, arg)
+			if err != nil {
+				rdpbridge.Logf("op %s: failed", name)
+			} else {
+				rdpbridge.Logf("op %s: ok, %d bytes", name, len(res))
+			}
+			return res, err
+		})
+	}
+	cfg := shellSvc.Config()
+	if cfg.Has("az") {
+		reg("az", rdpbridge.ExecAz, shellSvc.Az)
+	}
+	if cfg.Has("ps") {
+		reg("ps", rdpbridge.ExecPS, shellSvc.PS)
+	}
+	reg("ctx", rdpbridge.ExecCtx, shellSvc.Ctx)
+}
+
+// setupShell turns -shell into a service and logs what it allows.
+func setupShell(families string, cfg shellx.Config) error {
+	fams, err := shellx.ParseFamilies(families)
+	if err != nil {
+		return err
+	}
+	if len(fams) == 0 {
+		return nil
+	}
+	cfg.Families = fams
+	svc, err := shellx.New(cfg)
+	if err != nil {
+		return err
+	}
+	shellSvc = svc
+	for _, line := range svc.Describe() {
+		rdpbridge.Logf("%s", line)
+	}
+	if svc.Config().Has("ps") {
+		rdpbridge.Logf("WARNING: the ps family lets whoever holds the link key run any PowerShell as %s in this session", os.Getenv("USERNAME"))
+	}
+	return nil
 }
 
 // cmdHelper runs inside the remote desktop session: it shows the billboard and
@@ -254,6 +314,19 @@ func cmdHelper(args []string) error {
 	fs.Func("edgeai", "path of edgeai.exe; same as -plugin-exe edge=<path>", func(v string) error { pluginExe["edge"] = v; return nil })
 	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", func(string) error { return allowPlugin("edge:eval") })
 	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", func(string) error { return allowPlugin("edge:clone") })
+	var shellFamilies string
+	var shellCfg shellx.Config
+	fs.StringVar(&shellFamilies, "shell", os.Getenv("GOUI_SHELL"), "serve shell operations for the host: a comma-separated list of az (read-only Azure CLI), ps (FREE POWERSHELL SCRIPTS, high risk); env GOUI_SHELL; default none (see docs/shell.md)")
+	fs.StringVar(&shellCfg.PSExe, "shell-exe", "", "PowerShell program for the ps family (default powershell.exe, Windows PowerShell 5.1)")
+	fs.BoolVar(&shellCfg.UsePwsh, "shell-pwsh", false, "run ps scripts with pwsh.exe (PowerShell 7) instead of powershell.exe")
+	fs.StringVar(&shellCfg.AzExe, "az-exe", "", "path of az.cmd (or az) for the az family (default: PATH)")
+	fs.IntVar(&shellCfg.MaxBytes, "shell-max-bytes", 6<<10, "default size budget of a shell reply in bytes; a call can ask for more (at most 256 KB) but the screen link carries a few hundred bytes a second")
+	fs.IntVar(&shellCfg.MaxRows, "shell-max-rows", 200, "default row limit of a shell reply")
+	fs.DurationVar(&shellCfg.PSTTL, "shell-ps-ttl", 60*time.Minute, "the ps family switches itself off this long after the helper starts (0 = never)")
+	fs.BoolVar(&shellCfg.PSCLM, "shell-ps-clm", false, "run ps scripts in PowerShell's ConstrainedLanguage mode")
+	fs.StringVar(&shellCfg.Audit, "shell-audit", "hash", "audit log of shell calls in <shell-dir>\\audit.jsonl: hash (argument hashes only), full (also the az arguments and script text) or off")
+	fs.BoolVar(&shellCfg.Redact, "shell-redact", true, "mask payment card numbers and e-mail addresses in ps output")
+	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
 	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
 	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
@@ -282,6 +355,9 @@ func cmdHelper(args []string) error {
 		pluginProfile["edge"] = v
 	}
 	logPlugins()
+	if err := setupShell(shellFamilies, shellCfg); err != nil {
+		return err
+	}
 	key, err := linkKey()
 	if err != nil {
 		return err
@@ -340,8 +416,12 @@ func cmdHelper(args []string) error {
 	if err != nil {
 		return err
 	}
+	caps := uint16(1)
+	if shellSvc != nil {
+		caps |= rdpbridge.HelloCapShell
+	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
-		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: 1, Ver: 1}, exec, params, sessionTimeout)
+		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1}, exec, params, sessionTimeout)
 }
 
 // keepBillboardFocused retakes foreground for the billboard whenever another
@@ -423,7 +503,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|paste> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|ctx|paste> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -431,6 +511,9 @@ func cmdRemote(args []string) error {
 	}
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
+	}
+	if sub == "az" || sub == "ps" || sub == "ctx" {
+		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {
 		b := make([]byte, 32)
@@ -546,24 +629,42 @@ func cmdRemote(args []string) error {
 	if err != nil {
 		return err
 	}
-	rdpbridge.SetTypeDelay(typeDelay)
-
 	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, pluginName: pluginName, pluginArgs: pluginArgs, pluginProfile: edgeProfile, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
 	if err != nil {
 		return err
 	}
-	if !direct {
+	return executeRemote(call, remoteConn{
+		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
+		module: module, quiet: quiet, timeout: timeout, typeDelay: typeDelay,
+	})
+}
+
+// remoteConn is how a host command reaches the helper: through the hub (the usual
+// way, the session is reused) or directly from this process.
+type remoteConn struct {
+	direct, showStats bool
+	stopVK            uint16
+	hwnd              uint64
+	module, quiet     int
+	timeout           time.Duration
+	typeDelay         time.Duration
+}
+
+// executeRemote sends one planned call to the helper and prints the reply.
+func executeRemote(call remoteCall, c remoteConn) error {
+	rdpbridge.SetTypeDelay(c.typeDelay)
+	if !c.direct {
 		return runViaHub(call, hubRequest{
-			TimeoutMs: int(timeout / time.Millisecond), Hwnd: hwnd, Module: module, Quiet: quiet,
-			TypeDelayMs: float64(typeDelay) / float64(time.Millisecond),
-		}, showStats)
+			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
+			TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
+		}, c.showStats)
 	}
 
 	key, err := linkKey()
 	if err != nil {
 		return err
 	}
-	session, err := findSession(uintptr(hwnd))
+	session, err := findSession(uintptr(c.hwnd))
 	if err != nil {
 		return err
 	}
@@ -572,18 +673,18 @@ func cmdRemote(args []string) error {
 		return errors.New("remote session input window not found; is the session open and not minimized?")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
 	go pauseHotkey(ctx)
-	go emergencyStop(ctx, stopVK, false)
-	params, err := rdpbridge.CodeParams(module, quiet)
+	go emergencyStop(ctx, c.stopVK, false)
+	params, err := rdpbridge.CodeParams(c.module, c.quiet)
 	if err != nil {
 		return err
 	}
 	if rec, rerr := rdpbridge.StartRecorder("host"); rerr == nil {
 		defer rec.Stop()
 	}
-	if showStats {
+	if c.showStats {
 		defer func() { fmt.Fprint(os.Stderr, rdpbridge.Stats.Report()) }()
 	}
 	sess, err := rdpbridge.ConnectHost(ctx, session, input, key, params)
@@ -591,12 +692,26 @@ func cmdRemote(args []string) error {
 		return err
 	}
 	defer sess.Close()
+	if err := checkHelperOffers(sess, call.op); err != nil {
+		return err
+	}
 	res, err := callOK(ctx, sess, call.op, call.arg)
 	if err != nil {
 		return err
 	}
 	return call.render(res, session)
 }
+
+// checkHelperOffers refuses a shell operation when the helper did not say it
+// serves them, before anything is typed for it.
+func checkHelperOffers(sess *rdpbridge.HostSession, op uint8) error {
+	if rdpbridge.IsShellOp(op) && sess.HelperHello().Caps&rdpbridge.HelloCapShell == 0 {
+		return errShellNotOffered
+	}
+	return nil
+}
+
+var errShellNotOffered = errors.New("the helper does not serve shell commands: start it with -shell az (or az,ps; see docs/shell.md); an older goui build on the remote also answers this way")
 
 // findSession returns hwnd when given, otherwise the first visible remote
 // desktop session.

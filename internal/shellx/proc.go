@@ -1,0 +1,124 @@
+package shellx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"time"
+)
+
+// procSpec describes one child process.
+type procSpec struct {
+	Exe  string
+	Args []string
+	// RawCmdLine (Windows only) replaces the command line built from Args. It is
+	// for cmd.exe, whose quoting rules differ from the usual ones.
+	RawCmdLine string
+	Env        []string // added to the helper's environment
+	Dir        string
+	MaxStdout  int // bytes kept; the rest is read and thrown away
+	MaxStderr  int // the last bytes are kept
+}
+
+type procResult struct {
+	Stdout    []byte
+	Truncated bool   // stdout was cut at MaxStdout
+	Stderr    string // the tail of stderr
+	Exit      int
+}
+
+// capWriter keeps at most max bytes (the head, or with tail set the last bytes)
+// and reports every write as complete, so the child never blocks on a full pipe.
+type capWriter struct {
+	buf       bytes.Buffer
+	max       int
+	tail      bool
+	truncated bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if w.max <= 0 {
+		return n, nil
+	}
+	if w.tail {
+		w.buf.Write(p)
+		if w.buf.Len() > w.max {
+			b := w.buf.Bytes()
+			keep := append([]byte(nil), b[len(b)-w.max:]...)
+			w.buf.Reset()
+			w.buf.Write(keep)
+			w.truncated = true
+		}
+		return n, nil
+	}
+	room := w.max - w.buf.Len()
+	if room < len(p) {
+		w.truncated = true
+		if room > 0 {
+			w.buf.Write(p[:room])
+		}
+		return n, nil
+	}
+	w.buf.Write(p)
+	return n, nil
+}
+
+// runProc runs the child to the end, or until ctx is done. When ctx ends, the
+// child and everything it started are killed (on Windows through a Job Object,
+// so az's Python or a script's children cannot outlive the call). A non-zero
+// exit is not an error: it is in the result.
+func runProc(ctx context.Context, s procSpec) (procResult, error) {
+	if err := ctx.Err(); err != nil {
+		return procResult{}, err
+	}
+	cmd := exec.Command(s.Exe, s.Args...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	var out, errw capWriter
+	out.max = s.MaxStdout
+	errw.max, errw.tail = s.MaxStderr, true
+	cmd.Stdout, cmd.Stderr = &out, &errw
+	cmd.WaitDelay = 3 * time.Second
+	prepare(cmd, s)
+
+	job := newJob()
+	defer job.close()
+	if err := cmd.Start(); err != nil {
+		return procResult{}, fmt.Errorf("start %s: %w", exeName(s.Exe), err)
+	}
+	job.assign(cmd.Process)
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var werr error
+	select {
+	case werr = <-done:
+	case <-ctx.Done():
+		job.kill()
+		_ = cmd.Process.Kill()
+		<-done
+		return procResult{}, ctx.Err()
+	}
+	res := procResult{Stdout: out.buf.Bytes(), Truncated: out.truncated, Stderr: errw.buf.String()}
+	if cmd.ProcessState != nil {
+		res.Exit = cmd.ProcessState.ExitCode()
+	}
+	var ee *exec.ExitError
+	if werr != nil && !errors.As(werr, &ee) && !errors.Is(werr, exec.ErrWaitDelay) {
+		return res, werr
+	}
+	return res, nil
+}
+
+func exeName(p string) string {
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '\\' || p[i] == '/' {
+			return p[i+1:]
+		}
+	}
+	return p
+}

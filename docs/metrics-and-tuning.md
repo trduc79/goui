@@ -21,6 +21,12 @@ helper/host; it only reads the metrics files (`/api/state`).
 | compact request encoding | about 46 s |
 | compact results (jsonb) | see latest 5-round run in the README summary |
 
+Shell commands (synthetic 50 ADF pipeline runs; `TestWireSizeOfADFRuns`):
+az printed 41,911 bytes; the request was 16 bytes and the reply 862 bytes
+(13 of 50 rows within the default 6KB budget), or 77 bytes and 782 bytes with
+six columns picked (all 50 rows). A pipeline-list request is 12 bytes instead
+of 76 as JSON. These are sizes before the link's own framing and deflate.
+
 Where time went before the optimisations: typing 46%, dwell 24%, helper task 24%.
 
 ## Tuning

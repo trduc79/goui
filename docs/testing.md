@@ -8,6 +8,16 @@ Unit tests need no UI: frames, link (loss/reorder/burst), argcodec, jsonb
 (round trip, random docs, size), codec Result, hub plan, dashboard, compact
 act, helper allowlist, goodbye-while-unacked.
 
+Shell commands (`internal/shellx`, `internal/rdpbridge/shellcodec*`, `cmd/goui`):
+az allowlist and refusals, table shaping (columns, short ids, times, budget),
+context store, redaction, compact az/ctx round trips and sizes, host-side
+validation, and a loopback link test with a real `Link`/`Executor`
+(`TestShellOpsOverTheLink`, `TestWireSizeOfADFRuns`). On Windows these also run
+the real Windows PowerShell 5.1 (text/table/json, injection safety, errors,
+redaction, TTL, Constrained Language, process-tree kill, temp files removed) and
+the real `az version` through the Python in the Azure CLI install; the az test
+skips when Azure CLI is not installed. No Azure sign-in or network is needed.
+
 ## Live tests (opt-in, drive real windows, do not touch keyboard/mouse)
 | Env var | Enables |
 |---|---|

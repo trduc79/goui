@@ -59,6 +59,8 @@ var KeyTable = []string{
 	"nth", "age_sec", "updated", "controls", "foreground", "open", "pin", "queue", "read", "scroll", "search",
 	"snapshot", "unpinned", "logs", "prompt", "module", "quiet", "dir", "cmd", "op", "arg", "auth",
 	"connect_ms", "call_ms", "queued_ms", "timeout_ms", "type_delay_ms", "new", "m", "t", "at", "age", "status_text",
+	// shell replies (columnar tables from the helper's az / PowerShell operations)
+	"cols", "rows", "n", "more", "ms", "tz", "s", "key",
 }
 
 // ValueTable holds string values that repeat in results. Append only.
@@ -69,6 +71,8 @@ var ValueTable = []string{
 	"other", "click", "Chats", "Teams", "Favorites", "Copilot", "Quick views", "Available", "Away", "Busy",
 	"DoNotDisturb", "Offline", "Messages", "People", "Files", "Communities", "All", "up", "down", "invoke", "select",
 	"toggle", "expand", "setvalue", "key", "type", "teams", "slack", "onenote", "storageexplorer",
+	// Azure Data Factory run states
+	"Succeeded", "Failed", "InProgress", "Cancelled", "Queued", "Cancelling",
 }
 
 const (
