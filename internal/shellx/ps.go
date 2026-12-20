@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -130,6 +131,10 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	}
 	if s.cfg.Audit == "full" {
 		ent.Script = req.Script
+		for k, v := range req.Params {
+			ent.Args = append(ent.Args, k+"="+v)
+		}
+		sort.Strings(ent.Args)
 	}
 	env := []string{}
 	if len(req.Params) > 0 {

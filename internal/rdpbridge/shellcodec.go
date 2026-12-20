@@ -55,6 +55,8 @@ var cAzWords = []string{
 	"adf.factories", "adf.pipelines", "adf.pipeline", "adf.runs", "adf.run", "adf.acts", "adf.triggers",
 	"adf.trigger-runs", "adf.linked", "adf.datasets", "adf.ir", "adf.health",
 	"since=1h", "since=6h", "since=24h", "since=7d", "status=Failed", "status=Succeeded", "status=InProgress",
+	// adf write recipes (appended later; the table is append-only)
+	"adf.rerun", "adf.cancel", "from=failure", "from=start", "recursive=true", "recursive=false",
 }
 
 const (

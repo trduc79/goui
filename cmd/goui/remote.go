@@ -329,10 +329,11 @@ func cmdHelper(args []string) error {
 	fs.StringVar(&shellCfg.AzExe, "az-exe", "", "path of az.cmd (or az) for the az family (default: PATH)")
 	fs.IntVar(&shellCfg.MaxBytes, "shell-max-bytes", 6<<10, "default size budget of a shell reply in bytes; a call can ask for more (at most 256 KB) but the screen link carries a few hundred bytes a second")
 	fs.IntVar(&shellCfg.MaxRows, "shell-max-rows", 200, "default row limit of a shell reply")
+	fs.BoolVar(&shellCfg.ADFWrite, "shell-adf-write", false, "allow the adf write actions (rerun, cancel): two steps, a preview and a confirm token; needs -shell az and the REST path")
 	fs.IntVar(&shellCfg.ScriptCache, "shell-script-cache", 32, "ps scripts kept in memory so the host can run them again by hash (0 = none)")
 	fs.DurationVar(&shellCfg.PSTTL, "shell-ps-ttl", 60*time.Minute, "the ps family switches itself off this long after the helper starts (0 = never)")
 	fs.BoolVar(&shellCfg.PSCLM, "shell-ps-clm", false, "run ps scripts in PowerShell's ConstrainedLanguage mode")
-	fs.StringVar(&shellCfg.Audit, "shell-audit", "hash", "audit log of shell calls in <shell-dir>\\audit.jsonl: hash (argument hashes only), full (also the az arguments and script text) or off")
+	fs.StringVar(&shellCfg.Audit, "shell-audit", "full", "audit log of shell calls in <shell-dir>\\audit.jsonl: full (the default: also the az arguments, SQL text and script text), hash (hashes only) or off")
 	fs.BoolVar(&shellCfg.Redact, "shell-redact", true, "mask payment card numbers and e-mail addresses in ps and sql output")
 	fs.DurationVar(&shellCfg.JobWait, "shell-wait", 15*time.Second, "how long the host waits for a shell call before it goes on in the background as a job (a call can ask for another wait, at most 100s)")
 	var adfRest bool

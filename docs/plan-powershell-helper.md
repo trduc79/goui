@@ -511,11 +511,11 @@ treat each item as a requirement.
    - Host files go under `%LOCALAPPDATA%\goui\shell\` with user-only ACLs and a
      retention setting.
    - **Needs compliance sign-off before use on production data** (section 13).
-8. **Writes later, and only behind a person:** ADF `create-run`, `cancel`,
-   `trigger start|stop` would be capability `adf:run`. They would need a
-   **billboard confirmation** (the helper shows the action and a Confirm button;
-   a person in the remote session clicks it), and that UI does not exist yet. Not
-   in Phases 1-3.
+8. **Writes, behind a person.** Done for `adf.rerun` (from the failed activity or from
+   the start) and `adf.cancel`, with `-shell-adf-write` (off by default), REST only, and a
+   two-step preview + one-time confirm token instead of a billboard button (a person, or a
+   model told to ask the user, reads the preview and repeats the call with the token; see
+   shell.md). `trigger start|stop` and other writes are not built.
 9. The helper refuses shell ops while the session is locked (the existing rule),
    and **Insert x5** still stops everything. On exit the helper closes all Job
    Objects, so no PowerShell or az process is left behind.
@@ -816,6 +816,17 @@ Live tests (opt-in with environment variables, like the existing `*_live_test.go
 helper. They print only counts and sizes, never data (the same rule as Teams).
 
 ## 13. Open questions (owner: the user, and compliance where marked)
+
+**Answers of the owner (2026-12-21), which change the defaults above:** (1) Data leaving the
+remote for the local PC: signed off by everyone concerned, the environment is managed and
+monitored; no extra caps or retention are required (the budgets stay as engineering limits).
+(2) The audit log is `full` (arguments, SQL and script text) by default. (3) `ps` stays an opt-in
+family (`-shell ps`); the TTL stays configurable and safeguards come later. (4) az runs as a data
+owner / data contributor, so writes are possible and sometimes needed. (5) SQL servers mostly use
+user and password (`GOUI_SQL_<ALIAS>_AUTH=sql`). (6) PowerShell version: not answered, the target
+stays Windows PowerShell 5.1 with pwsh 7 as an option. (7) ADF writes are wanted: **rerun from
+failure and rerun from the beginning, and (less used) cancel**; built as the two-step
+`adf.rerun` / `adf.cancel` (section 7 item 8). The questions below are kept as asked.
 
 1. **Compliance:** may SQL/ADF results (possibly customer or financial data)
    leave the remote environment for the local PC, and under which caps, redaction

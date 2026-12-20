@@ -48,6 +48,7 @@ type recipe struct {
 	Doc    string
 	Needs  []string // "rg", "df": from the context or rg=/df= arguments
 	Params []recipeParam
+	Write  bool // changes something: needs -shell-adf-write and a confirmation
 	run    func(ctx context.Context, c *recipeCall) (*Table, error)
 }
 
@@ -184,6 +185,12 @@ func recipeList() []*recipe {
 				{"type", []string{"properties.type", "type"}, "type"},
 				{"state", []string{"properties.state", "state"}, ""},
 			})},
+		{Name: "adf.rerun", Doc: "rerun a run (a WRITE: first call previews, repeat with confirm=<token>): adf.rerun <run id> [from=failure|start]", Write: true, Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "from", Kind: "enum", Values: []string{"failure", "start"}, Default: "failure"}, confirmParam()},
+			run:    adfRerun},
+		{Name: "adf.cancel", Doc: "cancel a running run (a WRITE: first call previews, repeat with confirm=<token>): adf.cancel <run id> [recursive=true|false]", Write: true, Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "recursive", Kind: "enum", Values: []string{"true", "false"}, Default: "true"}, confirmParam()},
+			run:    adfCancel},
 		{Name: "adf.health", Doc: "per pipeline: ok, failed, running, last failure: since=24h", Needs: factoryNeeds,
 			Params: []recipeParam{sinceParam()}, run: adfHealth},
 	}
@@ -320,6 +327,10 @@ func checkParam(p recipeParam, v string) (string, error) {
 		if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 1000 {
 			return "", fmt.Errorf("%s=%q is not a number from 1 to 1000", p.Name, shorten(v, 20))
 		}
+	case "token":
+		if !confirmTokenRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q is not a confirmation token (8 hex digits, from the preview)", p.Name, shorten(v, 20))
+		}
 	case "id":
 		if !runIDRe.MatchString(v) {
 			return "", fmt.Errorf("%s=%q is not a run id (a GUID or a #short id)", p.Name, shorten(v, 40))
@@ -359,6 +370,14 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	}
 	if strings.HasPrefix(r.Name, "sql.") && !s.cfg.Has("sql") {
 		return nil, errors.New("the sql recipes need the sql family: start the helper with -shell sql")
+	}
+	if r.Write {
+		if !s.cfg.ADFWrite {
+			return nil, errors.New(r.Name + " is a write action and is off: start the helper with -shell-adf-write")
+		}
+		if s.cfg.NoRest {
+			return nil, errors.New(r.Name + " needs the REST path (-shell-adf-rest) and az to be logged in with a role that may write")
+		}
 	}
 	p, err := bindRecipe(r, req.Args)
 	if err != nil {

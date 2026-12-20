@@ -25,7 +25,12 @@ import (
 //	GET  .../factories/{name}/pipelineruns/{id}
 //	POST .../factories/{name}/{queryPipelineRuns|queryTriggerRuns|pipelineruns/{id}/queryActivityruns}
 //
-// That is all it can reach: every one is a read (the POSTs are queries), the path
+// and, only with -shell-adf-write (adfwrite.go), two writes:
+//
+//	POST .../factories/{name}/pipelines/{name}/createRun   (a rerun)
+//	POST .../factories/{name}/pipelineruns/{id}/cancel
+//
+// Everything else is a read (the POSTs are queries), the path
 // is built here from validated names, and a nextLink is followed only on the same
 // host. The token is never logged, written or sent over the link. Any problem
 // (no token, a refusal, a network error) falls back to the az command, so the
@@ -42,6 +47,7 @@ type armReq struct {
 	Method string
 	Path   string // with {sub} where the subscription id goes
 	Body   any    // POST: marshalled as JSON
+	Query  string // extra query parameters built by the caller from fixed words, "a=b&c=d"
 }
 
 type armToken struct {
@@ -154,6 +160,9 @@ func (s *Service) arm(ctx context.Context, r armReq) ([]byte, error) {
 		return nil, err
 	}
 	u := base.String() + strings.ReplaceAll(r.Path, "{sub}", sub) + "?api-version=" + armAPIVersion
+	if r.Query != "" {
+		u += "&" + r.Query
+	}
 	var merged []any
 	for page := 0; page < maxARMPages; page++ {
 		body, err := s.armOnce(ctx, r.Method, u, tok, r.Body)

@@ -32,6 +32,7 @@ type auditEntry struct {
 	MS        int64    `json:"ms"`
 	Rows      int      `json:"rows,omitempty"`
 	Bytes     int      `json:"bytes_out,omitempty"`
+	Detail    string   `json:"detail,omitempty"` // what a write did: "rerun <run> -> <new run>"
 	Err       string   `json:"err,omitempty"`
 }
 

@@ -143,6 +143,29 @@ goui remote adf -list                            # all recipes
 `24h` or `7d` (at most 30 days). A run id is a GUID or a `#short id` from an earlier
 reply. All the usual options work (`-cols`, `-max-rows`, `-json`...).
 
+### Write actions: rerun and cancel
+Off unless the helper runs with `-shell-adf-write` (and az, and the REST fast path). The
+az identity needs a role that may run pipelines (Data Factory Contributor or more).
+
+```
+goui remote adf rerun #a1b2c3d4                  # preview of a rerun from the failed activity
+goui remote adf rerun #a1b2c3d4 from=start       # preview of a rerun of the whole pipeline
+goui remote adf rerun #a1b2c3d4 confirm=3f9a07c1 # do it
+goui remote adf cancel #a1b2c3d4 [recursive=false]   # preview; then again with confirm=<token>
+```
+The first call changes **nothing**: the helper reads the run and shows the pipeline, its status,
+start, message and parameters, what the action would do, and a one-time token (8 hex digits, valid
+5 minutes, in the helper's memory, bound to the action, factory, run and options). The same
+request with `confirm=<token>` does it. A token cannot be reused or used for another run or option.
+A rerun is a new run grouped with the old one (`referencePipelineRunId`, `isRecovery`), with the
+original run's parameters; `from=failure` (the default) starts at the failed activity and needs a
+`Failed` run, `from=start` runs everything again. A running or queued run cannot be rerun, and
+only a running or queued run can be cancelled. Both go through REST only: the az allowlist still
+refuses `create-run` and `cancel`. The audit record carries the pipeline, run and new run id.
+
+The MCP tool `goui_remote_adf` says that a model must show the preview to the user and confirm
+only after an explicit approval in the conversation.
+
 ### Watching: `-changed`
 `goui remote adf runs since=2h -changed` sends only the rows that are new or different since the
 last identical call (same recipe, parameters and context) and says how many it left out
@@ -305,7 +328,8 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 | `-shell-max-bytes`, `-shell-max-rows` | 6144, 200 | default reply budget |
 | `-shell-ps-ttl` | 60m | `ps` switches off this long after start (0 = never) |
 | `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |
-| `-shell-audit hash\|full\|off` | hash | what the audit log records |
+| `-shell-audit full\|hash\|off` | full | what the audit log records |
+| `-shell-adf-write` | off | allow the adf write actions (rerun, cancel), see "Write actions" |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` output |
 | `-shell-script-cache` | 32 | ps scripts kept in memory to run again by hash (0 = none) |
 | `-shell-adf-rest` | true | ADF recipes call the REST API directly (token kept in memory), az as the fallback |
@@ -340,10 +364,12 @@ does not serve shell commands: start it with -shell az"* before anything is type
 ```json
 {"t":"2026-12-19T03:12:44Z","op":"az","family":"az","verb":"datafactory pipeline-run query-by-factory","args_sha256":"...","exit":0,"ms":2140,"rows":50,"bytes_out":812}
 ```
-It never holds results. By default arguments are only hashed (SHA-256 of the
-request JSON as the helper holds it after expanding the compact form, so a
-reviewer can recompute it from the same request); with
-`-shell-audit full` the az arguments and the script text are written too, and
-those can contain whatever was typed. Refused calls are logged with the reason.
+It never holds results. The default is `full` (the environment is production and
+already monitored, decision of the owner): the az arguments, the SQL text and its
+parameters, the script text and its parameters, and what a write did (`detail`) are
+written next to the SHA-256 of the request JSON, so a reviewer can also recompute
+that hash. They can contain whatever was typed, so keep the file under the same
+rules as the other logs of the machine. `-shell-audit hash` writes hashes only,
+`off` writes nothing. Refused calls are logged with the reason.
 The helper's console log (and the billboard `-debug` lines) never show arguments
 or error text of shell calls.

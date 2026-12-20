@@ -41,6 +41,10 @@ type Config struct {
 	// host to run again by hash. Zero: none.
 	ScriptCache int
 
+	// ADFWrite switches on the adf write recipes (rerun, cancel). They need the REST
+	// path and a confirmation step, see adfwrite.go.
+	ADFWrite bool
+
 	// NoRest turns the ADF fast path off (the recipes then always run az).
 	NoRest bool
 
@@ -111,6 +115,7 @@ type Service struct {
 	tokenState
 	scripts scriptCache
 	changed changedState
+	writes  writeConfirm
 	armBase string // tests point this at a local server
 	azLoc   azLocator
 }

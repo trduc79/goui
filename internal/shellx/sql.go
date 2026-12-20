@@ -310,7 +310,7 @@ func (s *Service) sqlTable(ctx context.Context, req shellreq.SQLReq, ent *auditE
 		return nil, false, fmt.Errorf("sql: %q is not a valid database name", shorten(db, 40))
 	}
 	if s.cfg.Audit == "full" {
-		ent.Args, ent.Script = []string{alias, db}, query
+		ent.Args, ent.Script = append([]string{alias, db}, req.Params...), query
 	}
 	ent.ScriptSHA = sha(query)
 
