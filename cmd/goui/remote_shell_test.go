@@ -204,3 +204,25 @@ func TestHelperRegistersOnlyTheFamiliesSwitchedOn(t *testing.T) {
 		t.Error("-shell adf accepted before it exists")
 	}
 }
+
+func TestPlanRecipe(t *testing.T) {
+	c, err := planShellCall("adf", []string{"runs", "since=24h", "status=Failed"}, shellCLI{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.op != rdpbridge.ExecRecipe || !strings.Contains(c.arg, `"name":"adf.runs"`) {
+		t.Fatalf("call = %+v", c)
+	}
+	if c2, err := planShellCall("recipe", []string{"adf.runs", "since=24h", "status=Failed"}, shellCLI{}); err != nil || c2.arg != c.arg {
+		t.Errorf("recipe form: %v %q", err, c2.arg)
+	}
+	// The wire form of the usual call is a handful of bytes.
+	if n := len(rdpbridge.Pack(rdpbridge.Exec{ID: 1, Op: c.op, Arg: c.arg}.Encode())); n > 20 {
+		t.Errorf("adf runs request is %d bytes on the link", n)
+	}
+	for _, args := range [][]string{nil, {"nope"}, {"runs", "since=forever"}, {"run"}, {"runs", "status=Bad"}} {
+		if _, err := planShellCall("adf", args, shellCLI{}); err == nil {
+			t.Errorf("adf %v was accepted", args)
+		}
+	}
+}

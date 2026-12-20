@@ -50,6 +50,15 @@ type PSReq struct {
 	Opts
 }
 
+// RecipeReq runs a named recipe (a prepared, read-only exploration such as
+// "adf.runs"). Args are "name=value" parameters (the recipe's own, plus rg= and
+// df= to override the context) or positional values such as a run id.
+type RecipeReq struct {
+	Name string   `json:"name"`
+	Args []string `json:"args,omitempty"`
+	Opts
+}
+
 // Context operations.
 const (
 	CtxShow  = "show"

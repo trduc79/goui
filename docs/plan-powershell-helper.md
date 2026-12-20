@@ -696,8 +696,13 @@ Deviations from the plan as written:
 - MCP tools are not added (Phase 2).
 
 ### Phase 2: ADF and SQL recipes, jobs
-- [ ] Recipe engine (built-in plus files) and op 0x29 with its compact form.
-- [ ] ADF recipes (9.2), including paging with `continuationToken` and
+Step 2a (done): built-in ADF recipes in Go (`internal/shellx/recipes.go`), op 0x29
+with its compact form, `goui remote adf|recipe`. Deviations: recipes are Go code,
+not JSON; file recipes are not implemented yet; `kind: ps` recipes neither. The
+field names are untested against a real factory (the datafactory extension is not
+installed on the development machine).
+- [x] Recipe engine (built-in) and op 0x29 with its compact form. (File recipes: open.)
+- [x] ADF recipes (9.2), including paging with `continuationToken` and
       `adf.health`.
 - [ ] SQL: copy the guard and its tests, the PS/.NET template, the
       `GOUI_SQL_<ALIAS>_*` settings, the three auth modes, op 0x28 and the SQL

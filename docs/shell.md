@@ -111,6 +111,42 @@ arguments containing `& | < > ^ % " ` !`. Telemetry, colour and the "install thi
 extension?" prompt are switched off (a missing `datafactory` extension is an
 error that says how to add it).
 
+## `goui remote adf` (recipes)
+Ready-made, read-only Azure Data Factory explorations. They are built on `az`
+(so they need `-shell az` and the `datafactory` extension on the remote:
+`az extension add --name datafactory`) and every command they run passes the same
+allowlist. The request is a name and a few parameters; the usual call
+`adf runs since=24h status=Failed` is about 5 bytes on the link.
+
+```
+goui remote ctx set rg=rg-data df=adf-prod       # once
+goui remote adf runs since=24h status=Failed     # newest first, run ids as #short ids
+goui remote adf acts #a1b2c3d4 status=Failed     # activity runs of that run
+goui remote adf health since=7d                  # per pipeline: ok, failed, running, last failure
+goui remote adf -list                            # all recipes
+```
+
+| Recipe | Shows |
+|---|---|
+| `adf.factories [rg=]` | data factories: name, rg, location |
+| `adf.pipelines` | name, folder, activity count, parameter names |
+| `adf.pipeline <name>` | one row per activity: type, what it runs after, datasets/linked services it uses |
+| `adf.runs [since=24h] [status=] [pipeline=]` | pipeline, status, start, s, run, msg (follows continuation tokens, up to 10 pages) |
+| `adf.run <id>` | one run as key/value |
+| `adf.acts <id> [status=]` | activity runs; the time window comes from the run itself |
+| `adf.triggers`, `adf.trigger-runs [since=]` | triggers and their runs |
+| `adf.linked`, `adf.datasets`, `adf.ir` | linked services, datasets, integration runtimes |
+| `adf.health [since=]` | failures first; a last row says when more runs existed than were read |
+
+`rg=` and `df=` on any call replace the context for that call. `since` is `90m`,
+`24h` or `7d` (at most 30 days). A run id is a GUID or a `#short id` from an earlier
+reply. All the usual options work (`-cols`, `-max-rows`, `-json`...).
+
+The field names come from the Azure CLI `datafactory` extension. They have been
+checked against synthetic output, **not** yet against a real factory (plan Phase 0),
+so a column may come back empty until they are; `goui remote az datafactory
+pipeline-run show ... ` with `-raw` shows what the CLI really prints.
+
 ## `goui remote ps` (free PowerShell, high risk)
 ```
 goui remote ps -c "<script>" [-p name=value ...] [-as text|table|json] [options]

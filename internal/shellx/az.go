@@ -200,40 +200,14 @@ func (s *Service) az(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		}
 		tokens = append(tokens, "--query", req.Query)
 	}
-	if err := CheckAz(tokens); err != nil {
-		return nil, err
-	}
-	ent.Verb = strings.Join(azPath(tokens), " ")
 	if s.cfg.Audit == "full" {
 		ent.Args = tokens
 	}
-	resolved, err := s.ctx.Resolve(tokens)
+	stdout, err := s.azRaw(ctx, tokens, ent)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAzResolved(tokens, resolved); err != nil {
-		return nil, err
-	}
-	argv := append([]string(nil), resolved...)
-	if sub, ok := s.ctx.Get("sub"); ok && !hasFlag(argv, "--subscription") && azTakesSubscription(argv) {
-		argv = append(argv, "--subscription", sub)
-	}
-	argv = append(argv, "-o", "json", "--only-show-errors")
-
-	res, err := s.runAz(ctx, argv)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("az %s did not finish: %w", ent.Verb, ctx.Err())
-		}
-		return nil, fmt.Errorf("az: %w", err)
-	}
-	if res.Exit != 0 {
-		return nil, azError(ent.Verb, res)
-	}
-	if res.Truncated {
-		return nil, fmt.Errorf("az %s printed more than %d MB; narrow it with --query or a filter", ent.Verb, s.cfg.CaptureMax>>20)
-	}
-	t, err := tableFromJSON(res.Stdout)
+	t, err := tableFromJSON(stdout)
 	if err != nil {
 		return nil, fmt.Errorf("az %s: %v", ent.Verb, err)
 	}
@@ -305,3 +279,46 @@ func lastLines(s string, n int) string {
 }
 
 var secretLineRe = regexp.MustCompile(`(?i)bearer |password=|accesstoken|access_token|sig=|client_secret|authorization:`)
+
+// azRaw runs one az command through every check (allowlist, context values,
+// subscription) and returns what it printed. The az operation and the recipes
+// both go through it, so a recipe can never reach a command the allowlist refuses.
+func (s *Service) azRaw(ctx context.Context, tokens []string, ent *auditEntry) ([]byte, error) {
+	if !s.cfg.Has("az") {
+		return nil, errors.New("the az family is off: start the helper with -shell az")
+	}
+	if err := CheckAz(tokens); err != nil {
+		return nil, err
+	}
+	verb := strings.Join(azPath(tokens), " ")
+	if ent.Verb == "" {
+		ent.Verb = verb
+	}
+	resolved, err := s.ctx.Resolve(tokens)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAzResolved(tokens, resolved); err != nil {
+		return nil, err
+	}
+	argv := append([]string(nil), resolved...)
+	if sub, ok := s.ctx.Get("sub"); ok && !hasFlag(argv, "--subscription") && azTakesSubscription(argv) {
+		argv = append(argv, "--subscription", sub)
+	}
+	argv = append(argv, "-o", "json", "--only-show-errors")
+
+	res, err := s.runAz(ctx, argv)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("az %s did not finish: %w", verb, ctx.Err())
+		}
+		return nil, fmt.Errorf("az: %w", err)
+	}
+	if res.Exit != 0 {
+		return nil, azError(verb, res)
+	}
+	if res.Truncated {
+		return nil, fmt.Errorf("az %s printed more than %d MB; narrow it with --query or a filter", verb, s.cfg.CaptureMax>>20)
+	}
+	return res.Stdout, nil
+}

@@ -238,6 +238,9 @@ func registerShellOps(exec *rdpbridge.Executor) {
 	if cfg.Has("ps") {
 		reg("ps", rdpbridge.ExecPS, shellSvc.PS)
 	}
+	if cfg.Has("az") {
+		reg("recipe", rdpbridge.ExecRecipe, shellSvc.Recipe)
+	}
 	reg("ctx", rdpbridge.ExecCtx, shellSvc.Ctx)
 }
 
@@ -512,7 +515,7 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "ctx" {
+	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "recipe" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {

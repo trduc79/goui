@@ -155,7 +155,7 @@ func TestCtxCompactRoundTrip(t *testing.T) {
 }
 
 func TestShellOpsAreShellOps(t *testing.T) {
-	for _, op := range []uint8{ExecPS, ExecAz, ExecCtx} {
+	for _, op := range []uint8{ExecPS, ExecAz, ExecCtx, ExecRecipe} {
 		if !IsShellOp(op) {
 			t.Errorf("op %#x not flagged as a shell op", op)
 		}
@@ -167,5 +167,47 @@ func TestShellOpsAreShellOps(t *testing.T) {
 	}
 	if !strings.Contains(mustJSON(t, shellreq.PSReq{Script: "1"}), `"script"`) {
 		t.Error("PSReq has no script field")
+	}
+}
+
+func TestRecipeCompactRoundTrip(t *testing.T) {
+	for _, req := range []shellreq.RecipeReq{
+		{Name: "adf.runs"},
+		{Name: "adf.runs", Args: []string{"since=24h", "status=Failed"}},
+		{Name: "adf.acts", Args: []string{"#a1b2c3d4"}, Opts: shellreq.Opts{MaxRows: 20, Cols: []string{"activity", "status"}}},
+		{Name: "file.recipe", Args: []string{"x=y", "rg=my-rg"}},
+	} {
+		arg := mustJSON(t, req)
+		b, ok := encodeRecipe(arg)
+		if !ok {
+			t.Fatalf("%v: not compact", req)
+		}
+		back, err := decodeRecipe(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameShellArg(ExecRecipe, arg, back) {
+			t.Errorf("round trip: %s -> %s", arg, back)
+		}
+	}
+	// The usual call is tiny: "adf.runs since=24h status=Failed".
+	b, _ := encodeRecipe(mustJSON(t, shellreq.RecipeReq{Name: "adf.runs", Args: []string{"since=24h", "status=Failed"}}))
+	if len(b) > 6 {
+		t.Errorf("adf.runs since=24h status=Failed is %d bytes, want at most 6", len(b))
+	}
+	// Through the Exec compact byte and back.
+	arg := mustJSON(t, shellreq.RecipeReq{Name: "adf.health"})
+	ex := Exec{ID: 3, Op: ExecRecipe, Arg: arg}
+	got, err := DecodeExec(ex.Encode())
+	if err != nil || got.Op != ExecRecipe || !sameShellArg(ExecRecipe, got.Arg, arg) {
+		t.Fatalf("exec round trip: %+v %v", got, err)
+	}
+}
+
+func TestRecipeExpandRejectsGarbage(t *testing.T) {
+	for _, b := range [][]byte{nil, {0}, {0, 1}, {0, 1, 0xFD, 99}, {0, 200}} {
+		if _, err := expandArg(ExecRecipe, b); err == nil {
+			t.Errorf("expandArg accepted % x", b)
+		}
 	}
 }

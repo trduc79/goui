@@ -18,11 +18,12 @@ import (
 	"goui/internal/shellx"
 )
 
-// goui remote az | ps | ctx: shell commands run by the helper in the remote
+// goui remote az | ps | ctx | adf | recipe: shell commands run by the helper in the remote
 // session (the helper must have been started with -shell; see docs/shell.md).
 //
 //	goui remote ctx show | set rg=rg-data df=adf-prod | unset df
 //	goui remote az [options] <az arguments>        e.g. datafactory pipeline list -g @rg --factory-name @df
+//	goui remote adf runs since=24h status=Failed   (recipes: adf -list)
 //	goui remote ps [options] -c "<script>" | -f script.ps1 [-p name=value ...]
 //
 // Requests are kept as small as possible (the screen link is slow): "@rg" is a
@@ -164,6 +165,25 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		arg, err := marshalArg(shellreq.AzReq{Args: args, Query: c.query, Opts: opts})
 		return remoteCall{op: rdpbridge.ExecAz, arg: arg, render: render}, err
 
+	case "adf", "recipe":
+		if len(args) == 0 {
+			return remoteCall{}, errors.New("usage: goui remote adf <recipe> [name=value ...]   e.g. goui remote adf runs since=24h status=Failed   (goui remote adf -list shows the recipes)")
+		}
+		name := args[0]
+		if sub == "adf" && !strings.Contains(name, ".") {
+			name = "adf." + name
+		}
+		if err := shellx.CheckRecipe(name, args[1:]); err != nil {
+			return remoteCall{}, err
+		}
+		opts, err := c.opts()
+		if err != nil {
+			return remoteCall{}, err
+		}
+		opts.As = ""
+		arg, err := marshalArg(shellreq.RecipeReq{Name: name, Args: args[1:], Opts: opts})
+		return remoteCall{op: rdpbridge.ExecRecipe, arg: arg, render: render}, err
+
 	case "ps":
 		if len(args) > 0 {
 			return remoteCall{}, fmt.Errorf("ps: unexpected argument %q (give the script with -c or -f)", args[0])
@@ -288,6 +308,9 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.BoolVar(&cli.asCSV, "csv", false, "print CSV")
 		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
 	}
+	if sub == "adf" || sub == "recipe" {
+		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
+	}
 	if sub == "az" {
 		fs.StringVar(&cli.query, "query", "", "JMESPath query run by az on the remote, to return only what you need (the cheapest way to save bytes)")
 		fs.BoolVar(&cli.list, "list", false, "print the az commands the helper allows and stop")
@@ -305,6 +328,12 @@ func cmdRemoteShell(sub string, args []string) error {
 		return err
 	}
 	if cli.list {
+		if sub == "adf" || sub == "recipe" {
+			for _, l := range shellx.RecipeNames() {
+				fmt.Println(l)
+			}
+			return nil
+		}
 		for _, l := range shellx.AzAllowList() {
 			fmt.Println(l)
 		}

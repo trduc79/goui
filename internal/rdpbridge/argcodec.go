@@ -137,6 +137,12 @@ func compactArg(op uint8, arg string) ([]byte, bool) {
 			return nil, false
 		}
 		b = bb
+	case ExecRecipe:
+		bb, ok := encodeRecipe(arg)
+		if !ok {
+			return nil, false
+		}
+		b = bb
 	case ExecCtx:
 		bb, ok := encodeCtx(arg)
 		if !ok {
@@ -203,6 +209,8 @@ func expandArg(op uint8, b []byte) (string, error) {
 		return decodeAz(b)
 	case ExecCtx:
 		return decodeCtx(b)
+	case ExecRecipe:
+		return decodeRecipe(b)
 	case ExecAppSnapshot:
 		app := r.code(cArgApps)
 		max := r.uvarint()
@@ -226,7 +234,7 @@ func sameArg(op uint8, a, b string) bool {
 	case ExecTeams:
 		var x, y teamsArg
 		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
-	case ExecAz, ExecCtx:
+	case ExecAz, ExecCtx, ExecRecipe:
 		return sameShellArg(op, a, b)
 	case ExecAppSnapshot:
 		return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")

@@ -1,0 +1,856 @@
+package shellx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"goui/internal/shellreq"
+)
+
+// Recipes are prepared, read-only explorations ("adf.runs since=24h status=Failed")
+// built from az calls. The host sends a name and a few parameters (a handful of
+// bytes); the helper builds the az commands, which still pass the az allowlist
+// one by one, and shapes the result. A recipe is never a way around the
+// allowlist: it only calls the same checked path as the az operation.
+
+var (
+	durRe  = regexp.MustCompile(`^([0-9]{1,4})([mhd])$`)
+	nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_ .()\-]{0,127}$`)
+	// recipe values that name a run: a short id or a GUID
+	runIDRe = regexp.MustCompile(`^(#[0-9a-fA-F]{8,32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
+)
+
+const (
+	maxSince       = 720 * time.Hour
+	maxRecipePages = 10
+	maxRecipeRows  = 5000
+)
+
+type recipeParam struct {
+	Name       string
+	Kind       string // dur, enum, name, id
+	Default    string
+	Values     []string // enum
+	Positional bool     // may be given without "name="
+	Required   bool
+}
+
+type recipe struct {
+	Name   string
+	Doc    string
+	Needs  []string // "rg", "df": from the context or rg=/df= arguments
+	Params []recipeParam
+	run    func(ctx context.Context, c *recipeCall) (*Table, error)
+}
+
+// recipeCall is what a recipe sees: checked parameters and a way to call az.
+type recipeCall struct {
+	s   *Service
+	ent *auditEntry
+	p   map[string]string
+	rg  string
+	df  string
+	now time.Time
+}
+
+// az runs one allowlisted az command and returns its raw JSON output.
+func (c *recipeCall) az(ctx context.Context, tokens ...string) ([]byte, error) {
+	return c.s.azRaw(ctx, tokens, c.ent)
+}
+
+// factoryArgs are the -g/--factory-name pair almost every ADF command takes.
+func (c *recipeCall) factoryArgs() []string {
+	return []string{"-g", c.rg, "--factory-name", c.df}
+}
+
+func (c *recipeCall) since() (from, to string) {
+	d := c.sinceDur()
+	return c.now.Add(-d).UTC().Format("2006-01-02T15:04:05Z"), c.now.UTC().Format("2006-01-02T15:04:05Z")
+}
+
+func (c *recipeCall) sinceDur() time.Duration {
+	d, _ := parseDur(c.p["since"])
+	return d
+}
+
+func parseDur(s string) (time.Duration, error) {
+	m := durRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, fmt.Errorf("%q is not a duration (examples: 90m, 24h, 7d)", s)
+	}
+	n, _ := strconv.Atoi(m[1])
+	unit := map[string]time.Duration{"m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}[m[2]]
+	d := time.Duration(n) * unit
+	if d <= 0 || d > maxSince {
+		return 0, fmt.Errorf("%q is outside 1m..30d", s)
+	}
+	return d, nil
+}
+
+var adfStatuses = []string{"Succeeded", "Failed", "InProgress", "Cancelled", "Queued", "Cancelling"}
+
+func sinceParam() recipeParam {
+	return recipeParam{Name: "since", Kind: "dur", Default: "24h", Positional: true}
+}
+
+var factoryNeeds = []string{"rg", "df"}
+
+// recipeList is the built-in set, in the order the list shows them.
+func recipeList() []*recipe {
+	return []*recipe{
+		{Name: "adf.factories", Doc: "data factories you can see (rg= limits to one group)", run: adfFactories},
+		{Name: "adf.pipelines", Doc: "pipelines: name, folder, activity count, parameters", Needs: factoryNeeds,
+			run: adfList([]string{"datafactory", "pipeline", "list"}, []colSpec{
+				{"name", []string{"name"}, ""},
+				{"folder", []string{"folder.name", "properties.folder.name"}, ""},
+				{"acts", []string{"activities", "properties.activities"}, "count"},
+				{"params", []string{"parameters", "properties.parameters"}, "keys"},
+			})},
+		{Name: "adf.pipeline", Doc: "one pipeline, one row per activity: adf.pipeline <name>", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "name", Kind: "name", Positional: true, Required: true}}, run: adfPipeline},
+		{Name: "adf.runs", Doc: "pipeline runs: since=24h status=Failed pipeline=<name>", Needs: factoryNeeds,
+			Params: []recipeParam{sinceParam(), {Name: "status", Kind: "enum", Values: adfStatuses}, {Name: "pipeline", Kind: "name"}},
+			run:    adfRuns},
+		{Name: "adf.run", Doc: "one run, key and value: adf.run <run id or #short id>", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfRun},
+		{Name: "adf.acts", Doc: "activity runs of one pipeline run: adf.acts <run id> [status=Failed]", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "status", Kind: "enum", Values: adfStatuses}},
+			run:    adfActs},
+		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
+			run: adfList([]string{"datafactory", "trigger", "list"}, []colSpec{
+				{"name", []string{"name"}, ""},
+				{"type", []string{"properties.type", "type"}, "type"},
+				{"state", []string{"properties.runtimeState", "runtimeState"}, ""},
+			})},
+		{Name: "adf.trigger-runs", Doc: "trigger runs: since=24h", Needs: factoryNeeds,
+			Params: []recipeParam{sinceParam()}, run: adfTriggerRuns},
+		{Name: "adf.linked", Doc: "linked services: name, type, integration runtime", Needs: factoryNeeds,
+			run: adfList([]string{"datafactory", "linked-service", "list"}, []colSpec{
+				{"name", []string{"name"}, ""},
+				{"type", []string{"properties.type", "type"}, "type"},
+				{"ir", []string{"properties.connectVia.referenceName", "connectVia.referenceName"}, ""},
+			})},
+		{Name: "adf.datasets", Doc: "datasets: name, type, linked service", Needs: factoryNeeds,
+			run: adfList([]string{"datafactory", "dataset", "list"}, []colSpec{
+				{"name", []string{"name"}, ""},
+				{"type", []string{"properties.type", "type"}, "type"},
+				{"linked", []string{"properties.linkedServiceName.referenceName", "linkedServiceName.referenceName"}, ""},
+			})},
+		{Name: "adf.ir", Doc: "integration runtimes: name, type, state", Needs: factoryNeeds,
+			run: adfList([]string{"datafactory", "integration-runtime", "list"}, []colSpec{
+				{"name", []string{"name"}, ""},
+				{"type", []string{"properties.type", "type"}, "type"},
+				{"state", []string{"properties.state", "state"}, ""},
+			})},
+		{Name: "adf.health", Doc: "per pipeline: ok, failed, running, last failure: since=24h", Needs: factoryNeeds,
+			Params: []recipeParam{sinceParam()}, run: adfHealth},
+	}
+}
+
+// RecipeNames lists the built-in recipes with a line of help, for -list.
+func RecipeNames() []string {
+	var out []string
+	for _, r := range recipeList() {
+		out = append(out, r.Name+"\t"+r.Doc)
+	}
+	return out
+}
+
+func findRecipe(name string) *recipe {
+	for _, r := range recipeList() {
+		if r.Name == name {
+			return r
+		}
+	}
+	return nil
+}
+
+// CheckRecipe validates a recipe name and its arguments without running
+// anything. The host calls it to refuse a bad request before typing it.
+func CheckRecipe(name string, args []string) error {
+	r := findRecipe(name)
+	if r == nil {
+		return unknownRecipe(name)
+	}
+	_, err := bindRecipe(r, args)
+	return err
+}
+
+func unknownRecipe(name string) error {
+	var names []string
+	for _, r := range recipeList() {
+		names = append(names, r.Name)
+	}
+	return fmt.Errorf("unknown recipe %q (have: %s)", name, strings.Join(names, ", "))
+}
+
+// bindRecipe maps "name=value" and positional arguments to parameters and checks
+// each value. rg and df are always accepted.
+func bindRecipe(r *recipe, args []string) (map[string]string, error) {
+	byName := map[string]recipeParam{}
+	var positional []recipeParam
+	for _, p := range r.Params {
+		byName[p.Name] = p
+		if p.Positional {
+			positional = append(positional, p)
+		}
+	}
+	vals := map[string]string{}
+	for _, a := range args {
+		key, val, named := strings.Cut(a, "=")
+		if named {
+			if _, ok := byName[key]; !ok && key != "rg" && key != "df" {
+				named = false // an "=" inside a positional value
+			}
+		}
+		if !named {
+			if len(positional) == 0 {
+				return nil, fmt.Errorf("%s: unexpected argument %q", r.Name, shorten(a, 40))
+			}
+			key, val, positional = positional[0].Name, a, positional[1:]
+		}
+		if _, dup := vals[key]; dup {
+			return nil, fmt.Errorf("%s: %s given twice", r.Name, key)
+		}
+		if key == "rg" || key == "df" {
+			if !nameRe.MatchString(val) {
+				return nil, fmt.Errorf("%s: %s=%q is not a valid name", r.Name, key, shorten(val, 40))
+			}
+			vals[key] = val
+			continue
+		}
+		v, err := checkParam(byName[key], val)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		vals[key] = v
+	}
+	for _, p := range r.Params {
+		if _, ok := vals[p.Name]; !ok && p.Default != "" {
+			vals[p.Name] = p.Default
+		}
+		if _, ok := vals[p.Name]; !ok && p.Required {
+			return nil, fmt.Errorf("%s: %s is required (usage: %s)", r.Name, p.Name, r.Doc)
+		}
+	}
+	return vals, nil
+}
+
+func checkParam(p recipeParam, v string) (string, error) {
+	switch p.Kind {
+	case "dur":
+		if _, err := parseDur(v); err != nil {
+			return "", fmt.Errorf("%s: %w", p.Name, err)
+		}
+	case "enum":
+		for _, ok := range p.Values {
+			if strings.EqualFold(ok, v) {
+				return ok, nil
+			}
+		}
+		return "", fmt.Errorf("%s=%q is not one of %s", p.Name, shorten(v, 30), strings.Join(p.Values, ", "))
+	case "name":
+		if !nameRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q is not a valid name", p.Name, shorten(v, 40))
+		}
+	case "id":
+		if !runIDRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q is not a run id (a GUID or a #short id)", p.Name, shorten(v, 40))
+		}
+	}
+	return v, nil
+}
+
+// Recipe runs one built-in recipe.
+func (s *Service) Recipe(ctx context.Context, arg string) ([]byte, error) {
+	t0 := time.Now()
+	ent := auditEntry{Op: "recipe", Family: "az", ArgsSHA: sha(arg)}
+	rep, err := s.recipe(ctx, arg, &ent, t0)
+	ent.MS = time.Since(t0).Milliseconds()
+	if err != nil {
+		ent.Err = shorten(err.Error(), 200)
+	}
+	s.audit.write(ent)
+	return rep, err
+}
+
+func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 time.Time) ([]byte, error) {
+	var req shellreq.RecipeReq
+	if err := strictDecode(arg, &req); err != nil {
+		return nil, fmt.Errorf("recipe request: %w", err)
+	}
+	r := findRecipe(req.Name)
+	if r == nil {
+		return nil, unknownRecipe(req.Name)
+	}
+	ent.Verb = r.Name
+	if s.cfg.Audit == "full" {
+		ent.Args = req.Args
+	}
+	if strings.HasPrefix(r.Name, "adf.") && !s.cfg.Has("az") {
+		return nil, errors.New("the adf recipes need the az family: start the helper with -shell az")
+	}
+	p, err := bindRecipe(r, req.Args)
+	if err != nil {
+		return nil, err
+	}
+	c := &recipeCall{s: s, ent: ent, p: p, now: s.clock()}
+	for _, need := range r.Needs {
+		v := p[need]
+		if v == "" {
+			v, _ = s.ctx.Get(need)
+		}
+		if v == "" {
+			return nil, fmt.Errorf("%s needs %s: give %s=<name> or set it once with: goui remote ctx set %s=<name>", r.Name, need, need, need)
+		}
+		if need == "rg" {
+			c.rg = v
+		} else {
+			c.df = v
+		}
+	}
+	if id, ok := p["id"]; ok && strings.HasPrefix(id, "#") {
+		full, err := s.ctx.expandID(id)
+		if err != nil {
+			return nil, err
+		}
+		c.p["id"] = full
+	}
+	t, err := r.run(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	cfg := s.shape(req.Opts, false)
+	out, err := buildTableReply(t, cfg)
+	if err != nil {
+		return nil, err
+	}
+	out.MS = time.Since(t0).Milliseconds()
+	ent.Rows = out.N
+	s.ctx.save()
+	b, err := marshalNoEscape(out)
+	ent.Bytes = len(b)
+	return b, err
+}
+
+// ---- reading az JSON ----
+
+// colSpec says where a column comes from. paths are tried in order; fn turns the
+// value into a cell: "" as is, "count" the length of a list, "keys" the names of
+// an object, "type" the last part of a dotted type name.
+type colSpec struct {
+	Name  string
+	Paths []string
+	Fn    string
+}
+
+func getPath(v any, path string) any {
+	for _, part := range strings.Split(path, ".") {
+		o, ok := v.(*obj)
+		if !ok {
+			return nil
+		}
+		v = o.vals[part]
+	}
+	return v
+}
+
+func (cs colSpec) cell(o *obj) any {
+	var v any
+	for _, p := range cs.Paths {
+		if v = getPath(o, p); v != nil {
+			break
+		}
+	}
+	if v == nil {
+		return nil
+	}
+	switch cs.Fn {
+	case "count":
+		if a, ok := v.([]any); ok {
+			return int64(len(a))
+		}
+		return nil
+	case "keys":
+		if m, ok := v.(*obj); ok {
+			return strings.Join(m.keys, ",")
+		}
+		return nil
+	case "type":
+		if s, ok := v.(string); ok {
+			if i := strings.LastIndexAny(s, "./"); i >= 0 {
+				s = s[i+1:]
+			}
+			return s
+		}
+	}
+	return cellOf(v)
+}
+
+// azRows decodes az output into row objects, and the continuation token if any.
+func azRows(data []byte) (rows []*obj, token string, err error) {
+	v, err := decodeOrdered(data)
+	if err != nil {
+		return nil, "", fmt.Errorf("the output is not JSON: %v", err)
+	}
+	if o, ok := v.(*obj); ok {
+		if arr, ok := o.vals["value"].([]any); ok {
+			if t, ok := o.vals["continuationToken"].(string); ok {
+				token = t
+			}
+			v = arr
+		} else {
+			return []*obj{o}, "", nil
+		}
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return nil, "", errors.New("az printed something other than a list or an object")
+	}
+	for _, e := range arr {
+		if o, ok := e.(*obj); ok {
+			rows = append(rows, o)
+		}
+	}
+	return rows, token, nil
+}
+
+func tableOf(rows []*obj, cols []colSpec) *Table {
+	t := &Table{Cols: make([]string, len(cols)), Rows: make([][]any, 0, len(rows))}
+	for i, c := range cols {
+		t.Cols[i] = c.Name
+	}
+	for _, o := range rows {
+		row := make([]any, len(cols))
+		for i, c := range cols {
+			row[i] = c.cell(o)
+		}
+		t.Rows = append(t.Rows, row)
+	}
+	return t
+}
+
+// sortTable orders rows by a column; a leading "-" means newest/largest first.
+// Times are ISO text and sort as text; missing values go last.
+func sortTable(t *Table, spec string) {
+	desc := strings.HasPrefix(spec, "-")
+	col := -1
+	for i, c := range t.Cols {
+		if c == strings.TrimPrefix(spec, "-") {
+			col = i
+		}
+	}
+	if col < 0 {
+		return
+	}
+	key := func(row []any) (string, bool) {
+		if s, ok := row[col].(string); ok {
+			return s, true
+		}
+		if row[col] == nil {
+			return "", false
+		}
+		return fmt.Sprint(row[col]), true
+	}
+	sort.SliceStable(t.Rows, func(i, j int) bool {
+		a, aok := key(t.Rows[i])
+		b, bok := key(t.Rows[j])
+		if aok != bok {
+			return aok
+		}
+		if desc {
+			return a > b
+		}
+		return a < b
+	})
+}
+
+func str(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func num(v any) float64 {
+	switch x := v.(type) {
+	case interface{ Float64() (float64, error) }:
+		f, _ := x.Float64()
+		return f
+	}
+	return 0
+}
+
+func seconds(v any) any {
+	if v == nil {
+		return nil
+	}
+	return int64(math.Round(num(v) / 1000))
+}
+
+// ---- the recipes ----
+
+func adfList(cmd []string, cols []colSpec) func(context.Context, *recipeCall) (*Table, error) {
+	return func(ctx context.Context, c *recipeCall) (*Table, error) {
+		data, err := c.az(ctx, append(append([]string(nil), cmd...), c.factoryArgs()...)...)
+		if err != nil {
+			return nil, err
+		}
+		rows, _, err := azRows(data)
+		if err != nil {
+			return nil, err
+		}
+		t := tableOf(rows, cols)
+		sortTable(t, "name")
+		return t, nil
+	}
+}
+
+func adfFactories(ctx context.Context, c *recipeCall) (*Table, error) {
+	args := []string{"datafactory", "list"}
+	if rg := c.p["rg"]; rg != "" {
+		args = append(args, "-g", rg)
+	}
+	data, err := c.az(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := azRows(data)
+	if err != nil {
+		return nil, err
+	}
+	t := tableOf(rows, []colSpec{
+		{"name", []string{"name"}, ""}, {"rg", []string{"resourceGroup"}, ""}, {"location", []string{"location"}, ""},
+	})
+	sortTable(t, "name")
+	return t, nil
+}
+
+func adfPipeline(ctx context.Context, c *recipeCall) (*Table, error) {
+	data, err := c.az(ctx, append([]string{"datafactory", "pipeline", "show", "--name", c.p["name"]}, c.factoryArgs()...)...)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := azRows(data)
+	if err != nil || len(rows) == 0 {
+		return nil, errors.New("adf.pipeline: no such pipeline")
+	}
+	acts, _ := firstPath(rows[0], "activities", "properties.activities").([]any)
+	t := &Table{Cols: []string{"activity", "type", "after", "uses"}, Rows: [][]any{}}
+	for _, a := range acts {
+		o, ok := a.(*obj)
+		if !ok {
+			continue
+		}
+		var after []string
+		if deps, ok := o.vals["dependsOn"].([]any); ok {
+			for _, d := range deps {
+				if do, ok := d.(*obj); ok {
+					after = append(after, str(do.vals["activity"]))
+				}
+			}
+		}
+		t.Rows = append(t.Rows, []any{
+			str(o.vals["name"]), str(o.vals["type"]), strings.Join(after, ","), activityRefs(o),
+		})
+	}
+	return t, nil
+}
+
+func firstPath(o *obj, paths ...string) any {
+	for _, p := range paths {
+		if v := getPath(o, p); v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+// activityRefs lists the datasets, linked services and pipelines an activity
+// refers to (one level, by reference name).
+func activityRefs(a *obj) string {
+	var refs []string
+	seen := map[string]bool{}
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 6 {
+			return
+		}
+		switch x := v.(type) {
+		case *obj:
+			if n := str(x.vals["referenceName"]); n != "" && !seen[n] {
+				seen[n] = true
+				refs = append(refs, n)
+			}
+			for _, k := range x.keys {
+				if k != "dependsOn" && k != "userProperties" {
+					walk(x.vals[k], depth+1)
+				}
+			}
+		case []any:
+			for _, e := range x {
+				walk(e, depth+1)
+			}
+		}
+	}
+	for _, k := range []string{"inputs", "outputs", "linkedServiceName", "typeProperties"} {
+		walk(a.vals[k], 0)
+	}
+	return strings.Join(refs, ",")
+}
+
+func statusFilter(status string) []string {
+	return []string{"--filters", "operand=Status", "operator=Equals", "values=" + status}
+}
+
+// runsQuery returns the pipeline runs updated since the window start, following
+// continuation tokens up to maxRecipePages pages.
+func (c *recipeCall) runs(ctx context.Context, filters ...[]string) ([]*obj, bool, error) {
+	from, to := c.since()
+	base := append([]string{"datafactory", "pipeline-run", "query-by-factory"}, c.factoryArgs()...)
+	base = append(base, "--last-updated-after", from, "--last-updated-before", to)
+	for _, f := range filters {
+		base = append(base, f...)
+	}
+	var all []*obj
+	token := ""
+	for page := 0; page < maxRecipePages; page++ {
+		args := base
+		if token != "" {
+			args = append(append([]string(nil), base...), "--continuation-token", token)
+		}
+		data, err := c.az(ctx, args...)
+		if err != nil {
+			if page > 0 {
+				return all, true, nil // keep what the earlier pages gave
+			}
+			return nil, false, err
+		}
+		rows, next, err := azRows(data)
+		if err != nil {
+			return nil, false, err
+		}
+		all = append(all, rows...)
+		if next == "" || len(rows) == 0 {
+			return all, false, nil
+		}
+		if len(all) >= maxRecipeRows {
+			return all[:maxRecipeRows], true, nil
+		}
+		token = next
+	}
+	return all, true, nil
+}
+
+var runCols = []colSpec{
+	{"pipeline", []string{"pipelineName"}, ""},
+	{"status", []string{"status"}, ""},
+	{"start", []string{"runStart"}, ""},
+	{"s", []string{"durationInMs"}, "s"},
+	{"run", []string{"runId"}, ""},
+	{"msg", []string{"message"}, ""},
+}
+
+func tableOfRuns(rows []*obj) *Table {
+	t := tableOf(rows, runCols)
+	for _, r := range t.Rows {
+		r[3] = seconds(r[3])
+	}
+	return t
+}
+
+func adfRuns(ctx context.Context, c *recipeCall) (*Table, error) {
+	var filters [][]string
+	if s := c.p["status"]; s != "" {
+		filters = append(filters, statusFilter(s))
+	}
+	if p := c.p["pipeline"]; p != "" {
+		filters = append(filters, []string{"--filters", "operand=PipelineName", "operator=Equals", "values=" + p})
+	}
+	rows, _, err := c.runs(ctx, filters...)
+	if err != nil {
+		return nil, err
+	}
+	t := tableOfRuns(rows)
+	sortTable(t, "-start")
+	return t, nil
+}
+
+func adfRun(ctx context.Context, c *recipeCall) (*Table, error) {
+	o, err := c.showRun(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t := &Table{Cols: []string{"key", "value"}, Rows: [][]any{}}
+	add := func(k string, v any) {
+		if v != nil && v != "" {
+			t.Rows = append(t.Rows, []any{k, v})
+		}
+	}
+	add("pipeline", getPath(o, "pipelineName"))
+	add("status", getPath(o, "status"))
+	add("start", getPath(o, "runStart"))
+	add("end", getPath(o, "runEnd"))
+	add("s", seconds(getPath(o, "durationInMs")))
+	add("by", getPath(o, "invokedBy.name"))
+	add("msg", getPath(o, "message"))
+	if p := getPath(o, "parameters"); p != nil {
+		add("params", cellOf(p))
+	}
+	return t, nil
+}
+
+func (c *recipeCall) showRun(ctx context.Context) (*obj, error) {
+	data, err := c.az(ctx, append([]string{"datafactory", "pipeline-run", "show", "--run-id", c.p["id"]}, c.factoryArgs()...)...)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := azRows(data)
+	if err != nil || len(rows) == 0 {
+		return nil, errors.New("no such pipeline run")
+	}
+	return rows[0], nil
+}
+
+// adfActs shows the activity runs of one pipeline run. The service wants a time
+// window, so the run is read first and the window is its start and end, an hour
+// either side.
+func adfActs(ctx context.Context, c *recipeCall) (*Table, error) {
+	run, err := c.showRun(ctx)
+	if err != nil {
+		return nil, err
+	}
+	const layout = "2006-01-02T15:04:05Z"
+	start, end := c.now.Add(-24*time.Hour), c.now
+	if tm, ok := parseAzTime(str(getPath(run, "runStart"))); ok {
+		start = tm
+	}
+	if tm, ok := parseAzTime(str(getPath(run, "runEnd"))); ok {
+		end = tm
+	} else if start.After(end) {
+		end = start
+	}
+	data, err := c.az(ctx, append([]string{"datafactory", "activity-run", "query-by-pipeline-run", "--run-id", c.p["id"]},
+		append(c.factoryArgs(),
+			"--last-updated-after", start.Add(-time.Hour).UTC().Format(layout),
+			"--last-updated-before", end.Add(time.Hour).UTC().Format(layout))...)...)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := azRows(data)
+	if err != nil {
+		return nil, err
+	}
+	t := tableOf(rows, []colSpec{
+		{"activity", []string{"activityName"}, ""},
+		{"type", []string{"activityType"}, "type"},
+		{"status", []string{"status"}, ""},
+		{"start", []string{"activityRunStart"}, ""},
+		{"s", []string{"durationInMs"}, "s"},
+		{"err", []string{"error.message"}, ""},
+	})
+	for _, r := range t.Rows {
+		r[4] = seconds(r[4])
+	}
+	if want := c.p["status"]; want != "" {
+		kept := t.Rows[:0]
+		for _, r := range t.Rows {
+			if str(r[2]) == want {
+				kept = append(kept, r)
+			}
+		}
+		t.Rows = kept
+	}
+	sortTable(t, "start")
+	return t, nil
+}
+
+func parseAzTime(s string) (time.Time, bool) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999-07:00", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func adfTriggerRuns(ctx context.Context, c *recipeCall) (*Table, error) {
+	from, to := c.since()
+	data, err := c.az(ctx, append([]string{"datafactory", "trigger-run", "query-by-factory"},
+		append(c.factoryArgs(), "--last-updated-after", from, "--last-updated-before", to)...)...)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := azRows(data)
+	if err != nil {
+		return nil, err
+	}
+	t := tableOf(rows, []colSpec{
+		{"trigger", []string{"triggerName"}, ""},
+		{"status", []string{"status"}, ""},
+		{"time", []string{"triggerRunTimestamp"}, ""},
+		{"run", []string{"triggerRunId"}, ""},
+		{"pipelines", []string{"triggeredPipelines"}, "keys"},
+	})
+	sortTable(t, "-time")
+	return t, nil
+}
+
+// adfHealth groups the runs of the window by pipeline.
+func adfHealth(ctx context.Context, c *recipeCall) (*Table, error) {
+	rows, more, err := c.runs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type agg struct {
+		ok, failed, running int64
+		lastFail, lastMsg   string
+	}
+	by := map[string]*agg{}
+	for _, o := range rows {
+		name := str(o.vals["pipelineName"])
+		a := by[name]
+		if a == nil {
+			a = &agg{}
+			by[name] = a
+		}
+		switch str(o.vals["status"]) {
+		case "Succeeded":
+			a.ok++
+		case "Failed":
+			a.failed++
+			if st := str(o.vals["runStart"]); st >= a.lastFail {
+				a.lastFail, a.lastMsg = st, str(o.vals["message"])
+			}
+		case "InProgress", "Queued":
+			a.running++
+		}
+	}
+	t := &Table{Cols: []string{"pipeline", "ok", "failed", "running", "last_fail", "last_msg"}, Rows: [][]any{}}
+	for name, a := range by {
+		var lf, lm any
+		if a.failed > 0 {
+			lf, lm = a.lastFail, a.lastMsg
+		}
+		t.Rows = append(t.Rows, []any{name, a.ok, a.failed, a.running, lf, lm})
+	}
+	sort.SliceStable(t.Rows, func(i, j int) bool {
+		fi, fj := t.Rows[i][2].(int64), t.Rows[j][2].(int64)
+		if fi != fj {
+			return fi > fj
+		}
+		return str(t.Rows[i][0]) < str(t.Rows[j][0])
+	})
+	if more {
+		// Counts are a lower bound; say so with a last row the reader cannot miss.
+		t.Rows = append(t.Rows, []any{"(more runs than were read)", nil, nil, nil, nil, nil})
+	}
+	return t, nil
+}

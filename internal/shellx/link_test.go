@@ -95,7 +95,7 @@ func TestShellOpsOverTheLink(t *testing.T) {
 
 // adfRuns builds what `az datafactory pipeline-run query-by-factory` really
 // prints for n runs: every field of a run object, indented.
-func adfRuns(n int) string {
+func syntheticADFRuns(n int) string {
 	var runs []string
 	for i := 0; i < n; i++ {
 		status := "Succeeded"
@@ -128,7 +128,7 @@ func adfRuns(n int) string {
 // The plan claims a 50-run answer shrinks from tens of KB to a couple of KB on the
 // link. Measure it with the real code.
 func TestWireSizeOfADFRuns(t *testing.T) {
-	raw := adfRuns(50)
+	raw := syntheticADFRuns(50)
 	svc, _ := newTestService(t, "az", nil)
 	svc.runAz = func(ctx context.Context, args []string) (procResult, error) {
 		return procResult{Stdout: []byte(raw)}, nil

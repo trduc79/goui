@@ -51,6 +51,10 @@ var cAzWords = []string{
 	"Cancelled", "Queued",
 	// the most common projection
 	"[].name",
+	// recipe names and their usual parameters (ops 0x29)
+	"adf.factories", "adf.pipelines", "adf.pipeline", "adf.runs", "adf.run", "adf.acts", "adf.triggers",
+	"adf.trigger-runs", "adf.linked", "adf.datasets", "adf.ir", "adf.health",
+	"since=1h", "since=6h", "since=24h", "since=7d", "status=Failed", "status=Succeeded", "status=InProgress",
 }
 
 const (
@@ -253,6 +257,42 @@ func (r *reader) azToken() string {
 	return ""
 }
 
+// encodeRecipe: options, uvarint argument count, name token, argument tokens.
+func encodeRecipe(arg string) ([]byte, bool) {
+	var a shellreq.RecipeReq
+	if strictUnmarshal(arg, &a) != nil || len(a.Args) > shellreq.MaxTokens || a.Name == "" {
+		return nil, false
+	}
+	b, ok := appendOpts(nil, a.Opts)
+	if !ok {
+		return nil, false
+	}
+	b = binary.AppendUvarint(b, uint64(len(a.Args)))
+	b = appendAzToken(b, a.Name)
+	for _, tok := range a.Args {
+		b = appendAzToken(b, tok)
+	}
+	return b, true
+}
+
+func decodeRecipe(b []byte) (string, error) {
+	r := reader{b: b}
+	a := shellreq.RecipeReq{Opts: r.opts()}
+	n := r.uvarint()
+	if n > shellreq.MaxTokens {
+		return "", errTruncated
+	}
+	a.Name = r.azToken()
+	for i := uint64(0); i < n; i++ {
+		a.Args = append(a.Args, r.azToken())
+	}
+	if r.err != nil || len(r.b) != 0 {
+		return "", errTruncated
+	}
+	out, err := json.Marshal(a)
+	return string(out), err
+}
+
 func decodeAz(b []byte) (string, error) {
 	r := reader{b: b}
 	a := shellreq.AzReq{Opts: r.opts()}
@@ -355,6 +395,9 @@ func sameShellArg(op uint8, a, b string) bool {
 	switch op {
 	case ExecAz:
 		var x, y shellreq.AzReq
+		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+	case ExecRecipe:
+		var x, y shellreq.RecipeReq
 		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 	case ExecCtx:
 		var x, y shellreq.CtxReq

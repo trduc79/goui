@@ -68,6 +68,10 @@ var azBannedFlags = map[string]bool{
 	"--only-show-errors": true, "--yes": true, "-y": true, "--no-wait": true,
 }
 
+// azFlagExceptions are flags whose name contains a denied word but which carry no
+// secret: a paging cursor of a list call.
+var azFlagExceptions = map[string]bool{"--continuation-token": true}
+
 var flagRe = regexp.MustCompile(`^--?[A-Za-z][A-Za-z0-9-]*$`)
 
 // AzAllowList returns the allowed commands, one per line, for `goui remote az -list`.
@@ -160,7 +164,7 @@ func CheckAz(tokens []string) error {
 			if azBannedFlags[name] {
 				return fmt.Errorf("az: flag %s is not allowed", name)
 			}
-			if d := deniedWord(strings.TrimLeft(name, "-")); d != "" {
+			if d := deniedWord(strings.TrimLeft(name, "-")); d != "" && !azFlagExceptions[name] {
 				return fmt.Errorf("az: flag %s is not allowed (%q)", name, d)
 			}
 			if name == "--query" && hasVal && len(val) > shellreq.MaxQuery {

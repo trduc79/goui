@@ -59,4 +59,18 @@ func TestAzLive(t *testing.T) {
 		rep := decodeReply(t, out)
 		t.Logf("%d bytes, cols=%v n=%v", len(out), rep["cols"], rep["n"])
 	})
+	t.Run("recipe adf.factories", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+		defer cancel()
+		out, err := s.Recipe(ctx, `{"name":"adf.factories"}`)
+		if err != nil {
+			t.Logf("error (expected when the extension is missing): %v", err)
+			if !strings.Contains(err.Error(), "datafactory") {
+				t.Errorf("unmapped error: %v", err)
+			}
+			return
+		}
+		rep := decodeReply(t, out)
+		t.Logf("%d bytes, cols=%v n=%v", len(out), rep["cols"], rep["n"])
+	})
 }

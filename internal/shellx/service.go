@@ -67,8 +67,10 @@ func ParseFamilies(v string) ([]string, error) {
 		case "az", "ps":
 			out = append(out, f)
 			seen[f] = true
-		case "adf", "sql":
-			return nil, fmt.Errorf("-shell %s is not available yet (planned for phase 2); use az for ADF exploration for now", f)
+		case "adf":
+			return nil, errors.New("-shell adf: the adf recipes are part of the az family; use -shell az")
+		case "sql":
+			return nil, errors.New("-shell sql is not available yet (planned for the next step of phase 2)")
 		default:
 			return nil, fmt.Errorf("-shell: unknown family %q (az, ps)", f)
 		}
@@ -84,6 +86,7 @@ type Service struct {
 	start time.Time
 
 	runAz azRunner
+	now   func() time.Time // tests set it
 	azLoc azLocator
 }
 
@@ -126,6 +129,13 @@ func New(cfg Config) (*Service, error) {
 	}
 	s.runAz = s.defaultAzRunner()
 	return s, nil
+}
+
+func (s *Service) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // Config returns the effective configuration.

@@ -42,7 +42,7 @@ still hears goodbye while a result is unacked.
 
 ## Host (`goui remote <sub>`)
 Subcommands: keygen, ping, apps, snapshot, act, teams (status, chats, open,
-read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx` (shell.md), hub, paste.
+read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx`, `adf` (shell.md), hub, paste.
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
 `-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),
