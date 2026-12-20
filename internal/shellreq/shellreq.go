@@ -154,3 +154,21 @@ type CtxReq struct {
 // Any other key made of lower-case letters, digits and "_" is a free variable;
 // "@key" in an az argument is replaced by its value.
 var CtxKeys = []string{"sub", "rg", "df", "sql", "db", "tz"}
+
+// Disk operations (the bulk path over the redirected drive, docs/plan-disktalk.md).
+const (
+	DiskStatus = "status"
+	DiskProbe  = "probe"
+	DiskExport = "export"
+	DiskResend = "resend"
+	DiskCancel = "cancel"
+	DiskResume = "resume"
+)
+
+// DiskReq is one disk operation. ID is the job number.
+type DiskReq struct {
+	Op     string `json:"op"`
+	ID     int    `json:"id,omitempty"`
+	Chunks string `json:"chunks,omitempty"` // resend: "18,20-22"
+	Fmt    string `json:"fmt,omitempty"`    // export: csv, jsonl or text
+}

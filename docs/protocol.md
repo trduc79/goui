@@ -57,7 +57,7 @@ teams 0x24, plugin 0x25 (JSON `{plugin, args:[...], profile?}`, not table-coded;
 Only on a helper started with `-shell` (the helper sets bit 1 of `Hello.Caps`,
 so the host can refuse before typing). `ps` 0x26 (JSON `PSReq`, deflate only),
 `az` 0x27 (JSON `AzReq`, compact form), `ctx` 0x2B (JSON `CtxReq`, compact form);
-0x28 SQL, 0x29 recipes and 0x2A jobs are reserved for the next phases. The
+0x28 SQL, 0x29 recipes and 0x2A jobs, and the disk path `disk` 0x2C (JSON `DiskReq`, only with `-disk`, Hello cap bit 4; see disk.md). The
 request types live in `internal/shellreq`, shared by the helper and the codec.
 
 Compact az request: an options byte (`0x01` max_bytes, `0x02` max_rows, `0x04`

@@ -41,6 +41,7 @@ type shellCLI struct {
 	fullIDs  bool
 	cell     int
 	changed  bool
+	fmtName  string
 
 	asJSON bool
 	asCSV  bool
@@ -195,7 +196,13 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		arg, err := marshalArg(shellreq.RecipeReq{Name: name, Args: args[1:], Opts: opts})
 		return remoteCall{op: rdpbridge.ExecRecipe, arg: arg, render: render}, err
 
+	case "disk":
+		return planDiskCall(args, c)
+
 	case "job":
+		if len(args) > 0 && args[0] == "export" {
+			return planDiskCall(args, c)
+		}
 		req := shellreq.JobReq{Op: shellreq.JobList}
 		if len(args) > 0 {
 			req.Op = args[0]
@@ -406,6 +413,9 @@ func cmdRemoteShell(sub string, args []string) error {
 	if sub == "adf" || sub == "recipe" || sub == "sql" {
 		fs.BoolVar(&cli.changed, "changed", false, "send only the rows that are new or different since the last identical call (watching runs)")
 		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
+	}
+	if sub == "job" || sub == "disk" {
+		fs.StringVar(&cli.fmtName, "fmt", "", "export format: csv (default for tables), jsonl or text")
 	}
 	if sub == "job" {
 		fs.Func("where", "keep rows where column=value, column!=value, column~text, column>n or column<n; repeatable", func(v string) error {

@@ -329,6 +329,9 @@ func cmdRemoteHub(args []string) error {
 	fs.BoolVar(&doStop, "stop", false, "stop the running hub")
 	fs.BoolVar(&doStatus, "status", false, "say whether the hub is running")
 	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the hub at once")
+	var diskDir, diskRecv string
+	fs.StringVar(&diskDir, "disk-dir", os.Getenv("GOUI_DISK_DIR"), "run the disk collector on this folder (the one the RDP client redirects, e.g. G:\\goui-disk); env GOUI_DISK_DIR")
+	fs.StringVar(&diskRecv, "disk-recv", "", "where received results are kept (default %LOCALAPPDATA%\\goui\\disk\\recv)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -379,6 +382,14 @@ func cmdRemoteHub(args []string) error {
 	defer stop()
 	go pauseHotkey(ctx)
 	go emergencyStop(ctx, stopVK, false)
+	if diskDir != "" {
+		col, err := startCollector(key, diskDir, diskRecv)
+		if err != nil {
+			return err
+		}
+		defer col.Close()
+		rdpbridge.Logf("hub: disk collector on %s", diskDir)
+	}
 	h := &hubServer{key: key, auth: auth, reuse: reuse, idle: idle, jobs: make(chan *hubJob, 64), start: time.Now(), locate: locateSession}
 	rdpbridge.Logf("hub: started (key fingerprint %s), session kept %v after the last command", fingerprint(key), reuse)
 	h.listen(ctx, stop, ln)

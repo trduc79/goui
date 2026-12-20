@@ -1,6 +1,6 @@
 # Plan: disktalk, the bulk data path over the RDP-redirected drive
 
-Status: **plan only, nothing implemented.** This document is the spec. It
+Status: **Phase D1 is implemented** (see [disk.md](disk.md) for what is built, tested and not built); D0, D2, D3 and D4 are not. The owner has answered the compliance questions (plan-powershell-helper.md section 13). This document is the spec. It
 replaces the short "bulk path" note in
 [plan-powershell-helper.md](plan-powershell-helper.md) section 11. Phase D0
 (measurements on the real remote) must run before any code is merged, because

@@ -32,6 +32,7 @@
 | `-shell-audit` | full | audit log: `full` (arguments, SQL and script text), `hash` (hash of the request only), `off` |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` results |
 | `-shell-script-cache` | 32 | `ps` scripts kept in memory so the host can run them again by hash (0 = none) |
+| `-disk PATH` and `-disk-*` | off | the disk (bulk) path, see [disk.md](disk.md) |
 | `-shell-adf-write` | off | allow the adf write actions `rerun` and `cancel` (preview, then confirm token) |
 | `-shell-adf-rest` | true | ADF recipes call the ADF REST API directly from the helper (az is the fallback) |
 | `-shell-dir` | `~/goui/shell` | context file, audit log, stored job results |

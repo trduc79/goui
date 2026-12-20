@@ -743,3 +743,49 @@ func (s *Service) jobStatus(j *job, cfg shapeCfg) ([]byte, error) {
 	}
 	return marshalNoEscape(rep)
 }
+
+// JobData is what the disk path reads from a finished job: the stored result, whole.
+type JobData struct {
+	Family, Verb string
+	IsText       bool
+	Text         string
+	Cols         []string
+	Rows         [][]any
+	More         bool // the result had more than the job kept
+}
+
+// JobSource returns the stored result of a finished job for export. The values are
+// as the job shaped them (times and ids may be short forms): the export path of a
+// finished job carries what the job kept, not a fresh full-size query.
+func (s *Service) JobSource(id int) (JobData, error) {
+	j := s.jobs.get(id)
+	if j == nil {
+		return JobData{}, fmt.Errorf("job %d: no such job (goui remote job list)", id)
+	}
+	s.jobs.mu.Lock()
+	state := j.State
+	s.jobs.mu.Unlock()
+	if state != jobOK {
+		return JobData{}, fmt.Errorf("job %d is %s: only a finished job can be exported", id, state)
+	}
+	spool, err := s.jobs.spool(j)
+	if err != nil {
+		return JobData{}, fmt.Errorf("job %d: the stored result is gone", id)
+	}
+	dec := json.NewDecoder(bytes.NewReader(spool))
+	dec.UseNumber()
+	var in struct {
+		Text *string  `json:"text"`
+		Cols []string `json:"cols"`
+		Rows [][]any  `json:"rows"`
+		More bool     `json:"more"`
+	}
+	if err := dec.Decode(&in); err != nil {
+		return JobData{}, errors.New("the stored result is not readable")
+	}
+	d := JobData{Family: j.Family, Verb: j.Verb, Cols: in.Cols, Rows: in.Rows, More: in.More}
+	if in.Text != nil {
+		d.IsText, d.Text = true, *in.Text
+	}
+	return d, nil
+}

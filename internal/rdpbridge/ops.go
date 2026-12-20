@@ -51,7 +51,13 @@ const (
 	// ExecJob lists, reads, cancels or drops the helper's background jobs.
 	// Argument: JSON shellreq.JobReq (compact form available).
 	ExecJob uint8 = 0x2A
+	// ExecDisk controls the bulk path over the redirected drive: status, probe,
+	// export, resend, cancel, resume. Argument: JSON shellreq.DiskReq. Only with -disk.
+	ExecDisk uint8 = 0x2C
 )
+
+// IsDiskOp reports whether op belongs to the disk (bulk) path.
+func IsDiskOp(op uint8) bool { return op == ExecDisk }
 
 // IsShellOp reports whether op belongs to the shell family of operations.
 func IsShellOp(op uint8) bool {
@@ -64,3 +70,6 @@ func IsShellOp(op uint8) bool {
 
 // HelloCapShell is the Hello.Caps bit a helper sets when it serves shell operations.
 const HelloCapShell uint16 = 2
+
+// HelloCapDisk is the Hello.Caps bit a helper sets when it was started with -disk.
+const HelloCapDisk uint16 = 4

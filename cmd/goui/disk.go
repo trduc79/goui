@@ -1,0 +1,432 @@
+package main
+
+import (
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"goui/internal/disktalk"
+	"goui/internal/rdpbridge"
+	"goui/internal/shellreq"
+)
+
+// The bulk path (docs/disk.md, docs/plan-disktalk.md): results too big for the
+// screen link go through the folder the RDP client redirects. The helper cuts and
+// sends sealed chunks (-disk); the host collector (in the hub, or goui disk
+// collect) receives them.
+
+var diskHelper *disktalk.Helper
+
+var errDiskNotOffered = errors.New("the helper does not serve the disk path: start it with -disk <the shared folder as the remote sees it> (see docs/disk.md)")
+
+// diskFlags are the helper's -disk* flags.
+type diskFlags struct {
+	path                              string
+	chunkTarget                       time.Duration
+	chunkMin, chunkMax, ioBlock       sizeFlag
+	opTimeout                         time.Duration
+	maxStuck                          int
+	slow, window, hostMinFree, jobMax sizeFlag
+	spoolMax                          sizeFlag
+	ackEvery, ackWait, keep, giveUp   time.Duration
+}
+
+// sizeFlag is an int64 that reads 256KB, 16MB, 2GB.
+type sizeFlag struct {
+	v   int64
+	def int64
+}
+
+func (s *sizeFlag) String() string { return fmt.Sprint(s.v) }
+func (s *sizeFlag) Set(v string) error {
+	v = strings.ToUpper(strings.TrimSpace(v))
+	mult := int64(1)
+	for _, u := range []struct {
+		suf  string
+		mult int64
+	}{{"KB/S", 1 << 10}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"KB", 1 << 10}, {"G", 1 << 30}, {"M", 1 << 20}, {"K", 1 << 10}} {
+		if strings.HasSuffix(v, u.suf) {
+			mult, v = u.mult, strings.TrimSuffix(v, u.suf)
+			break
+		}
+	}
+	var n int64
+	if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n < 0 {
+		return fmt.Errorf("%q is not a size (examples: 256KB, 16MB, 2GB)", v)
+	}
+	s.v = n * mult
+	return nil
+}
+func (s sizeFlag) or(def int64) int64 {
+	if s.v == 0 {
+		return def
+	}
+	return s.v
+}
+
+func (d *diskFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&d.path, "disk", os.Getenv("GOUI_DISK"), "send big results through the redirected drive: the shared folder as seen from this session, e.g. \\\\tsclient\\G\\goui-disk; env GOUI_DISK; default off (see docs/disk.md)")
+	fs.DurationVar(&d.chunkTarget, "disk-chunk-target", 30*time.Second, "wanted time to write one chunk")
+	fs.Var(&d.chunkMin, "disk-chunk-min", "smallest chunk (default 256KB)")
+	fs.Var(&d.chunkMax, "disk-chunk-max", "largest chunk (default 16MB)")
+	fs.Var(&d.ioBlock, "disk-io-block", "bytes per WriteFile call (default 1MB)")
+	fs.DurationVar(&d.opTimeout, "disk-op-timeout", 90*time.Second, "deadline of one drive operation before it is cancelled")
+	fs.IntVar(&d.maxStuck, "disk-max-stuck", 2, "abandoned drive workers before the drive is switched off until the helper restarts")
+	fs.Var(&d.slow, "disk-slow", "under this write rate the drive counts as slow (default 32KB, per second)")
+	fs.Var(&d.window, "disk-window", "bytes written but not yet acknowledged by the host (default 512MB)")
+	fs.Var(&d.hostMinFree, "disk-host-min-free", "stop sending when the host reports less free space (default 2GB)")
+	fs.Var(&d.jobMax, "disk-job-max", "largest compressed result of one transfer (default 2GB)")
+	fs.Var(&d.spoolMax, "disk-spool-max", "all staging together (default 5GB)")
+	fs.DurationVar(&d.ackEvery, "disk-ack-every", 20*time.Second, "how often the host's ack file is read while transfers run")
+	fs.DurationVar(&d.ackWait, "disk-ack-wait", 30*time.Minute, "no ack for this long: the transfer waits for the host")
+	fs.DurationVar(&d.keep, "disk-keep", 72*time.Hour, "staged chunks are kept this long after a transfer ends")
+	fs.DurationVar(&d.giveUp, "disk-give-up", 6*time.Hour, "no progress for this long: the transfer fails (the chunks are kept, disk resume tries again)")
+}
+
+func goHome() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// setupDisk starts the helper's disk sender when -disk is given.
+func setupDisk(d diskFlags, key []byte) error {
+	if d.path == "" {
+		return nil
+	}
+	host, _ := os.Hostname()
+	keys := disktalk.NewKeys(key)
+	dir := filepath.Join(goHome(), "goui", "shell")
+	if shellSvc != nil {
+		dir = shellSvc.Config().Dir
+	}
+	audit := func(event string, f map[string]any) {
+		if shellSvc != nil {
+			shellSvc.Event(event, f)
+		}
+	}
+	cfg := disktalk.Config{
+		Remote: d.path, StateDir: dir, Keys: keys, Namespace: keys.Namespace(host + "\\" + os.Getenv("USERNAME")),
+		Drive:  disktalk.DriveConfig{OpTimeout: d.opTimeout, IOBlock: int(d.ioBlock.or(1 << 20)), MaxStuck: d.maxStuck, SlowRate: float64(d.slow.or(32 << 10))},
+		Sizing: disktalk.Sizing{Target: d.chunkTarget, Min: int(d.chunkMin.or(256 << 10)), Max: int(d.chunkMax.or(16 << 20))},
+		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
+		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Audit: audit,
+	}
+	h, err := disktalk.NewHelper(cfg)
+	if err != nil {
+		return err
+	}
+	h.Start()
+	diskHelper = h
+	rdpbridge.Logf("disk: sending big results to %s (namespace %s); the host needs: goui hub -disk-dir <the same folder on the host>", d.path, cfg.Namespace)
+	return nil
+}
+
+// ---- host side ----
+
+func diskStateDir() string {
+	if v := os.Getenv("LOCALAPPDATA"); v != "" {
+		return filepath.Join(v, "goui", "disk")
+	}
+	return filepath.Join(goHome(), "goui", "disk")
+}
+
+// hostAudit appends a line to the host's disk audit log (no data, only ids and counts).
+func hostAudit(event string, f map[string]any) {
+	m := map[string]any{"t": time.Now().UTC().Format("2006-01-02T15:04:05Z"), "op": event}
+	for k, v := range f {
+		m[k] = v
+	}
+	b, _ := json.Marshal(m)
+	p := filepath.Join(diskStateDir(), "audit.jsonl")
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	if fh, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		fh.Write(append(b, '\n'))
+		fh.Close()
+	}
+}
+
+func openCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
+	if recv == "" {
+		recv = filepath.Join(diskStateDir(), "recv")
+	}
+	return disktalk.NewCollector(disktalk.CollectorConfig{Dir: dir, RecvDir: recv, Keys: disktalk.NewKeys(key), Audit: hostAudit})
+}
+
+func startCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("-disk-dir %s is not a folder (create it, and redirect that drive into the remote session)", dir)
+	}
+	c, err := openCollector(key, dir, recv)
+	if err != nil {
+		return nil, err
+	}
+	c.Start(2 * time.Second)
+	return c, nil
+}
+
+func cmdDisk(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui disk collect|ls|get|drop  (see docs/disk.md)")
+	}
+	sub := args[0]
+	fs := newFlagSet("disk " + sub)
+	var dir, recv, out string
+	var gunzip, force bool
+	fs.StringVar(&dir, "disk-dir", os.Getenv("GOUI_DISK_DIR"), "the shared folder on this machine (the drive the RDP client redirects); env GOUI_DISK_DIR")
+	fs.StringVar(&recv, "disk-recv", "", "where received results are kept (default %LOCALAPPDATA%\\goui\\disk\\recv)")
+	if sub == "get" {
+		fs.StringVar(&out, "o", "", "copy the result here (a .gz name keeps it compressed; any other name decompresses it)")
+		fs.BoolVar(&gunzip, "gunzip", false, "decompress even when -o ends in .gz")
+		fs.BoolVar(&force, "force", false, "allow -o inside a OneDrive, Dropbox or Google Drive folder")
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	key, err := linkKey()
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "collect":
+		if dir == "" {
+			return errors.New("usage: goui disk collect -disk-dir G:\\goui-disk")
+		}
+		c, err := startCollector(key, dir, recv)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		fmt.Fprintf(os.Stderr, "goui disk: collecting from %s (Ctrl+C to stop)\n", dir)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		<-ctx.Done()
+		return nil
+	case "ls":
+		c, err := openCollector(key, dir, recv)
+		if err != nil {
+			return err
+		}
+		items := c.List()
+		if len(items) == 0 {
+			fmt.Println("nothing received yet")
+			return nil
+		}
+		for _, it := range items {
+			state := fmt.Sprintf("%d/%d chunks", it.Upto+1, it.Chunks)
+			if it.Chunks == 0 {
+				state = fmt.Sprintf("%d chunks, no manifest yet", it.Upto+1)
+			}
+			if it.Done {
+				state = "done"
+			}
+			fmt.Printf("job %-4d %s  %-10s %8d rows %10d B  %s%s\n", it.Job, it.XID[:8], state, it.Rows, it.Gz, it.Name, errSuffix(it.Err))
+		}
+		return nil
+	case "get":
+		if fs.NArg() != 1 {
+			return errors.New("usage: goui disk get <job or id> [-o file]")
+		}
+		c, err := openCollector(key, dir, recv)
+		if err != nil {
+			return err
+		}
+		r, err := c.Find(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		if !r.Done {
+			return fmt.Errorf("transfer %s is not complete yet (goui disk ls)", r.XID[:8])
+		}
+		if out == "" {
+			fmt.Println(r.Output)
+			return nil
+		}
+		if !force && inSyncedFolder(out) {
+			return fmt.Errorf("%s looks like a synced folder (OneDrive, Dropbox, Google Drive): the data would leave this machine; pick another place or add -force", out)
+		}
+		if err := copyResult(r.Output, out, gunzip); err != nil {
+			return err
+		}
+		hostAudit("recv.copy", map[string]any{"xid": r.XID, "target_ext": filepath.Ext(out)})
+		fmt.Println(out)
+		return nil
+	case "drop":
+		if len(args) != 2 {
+			return errors.New("usage: goui disk drop <job or id>")
+		}
+		c, err := openCollector(key, dir, recv)
+		if err != nil {
+			return err
+		}
+		return c.Drop(args[1])
+	}
+	return fmt.Errorf("unknown disk command %q (collect, ls, get, drop)", sub)
+}
+
+func errSuffix(e string) string {
+	if e == "" {
+		return ""
+	}
+	return "  ! " + e
+}
+
+func inSyncedFolder(p string) bool {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return false
+	}
+	l := strings.ToLower(abs)
+	for _, w := range []string{"\\onedrive", "\\dropbox", "\\google drive", "\\googledrive", "\\icloud"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
+}
+
+func copyResult(src, dst string, gunzip bool) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 1<<20)
+	var r io.Reader = in
+	if gunzip || !strings.HasSuffix(strings.ToLower(dst), ".gz") {
+		zr, err := gzip.NewReader(in)
+		if err != nil {
+			return err
+		}
+		r = zr
+	}
+	if _, err := io.Copy(w, r); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+// ---- host: goui remote disk ... and job export ----
+
+// planDiskCall builds the call for goui remote disk <op> / job export.
+func planDiskCall(args []string, c shellCLI) (remoteCall, error) {
+	render := diskRenderer(c)
+	if len(args) == 0 {
+		return remoteCall{}, errors.New("usage: goui remote disk status [job] | probe | resend <job> <chunks> | cancel <job> | resume <job>")
+	}
+	req := shellreq.DiskReq{Op: args[0], Fmt: c.fmtName}
+	num := func(s string) (int, error) {
+		var n int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(s, "#"), "%d", &n); err != nil || n < 1 || n > 65535 {
+			return 0, fmt.Errorf("%q is not a job number", s)
+		}
+		return n, nil
+	}
+	var err error
+	switch req.Op {
+	case shellreq.DiskStatus:
+		if len(args) > 2 {
+			return remoteCall{}, errors.New("usage: goui remote disk status [job]")
+		}
+		if len(args) == 2 {
+			req.ID, err = num(args[1])
+		}
+	case shellreq.DiskProbe:
+		if len(args) != 1 {
+			return remoteCall{}, errors.New("usage: goui remote disk probe")
+		}
+	case shellreq.DiskResend:
+		if len(args) != 3 {
+			return remoteCall{}, errors.New("usage: goui remote disk resend <job> <chunks, e.g. 18,20-22>")
+		}
+		if req.ID, err = num(args[1]); err == nil {
+			req.Chunks = args[2]
+		}
+	case shellreq.DiskCancel, shellreq.DiskResume, shellreq.DiskExport:
+		if len(args) != 2 {
+			return remoteCall{}, fmt.Errorf("usage: goui remote disk %s <job>", req.Op)
+		}
+		req.ID, err = num(args[1])
+	default:
+		return remoteCall{}, fmt.Errorf("unknown disk command %q (status, probe, resend, cancel, resume)", req.Op)
+	}
+	if err != nil {
+		return remoteCall{}, err
+	}
+	arg, err := marshalArg(req)
+	return remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: render}, err
+}
+
+func diskRenderer(c shellCLI) func(res []byte, session uintptr) error {
+	return func(res []byte, _ uintptr) error {
+		var m map[string]any
+		if err := json.Unmarshal(res, &m); err != nil {
+			return err
+		}
+		if c.asJSON {
+			return printJSON(m)
+		}
+		line := func(m map[string]any) string {
+			s := fmt.Sprintf("job %v: %v", m["job"], m["xs"])
+			if n, _ := m["xn"].(float64); n > 0 {
+				s += fmt.Sprintf(", chunk %v/%v, %v of %v bytes", m["xc"], m["xn"], num0(m["xb"]), num0(m["xt"]))
+			}
+			if k, _ := m["kbs"].(float64); k > 0 {
+				s += fmt.Sprintf(", %v KB/s", k)
+			}
+			if e, _ := m["eta"].(float64); e > 0 {
+				s += fmt.Sprintf(", about %ds left", int(e))
+			}
+			if e, _ := m["err"].(string); e != "" {
+				s += "  ! " + e
+			}
+			return s
+		}
+		if m["job"] != nil {
+			fmt.Println(line(m))
+		}
+		if d, ok := m["disk"].(string); ok {
+			fmt.Printf("drive: %s", d)
+			if l, ok := m["lat"].([]any); ok && len(l) == 3 {
+				fmt.Printf(" (create %vms, write %vms per MB, close %vms)", l[0], l[1], l[2])
+			}
+			if s, _ := m["stuck"].(float64); s > 0 {
+				fmt.Printf(", %v stuck workers", s)
+			}
+			fmt.Println()
+		}
+		if xs, ok := m["x"].([]any); ok {
+			for _, x := range xs {
+				if xm, ok := x.(map[string]any); ok {
+					fmt.Println(line(xm))
+				}
+			}
+		}
+		if n, ok := m["note"].(string); ok {
+			fmt.Println(n)
+		}
+		return nil
+	}
+}
+
+func num0(v any) int64 {
+	f, _ := v.(float64)
+	return int64(f)
+}

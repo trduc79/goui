@@ -1,0 +1,116 @@
+package main
+
+import (
+	"compress/gzip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"goui/internal/rdpbridge"
+)
+
+func TestPlanDiskCalls(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status"}, `{"op":"status"}`},
+		{[]string{"status", "7"}, `{"op":"status","id":7}`},
+		{[]string{"export", "#7"}, `{"op":"export","id":7}`},
+		{[]string{"resend", "7", "18,20-22"}, `{"op":"resend","id":7,"chunks":"18,20-22"}`},
+		{[]string{"cancel", "7"}, `{"op":"cancel","id":7}`},
+		{[]string{"probe"}, `{"op":"probe"}`},
+	}
+	for _, c := range cases {
+		call, err := planDiskCall(c.args, shellCLI{})
+		if err != nil || call.arg != c.want || call.op != rdpbridge.ExecDisk {
+			t.Errorf("%v -> %q %v, want %q", c.args, call.arg, err, c.want)
+		}
+	}
+	call, err := planDiskCall([]string{"export", "7"}, shellCLI{fmtName: "jsonl"})
+	if err != nil || call.arg != `{"op":"export","id":7,"fmt":"jsonl"}` {
+		t.Errorf("fmt: %q %v", call.arg, err)
+	}
+	for _, bad := range [][]string{nil, {"bogus"}, {"export"}, {"export", "x"}, {"resend", "7"}, {"status", "1", "2"}, {"probe", "1"}} {
+		if _, err := planDiskCall(bad, shellCLI{}); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	// `job export` goes the same way, through the shell planner.
+	call, err = planShellCall("job", []string{"export", "9"}, shellCLI{})
+	if err != nil || call.op != rdpbridge.ExecDisk || call.arg != `{"op":"export","id":9}` {
+		t.Errorf("job export: %q %v", call.arg, err)
+	}
+}
+
+func TestSizeFlag(t *testing.T) {
+	for in, want := range map[string]int64{"256KB": 256 << 10, "16MB": 16 << 20, "2gb": 2 << 30, "32KB/s": 32 << 10, "100": 100} {
+		var s sizeFlag
+		if err := s.Set(in); err != nil || s.v != want {
+			t.Errorf("%s -> %d %v", in, s.v, err)
+		}
+	}
+	var s sizeFlag
+	if s.Set("abc") == nil || s.Set("-1") == nil {
+		t.Error("bad size accepted")
+	}
+	if (sizeFlag{}).or(5) != 5 || (sizeFlag{v: 3}).or(5) != 3 {
+		t.Error("or")
+	}
+}
+
+func TestCopyResultAndSyncedFolders(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "r.csv.gz")
+	f, _ := os.Create(src)
+	zw := gzip.NewWriter(f)
+	zw.Write([]byte("a,b\n1,2\n"))
+	zw.Close()
+	f.Close()
+	plain := filepath.Join(dir, "out", "r.csv")
+	if err := copyResult(src, plain, false); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(plain); string(b) != "a,b\n1,2\n" {
+		t.Errorf("decompressed copy = %q", b)
+	}
+	keep := filepath.Join(dir, "out", "r.csv.gz")
+	if err := copyResult(src, keep, false); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.ReadFile(src)
+	if b, _ := os.ReadFile(keep); string(a) != string(b) {
+		t.Error(".gz target must be a plain copy")
+	}
+	if err := copyResult(src, plain, false); err == nil {
+		t.Error("an existing file was overwritten")
+	}
+	if !inSyncedFolder(`C:\Users\x\OneDrive - Corp\data.csv`) || inSyncedFolder(`C:\data\x.csv`) {
+		t.Error("inSyncedFolder")
+	}
+}
+
+// Rule R5 of docs/plan-disktalk.md: nothing but internal/disktalk touches the
+// redirected drive. The only other place the word may appear is the help text of the
+// -disk flag.
+func TestNothingOutsideDisktalkTouchesTheRedirectedDrive(t *testing.T) {
+	allowed := map[string]bool{filepath.Join("cmd", "goui", "disk.go"): true, filepath.Join("cmd", "goui", "disk_test.go"): true}
+	root := filepath.Join("..", "..")
+	for _, d := range []string{"cmd", "internal"} {
+		_ = filepath.Walk(filepath.Join(root, d), func(p string, fi os.FileInfo, err error) error {
+			if err != nil || fi.IsDir() || !strings.HasSuffix(p, ".go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, p)
+			if strings.HasPrefix(rel, filepath.Join("internal", "disktalk")) || allowed[rel] {
+				return nil
+			}
+			b, _ := os.ReadFile(p)
+			if strings.Contains(strings.ToLower(string(b)), "tsclient") {
+				t.Errorf("%s mentions tsclient", rel)
+			}
+			return nil
+		})
+	}
+}

@@ -22,6 +22,7 @@ import (
 
 	"goui/internal/appsnap"
 	"goui/internal/plugin"
+	"goui/internal/disktalk"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/shellx"
@@ -208,6 +209,7 @@ func helperExecutor() *rdpbridge.Executor {
 		return json.Marshal(compactAct(res))
 	})
 	registerShellOps(exec)
+	registerDiskOp(exec)
 	return exec
 }
 
@@ -246,6 +248,30 @@ func registerShellOps(exec *rdpbridge.Executor) {
 		reg("job", rdpbridge.ExecJob, shellSvc.Job)
 	}
 	reg("ctx", rdpbridge.ExecCtx, shellSvc.Ctx)
+}
+
+// registerDiskOp serves op 0x2C when the helper was started with -disk. Nothing is
+// registered without it, so the executor refuses the opcode.
+func registerDiskOp(exec *rdpbridge.Executor) {
+	if diskHelper == nil {
+		return
+	}
+	var jobs disktalk.JobReader
+	if shellSvc != nil {
+		jobs = func(id int) (disktalk.JobData, error) {
+			d, err := shellSvc.JobSource(id)
+			return disktalk.JobData{Family: d.Family, Verb: d.Verb, IsText: d.IsText, Text: d.Text, Cols: d.Cols, Rows: d.Rows, More: d.More}, err
+		}
+	}
+	fn := diskHelper.Handler(jobs)
+	exec.Register(rdpbridge.ExecDisk, func(ctx context.Context, arg string) ([]byte, error) {
+		rdpbridge.Logf("op disk: started")
+		res, err := fn(ctx, arg)
+		if err != nil {
+			rdpbridge.Logf("op disk: failed")
+		}
+		return res, err
+	})
 }
 
 // setupShell turns -shell into a service and logs what it allows.
@@ -330,6 +356,8 @@ func cmdHelper(args []string) error {
 	fs.IntVar(&shellCfg.MaxBytes, "shell-max-bytes", 6<<10, "default size budget of a shell reply in bytes; a call can ask for more (at most 256 KB) but the screen link carries a few hundred bytes a second")
 	fs.IntVar(&shellCfg.MaxRows, "shell-max-rows", 200, "default row limit of a shell reply")
 	fs.BoolVar(&shellCfg.ADFWrite, "shell-adf-write", false, "allow the adf write actions (rerun, cancel): two steps, a preview and a confirm token; needs -shell az and the REST path")
+	var diskCfg diskFlags
+	diskCfg.register(fs)
 	fs.IntVar(&shellCfg.ScriptCache, "shell-script-cache", 32, "ps scripts kept in memory so the host can run them again by hash (0 = none)")
 	fs.DurationVar(&shellCfg.PSTTL, "shell-ps-ttl", 60*time.Minute, "the ps family switches itself off this long after the helper starts (0 = never)")
 	fs.BoolVar(&shellCfg.PSCLM, "shell-ps-clm", false, "run ps scripts in PowerShell's ConstrainedLanguage mode")
@@ -376,6 +404,9 @@ func cmdHelper(args []string) error {
 	}
 	key, err := linkKey()
 	if err != nil {
+		return err
+	}
+	if err := setupDisk(diskCfg, key); err != nil {
 		return err
 	}
 	bb, err := rdpbridge.NewBillboard("goui helper", x, y, w, h+rdpbridge.ButtonBarHeight)
@@ -435,6 +466,9 @@ func cmdHelper(args []string) error {
 	caps := uint16(1)
 	if shellSvc != nil {
 		caps |= rdpbridge.HelloCapShell
+	}
+	if diskHelper != nil {
+		caps |= rdpbridge.HelloCapDisk
 	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
 		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1}, exec, params, sessionTimeout)
@@ -528,7 +562,7 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" {
+	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {
@@ -723,6 +757,9 @@ func executeRemote(call remoteCall, c remoteConn) error {
 func checkHelperOffers(sess *rdpbridge.HostSession, op uint8) error {
 	if rdpbridge.IsShellOp(op) && sess.HelperHello().Caps&rdpbridge.HelloCapShell == 0 {
 		return errShellNotOffered
+	}
+	if rdpbridge.IsDiskOp(op) && sess.HelperHello().Caps&rdpbridge.HelloCapDisk == 0 {
+		return errDiskNotOffered
 	}
 	return nil
 }

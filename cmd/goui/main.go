@@ -261,6 +261,8 @@ func run() error {
 		return cmdHelper(rest)
 	case "remote":
 		return cmdRemote(rest)
+	case "disk":
+		return cmdDisk(rest)
 	case "dashboard":
 		return cmdDashboard(rest)
 	case "storageexplorer":

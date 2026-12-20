@@ -776,7 +776,8 @@ See section 11.
 
 ## 11. godisktalk as a plugin, and the bulk path (later)
 
-- **Plugin:** add a manifest `plugins\godisktalk.json`, using the plugin framework
+- **Done (2026-12-21):** the plugin (`internal/plugin/godisktalk_manifest.go`, with `godisktalk op --json` added in the godisktalk repo, commit ff1e758) and Phase D1 of the bulk path ([disk.md](disk.md)). Left: D0 measurements, D2 producers, D3, D4.
+- **Plugin (as planned):** add a manifest `plugins\godisktalk.json`, using the plugin framework
   as it is (no hub). godisktalk's `op` runner today takes `--job FILE`, but
   plugins pass argv only. Add to **godisktalk** an inline form,
   `godisktalk op --json '{"op":"blob.head","args":{...}}'` (or `--job -` for

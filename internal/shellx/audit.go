@@ -75,3 +75,31 @@ func (a *auditLog) write(e auditEntry) {
 	defer f.Close()
 	_, _ = f.Write(append(b, '\n'))
 }
+
+// Event writes a free-form audit line (the disk path uses it: disk.export,
+// disk.done...). The fields are what the caller chose to record, never row data.
+func (s *Service) Event(event string, fields map[string]any) {
+	if s.audit == nil || s.audit.mode == "off" || s.audit.path == "" {
+		return
+	}
+	m := map[string]any{"t": time.Now().UTC().Format("2006-01-02T15:04:05Z"), "op": event, "family": "disk"}
+	for k, v := range fields {
+		m[k] = v
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	a := s.audit
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
+		return
+	}
+	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(b, '\n'))
+}
