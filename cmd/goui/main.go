@@ -118,6 +118,9 @@ Foreground queue & pinning:
 
 AI / MCP:
   mcp                          run the MCP stdio server (tools are prefixed goui_)
+  modes [-app name] [-json|-markdown] which commands of which apps need the app in the
+                               foreground, which only a brief activation, and which
+                               stay in the background (teams, slack, onenote, ...)
   slack <subcommand>           Slack Desktop UIA actions: status, channels,
                                open, read, threads, open-thread, scroll-thread,
                                read-thread, open-thread-window,
@@ -137,7 +140,9 @@ AI / MCP:
                                it one at a time and reuses the open session (-direct skips it)
   remote <subcommand>          talk to that helper over the session: keygen,
                                ping, apps, snapshot -app <name> (teams, slack,
-                               onenote, storageexplorer); needs GOUI_LINK_KEY
+                               onenote, storageexplorer), edge [--] <edgeai cmd>
+                               (Microsoft Edge through the edgeai hub in the session);
+                               needs GOUI_LINK_KEY
   remote paste [-hotkey Ctrl+Alt+Shift+V] [-limit 1000] [-delay 5ms]
                                local listener: the hotkey types the clipboard
                                text into the foreground remote session (for
@@ -230,6 +235,8 @@ func run() error {
 		return cmdPins(e, rest)
 	case "queue":
 		return cmdQueue(e, rest)
+	case "modes":
+		return cmdModes(rest)
 	case "slack":
 		return cmdSlack(rest)
 	case "teams":
@@ -618,8 +625,9 @@ func runTeams(args []string, w io.Writer) error {
 	fs.IntVar(&limit, "limit", 50, "maximum messages to return (0 = all)")
 	fs.StringVar(&direction, "direction", "up", "message scroll direction: up or down")
 	fs.IntVar(&steps, "steps", 1, "number of scroll iterations")
-	var query, searchTab string
+	var query, searchTab, searchMode string
 	fs.StringVar(&query, "query", "", "search: text to search for")
+	fs.StringVar(&searchMode, "search-mode", "auto", "search, clear-search: auto (background, foreground only if needed), background (never bring Teams forward) or foreground")
 	fs.StringVar(&searchTab, "tab", "Messages", "search: results tab to read (People, Messages, Files, Communities)")
 	var snapOut string
 	var snapMax int
@@ -655,6 +663,7 @@ func runTeams(args []string, w io.Writer) error {
 		return err
 	}
 	defer client.Close()
+	client.SearchMode = searchMode
 
 	switch sub {
 	case "status":

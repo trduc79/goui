@@ -17,6 +17,8 @@ import (
 // remoteOpts are the parsed options of `goui remote <sub>`.
 type remoteOpts struct {
 	teamsSub                        string
+	edgeArgs                        []string
+	actForeground                   bool
 	actAction, actName, actType     string
 	actValue                        string
 	actNth                          int
@@ -55,7 +57,7 @@ func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, err
 		fwd := []string{o.teamsSub}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "chat", "limit", "direction", "steps", "query", "tab":
+			case "chat", "limit", "direction", "steps", "query", "tab", "search-mode":
 				fwd = append(fwd, "-"+f.Name, f.Value.String())
 			}
 		})
@@ -64,8 +66,22 @@ func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, err
 			return remoteCall{}, err
 		}
 		return remoteCall{rdpbridge.ExecTeams, string(arg), jsonOut}, nil
+	case "edge":
+		arg, err := json.Marshal(map[string]any{"args": o.edgeArgs})
+		if err != nil {
+			return remoteCall{}, err
+		}
+		// edgeai prints JSON for some commands and text for others; show it as is.
+		return remoteCall{rdpbridge.ExecEdge, string(arg), func(res []byte, _ uintptr) error {
+			_, err := os.Stdout.Write(append(res, '\n'))
+			return err
+		}}, nil
 	case "act":
-		arg, err := json.Marshal(map[string]any{"app": o.app, "action": o.actAction, "name": o.actName, "type": o.actType, "nth": o.actNth, "value": o.actValue})
+		req := map[string]any{"app": o.app, "action": o.actAction, "name": o.actName, "type": o.actType, "nth": o.actNth, "value": o.actValue}
+		if o.actForeground {
+			req["foreground"] = true
+		}
+		arg, err := json.Marshal(req)
 		if err != nil {
 			return remoteCall{}, err
 		}

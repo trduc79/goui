@@ -24,4 +24,8 @@ const (
 	// scroll or snapshot. Argument: JSON {args: [...]}, the arguments of `goui teams`. Sending
 	// messages is deliberately not available here.
 	ExecTeams uint8 = 0x24
+	// ExecEdge runs one allowlisted edgeai command (Microsoft Edge control) through
+	// the edgeai hub installed in the helper's session; the hub is started when it
+	// is not running. Argument: JSON {args: [...]}, the arguments of `edgeai`.
+	ExecEdge uint8 = 0x25
 )

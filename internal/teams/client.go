@@ -19,6 +19,8 @@ import (
 type Client struct {
 	HWND uintptr
 	UIA  *uia.Client
+	// SearchMode is auto (default), background or foreground; see search_input.go.
+	SearchMode string
 }
 
 // mainWindow selects the Microsoft Teams content window. When Teams runs in

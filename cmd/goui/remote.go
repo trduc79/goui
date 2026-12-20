@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	goexec "os/exec"
 	"os/signal"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"goui/internal/appsnap"
+	"goui/internal/edgehub"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/w32"
@@ -39,6 +41,14 @@ func linkKey() ([]byte, error) {
 
 // helperExecutor is the helper's complete allowlist: ping, the app list and the
 // app snapshot. Anything else is refused by the executor.
+// edgeaiPath and edgeAutoStart are set from the helper's flags: where edgeai.exe
+// is (empty = search) and whether the helper may start the edgeai hub.
+var (
+	edgeaiPath    string
+	edgeAutoStart = true
+	edgeAllowEval bool
+)
+
 func helperExecutor() *rdpbridge.Executor {
 	exec := rdpbridge.NewExecutor()
 	// register logs each operation on the helper console: its name, the size of
@@ -101,6 +111,22 @@ func helperExecutor() *rdpbridge.Executor {
 		}
 		return runLocalTeams(ctx, req.Args)
 	})
+	register("edge", rdpbridge.ExecEdge, func(ctx context.Context, arg string) ([]byte, error) {
+		var req struct {
+			Args []string `json:"args"`
+		}
+		if err := json.Unmarshal([]byte(arg), &req); err != nil {
+			return nil, fmt.Errorf("edge argument: %w", err)
+		}
+		if err := edgehub.CheckEval(req.Args, edgeAllowEval); err != nil {
+			return nil, err
+		}
+		exe, err := edgehub.FindExe(edgeaiPath)
+		if err != nil {
+			return nil, err
+		}
+		return edgehub.Run(ctx, exe, req.Args, edgeAutoStart, edgeAllowEval)
+	})
 	register("act", rdpbridge.ExecAppAct, func(ctx context.Context, arg string) ([]byte, error) {
 		var req struct {
 			App string `json:"app"`
@@ -147,6 +173,9 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
 	var dwell time.Duration
 	fs.DurationVar(&dwell, "dwell", rdpbridge.HelperDwell, "least time each code of a burst stays on the billboard; the host must read it in this time (raise it if frames are missed, lower it to go faster)")
+	fs.StringVar(&edgeaiPath, "edgeai", "", "path of edgeai.exe for Edge control (default: GOUI_EDGEAI, PATH, then the usual folders)")
+	fs.BoolVar(&edgeAutoStart, "edge-start", true, "start the edgeai hub when it is not running (false: use it only if it already runs)")
+	fs.BoolVar(&edgeAllowEval, "edge-eval", false, "allow the host to run JavaScript in Edge pages (edgeai eval); off by default because it can do anything the signed-in page can")
 	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
 	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
@@ -168,6 +197,7 @@ func cmdHelper(args []string) error {
 		}
 	}
 	rdpbridge.HelperDwell = dwell
+	logEdgeHub()
 	key, err := linkKey()
 	if err != nil {
 		return err
@@ -308,7 +338,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|paste> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|edge|paste> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -326,7 +356,7 @@ func cmdRemote(args []string) error {
 		return nil
 	}
 	switch sub {
-	case "ping", "apps", "snapshot", "teams-snapshot", "act", "restart", "teams":
+	case "ping", "apps", "snapshot", "teams-snapshot", "act", "restart", "teams", "edge":
 	default:
 		return fmt.Errorf("unknown remote subcommand %q", sub)
 	}
@@ -339,10 +369,31 @@ func cmdRemote(args []string) error {
 		teamsSub = args[1]
 		flagArgs = args[2:]
 	}
+	// goui remote edge [goui flags] [--] <edgeai command and arguments>
+	var edgeArgs []string
+	if sub == "edge" {
+		if len(args) < 2 {
+			return errors.New("usage: goui remote edge [options] [--] <edgeai command> [args]   e.g. goui remote edge tabs")
+		}
+		flagArgs, edgeArgs = args[1:], nil
+		for i, a := range args[1:] {
+			if a == "--" {
+				flagArgs, edgeArgs = args[1:1+i], args[2+i:]
+				break
+			}
+		}
+		if edgeArgs == nil {
+			flagArgs, edgeArgs = nil, args[1:]
+		}
+		if len(edgeArgs) == 0 {
+			return errors.New("usage: goui remote edge [options] [--] <edgeai command> [args]")
+		}
+	}
 	var teamsChat, teamsDirection string
 	var teamsLimit, teamsSteps int
 
 	var actAction, actName, actType, actValue string
+	var actForeground bool
 	var actNth int
 	var module, quiet int
 	var hwnd uint64
@@ -361,6 +412,7 @@ func cmdRemote(args []string) error {
 	fs.StringVar(&out, "o", "", "snapshot: output file (default %LOCALAPPDATA%\\goui\\remote-<app>.json)")
 	fs.IntVar(&max, "max", defaultRemoteMax, "snapshot: maximum named elements")
 	fs.DurationVar(&timeout, "timeout", 3*time.Minute, "how long to wait for the helper")
+	fs.BoolVar(&actForeground, "foreground", false, "act: bring the app to the front and send real input (default: posted to the app's web view, no focus change, when it has one)")
 	fs.StringVar(&actAction, "action", "", "act: invoke, select, toggle, expand, setvalue, click, key, type, text (types into the focused control)")
 	fs.StringVar(&actName, "name", "", "act: element name (case-insensitive)")
 	fs.StringVar(&actType, "type", "", "act: control type, e.g. Button, TabItem, Edit (optional)")
@@ -384,7 +436,7 @@ func cmdRemote(args []string) error {
 	}
 	rdpbridge.SetTypeDelay(typeDelay)
 
-	call, err := planRemoteCall(sub, fs, remoteOpts{teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
+	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, edgeArgs: edgeArgs, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
 	if err != nil {
 		return err
 	}
@@ -525,6 +577,23 @@ func pauseHotkey(ctx context.Context) {
 // host. Sending is not among them: it needs the person's confirmation first.
 var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": true, "read": true, "scroll": true, "search": true, "clear-search": true, "snapshot": true}
 
+// logEdgeHub notes at helper start whether an edgeai hub can be used, so a
+// missing install shows up in the log before the first Edge command.
+func logEdgeHub() {
+	exe, err := edgehub.FindExe(edgeaiPath)
+	if err != nil {
+		rdpbridge.Logf("edge: edgeai not found, Edge control unavailable")
+		return
+	}
+	if port, ok := edgehub.Alive(); ok {
+		rdpbridge.Logf("edge: edgeai hub found on port %d (%s)", port, filepath.Base(exe))
+	} else if edgeAutoStart {
+		rdpbridge.Logf("edge: edgeai found (%s), hub not running; it starts on first use", filepath.Base(exe))
+	} else {
+		rdpbridge.Logf("edge: edgeai found (%s), hub not running and -edge-start is off", filepath.Base(exe))
+	}
+}
+
 // runLocalTeams runs `goui teams <args>` in this process's session, exactly as
 // typed locally, and returns what it printed. Only allowlisted subcommands run.
 // runLocalTeams runs a "goui teams" command in this process, as typed locally,
@@ -599,6 +668,7 @@ func compactAct(r appsnap.ActResult) map[string]any {
 		"matched": r.Matched,
 		"element": map[string]any{"type": r.Element.Type, "name": shorten(r.Element.Name, 60)},
 		"window":  shorten(r.Window, 80),
+		"mode":    r.Mode,
 	}
 }
 

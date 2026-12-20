@@ -12,12 +12,12 @@ import (
 	"goui/internal/w32"
 )
 
-// Search runs a Teams search the way a person does: it brings Teams forward,
-// opens search with Ctrl+E, types query and presses Enter, then reads the
-// results tab (Messages when tab is empty). The Teams search box does not run a
-// search from a value set through UI Automation, so real keystrokes are needed;
-// the window the user had is brought back afterwards. Nothing is sent or
-// changed in any conversation. limit caps the entries returned (0 = all).
+// Search runs a Teams search and reads the results tab (Messages when tab is
+// empty). How the query gets in depends on SearchMode (see search_input.go): in
+// the background (search box filled through UI Automation, Enter posted to the
+// window, Teams never comes forward) or in the foreground (real keystrokes, the
+// window the user had is brought back afterwards). Nothing is sent or changed in
+// any conversation. limit caps the entries returned (0 = all).
 func (c *Client) Search(query, tab string, limit int) (SearchResults, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -26,46 +26,41 @@ func (c *Client) Search(query, tab string, limit int) (SearchResults, error) {
 	if tab == "" {
 		tab = "Messages"
 	}
-	prev := w32.GetForegroundWindow()
-	defer func() {
-		if prev != 0 && w32.RootWindow(prev) != w32.RootWindow(c.HWND) {
-			_ = w32.EnsureForeground(prev, time.Second)
-		}
-	}()
-	if err := w32.EnsureForeground(c.HWND, 3*time.Second); err != nil {
-		return SearchResults{}, fmt.Errorf("bring Teams to the front: %w", err)
-	}
-	if err := sendChord("ctrl+e"); err != nil {
+	if restore, err := c.enterSearch(query); err != nil {
 		return SearchResults{}, err
-	}
-	time.Sleep(500 * time.Millisecond)
-	if err := w32.SendText(query); err != nil {
-		return SearchResults{}, err
-	}
-	time.Sleep(800 * time.Millisecond)
-	if err := sendChord("enter"); err != nil {
-		return SearchResults{}, err
+	} else {
+		defer restore()
 	}
 
-	snap, err := c.waitFor(8*time.Second, func(s uia.Snapshot) bool { return len(searchTabs(s.Elements)) > 0 })
-	if err != nil {
-		return SearchResults{}, err
-	}
-	tabs := searchTabs(snap.Elements)
-	if len(tabs) == 0 {
-		return SearchResults{}, errors.New("Teams showed no search results page (is a search already open or Teams busy?)")
-	}
-	idx := -1
-	for _, i := range tabs {
-		if strings.EqualFold(snap.Elements[i].Name, tab) {
-			idx = i
+	// The results page builds up while we look: find the tab and select it, trying
+	// again on a fresh snapshot when the tab is not ready yet.
+	var snap uia.Snapshot
+	var err error
+	for attempt := 0; ; attempt++ {
+		snap, err = c.waitFor(8*time.Second, func(s uia.Snapshot) bool { return len(searchTabs(s.Elements)) > 0 })
+		if err != nil {
+			return SearchResults{}, err
 		}
-	}
-	if idx < 0 {
-		return SearchResults{}, fmt.Errorf("search tab %q not found (have: %s)", tab, strings.Join(tabNames(snap.Elements, tabs), ", "))
-	}
-	if err := c.UIA.Select(snap.Token, idx); err != nil {
-		return SearchResults{}, fmt.Errorf("select tab %q: %w", tab, err)
+		tabs := searchTabs(snap.Elements)
+		if len(tabs) == 0 {
+			return SearchResults{}, errors.New("Teams showed no search results page (is a search already open or Teams busy?)")
+		}
+		idx := -1
+		for _, i := range tabs {
+			if strings.EqualFold(snap.Elements[i].Name, tab) {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return SearchResults{}, fmt.Errorf("search tab %q not found (have: %s)", tab, strings.Join(tabNames(snap.Elements, tabs), ", "))
+		}
+		if err = c.selectResultTab(snap, idx); err == nil {
+			break
+		}
+		if attempt >= 3 {
+			return SearchResults{}, fmt.Errorf("select tab %q: %w", tab, err)
+		}
+		time.Sleep(700 * time.Millisecond)
 	}
 	time.Sleep(2500 * time.Millisecond)
 	snap, err = c.snapshot()
@@ -80,20 +75,8 @@ func (c *Client) Search(query, tab string, limit int) (SearchResults, error) {
 // ClearSearch closes the search results with Escape and leaves the search box
 // empty, returning Teams to its previous view.
 func (c *Client) ClearSearch() (View, error) {
-	prev := w32.GetForegroundWindow()
-	defer func() {
-		if prev != 0 && w32.RootWindow(prev) != w32.RootWindow(c.HWND) {
-			_ = w32.EnsureForeground(prev, time.Second)
-		}
-	}()
-	if err := w32.EnsureForeground(c.HWND, 3*time.Second); err != nil {
-		return View{}, fmt.Errorf("bring Teams to the front: %w", err)
-	}
-	for i := 0; i < 2; i++ {
-		if err := sendChord("esc"); err != nil {
-			return View{}, err
-		}
-		time.Sleep(300 * time.Millisecond)
+	if err := c.escapeSearch(); err != nil {
+		return View{}, err
 	}
 	return c.Status()
 }

@@ -25,6 +25,10 @@ type ActRequest struct {
 	Type   string `json:"type"` // optional control type, e.g. Button, TabItem, Edit
 	Nth    int    `json:"nth"` // which match to use, 0-based
 	Value  string `json:"value"` // setvalue: the value; type: the text; key: the chord, e.g. Ctrl+2
+	// Foreground forces the old behaviour for click, type, key and text: bring the
+	// window to the front and send real input. Without it those actions are posted
+	// to the app's web view when it has one, and Windows keeps the foreground.
+	Foreground bool `json:"foreground,omitempty"`
 }
 
 // ActResult reports what Act did.
@@ -33,6 +37,8 @@ type ActResult struct {
 	Matched int     `json:"matched"`
 	Element Element `json:"element"`
 	Window  string  `json:"window"`
+	// Mode is "background" or "foreground" for the actions that send input.
+	Mode string `json:"mode,omitempty"`
 }
 
 const actFocusTimeout = 3 * time.Second
@@ -58,6 +64,19 @@ func Act(find Finder, req ActRequest) (ActResult, error) {
 				return res, err
 			}
 		}
+		if rw := webView(h); rw != 0 && !req.Foreground {
+			// Posted to the web view. A chord with a modifier cannot be posted (the
+			// modifier state is read from the real keyboard), so that one falls through.
+			if req.Action == "text" {
+				res.Mode = "background"
+				return res, w32.PostText(rw, req.Value, false)
+			}
+			if len(chord.Modifiers) == 0 {
+				res.Mode = "background"
+				return res, w32.SendKeyBackground(rw, chord.Key, chord.Extended)
+			}
+		}
+		res.Mode = "foreground"
 		if err := w32.EnsureForeground(h, actFocusTimeout); err != nil {
 			return res, fmt.Errorf("bring window to front: %w", err)
 		}
@@ -120,6 +139,22 @@ func Act(find Finder, req ActRequest) (ActResult, error) {
 	case "setvalue":
 		return res, c.SetValue(snap.Token, idx, req.Value)
 	case "click", "type":
+		if rw := webView(h); rw != 0 && !req.Foreground {
+			res.Mode = "background"
+			pt, err := w32.ScreenToClient(rw, w32.POINT{X: el.Rect.X + el.Rect.Width/2, Y: el.Rect.Y + el.Rect.Height/2})
+			if err != nil {
+				return res, err
+			}
+			if err := w32.PostMouseClick(rw, pt.X, pt.Y, "left", false); err != nil {
+				return res, err
+			}
+			if req.Action == "type" {
+				time.Sleep(150 * time.Millisecond)
+				return res, w32.PostText(rw, req.Value, false)
+			}
+			return res, nil
+		}
+		res.Mode = "foreground"
 		if err := w32.EnsureForeground(h, actFocusTimeout); err != nil {
 			return res, fmt.Errorf("bring window to front: %w", err)
 		}
@@ -136,4 +171,18 @@ func Act(find Finder, req ActRequest) (ActResult, error) {
 	default:
 		return res, fmt.Errorf("unknown action %q", req.Action)
 	}
+}
+
+// webView returns the Chromium widget inside an app window (Teams, Slack, Edge and
+// other Electron or WebView2 apps), or 0 when the app has none. Messages posted to
+// it work without the window being active.
+func webView(h uintptr) uintptr {
+	var rw uintptr
+	w32.EnumChildren(h, func(c uintptr) bool {
+		if rw == 0 && w32.ClassName(c) == "Chrome_RenderWidgetHostHWND" {
+			rw = c
+		}
+		return true
+	})
+	return rw
 }

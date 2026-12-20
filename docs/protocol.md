@@ -50,5 +50,8 @@ display. Non-JSON replies (`pong`, error text) stay raw.
 Measured on real Teams output (after deflate): status 253 -> 185 B,
 chats 548 -> 436 B, read 242 -> 174 B.
 
+Operations: ping 0x10, snapshot 0x20, apps 0x21, act 0x22, restart 0x23,
+teams 0x24, edge 0x25 (JSON `{args:[...]}`, not table-coded; deflate handles it).
+
 The helper also trims `act` results (`compactAct`): action, matched,
 element type and name (60 runes), window (80 runes).

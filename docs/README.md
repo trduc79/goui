@@ -4,6 +4,7 @@
 |---|---|
 | [remote-link.md](remote-link.md) | The remote-session link: what it is, the host/helper model, how to run it, security |
 | [protocol.md](protocol.md) | Wire formats: optical code, typed lines, frames v2, burst/NACK link, messages, compact requests, compact results (jsonb) |
+| [input-modes.md](input-modes.md) | Which commands of which apps need the foreground, a brief activation, or stay in the background (`goui modes`, MCP `goui_input_modes`) |
 | [operations.md](operations.md) | Commands and flags, billboard, safe typing, emergency stop, hub, deployment |
 | [metrics-and-tuning.md](metrics-and-tuning.md) | Metrics, dashboard, test runs, performance history, tuning |
 | [testing.md](testing.md) | Unit and live tests, environment variables, how to run them |

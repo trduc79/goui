@@ -622,6 +622,38 @@ func (c *Client) Invoke(token int64, index int) error {
 	return err
 }
 
+// SetFocus gives snapshot element index keyboard focus inside its window
+// (IUIAutomationElement::SetFocus). It does not bring the window to the front.
+func (c *Client) SetFocus(token int64, index int) error {
+	var err error
+	c.run(func(w *worker) {
+		err = w.runAction(token, index, func(el uintptr) error {
+			if hr := comCall(el, 3); hrFailed(hr) {
+				return fmt.Errorf("SetFocus failed: %#x", uint32(hr))
+			}
+			return nil
+		})
+	})
+	return err
+}
+
+// HasKeyboardFocus reports, live, whether snapshot element index holds keyboard
+// focus (IUIAutomationElement::CurrentHasKeyboardFocus).
+func (c *Client) HasKeyboardFocus(token int64, index int) bool {
+	has := false
+	c.run(func(w *worker) {
+		_ = w.runAction(token, index, func(el uintptr) error {
+			var v int32
+			if hr := comCall(el, 26, uintptr(unsafe.Pointer(&v))); !hrFailed(hr) {
+				has = v != 0
+			}
+			runtime.KeepAlive(&v)
+			return nil
+		})
+	})
+	return has
+}
+
 // Select performs SelectionItemPattern.Select.
 func (c *Client) Select(token int64, index int) error {
 	var err error

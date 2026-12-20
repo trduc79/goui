@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"goui/internal/appsnap"
+	"goui/internal/rdpbridge"
 )
 
 // The act result sent back over the screen link is small even when the matched
@@ -42,5 +43,16 @@ func TestRunLocalTeamsAllowlist(t *testing.T) {
 	}
 	if _, err := runLocalTeams(context.Background(), nil); err == nil {
 		t.Fatal("no subcommand must be refused")
+	}
+}
+
+func TestPlanEdgeCall(t *testing.T) {
+	fs := newFlagSet("remote edge")
+	call, err := planRemoteCall("edge", fs, remoteOpts{edgeArgs: []string{"teams", "chats", "--json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.op != rdpbridge.ExecEdge || call.arg != `{"args":["teams","chats","--json"]}` {
+		t.Fatalf("unexpected call: op %#x arg %s", call.op, call.arg)
 	}
 }

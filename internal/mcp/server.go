@@ -430,6 +430,7 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 				"Remote Desktop tools likewise never answer credential or certificate dialogs; they are returned unanswered in prompt. " +
 				"For Azure Storage Explorer, use goui_storageexplorer_status, goui_storageexplorer_nodes, goui_storageexplorer_select_node, goui_storageexplorer_properties and goui_storageexplorer_blobs; these are read-focused UIA operations and never delete, upload or edit storage resources. " +
 				"goui_storageexplorer_open_container opens/reuses a container tab, goui_storageexplorer_filter_blobs and goui_storageexplorer_sort_blobs drive the prefix filter and Last Modified sort, and goui_storageexplorer_break_lease only checks availability unless confirm=true - ask the user before confirming. " +
+				"Call goui_input_modes (optionally with app) to see, for every app and command, whether it stays in the background, activates the app only briefly, or needs it in the foreground, before choosing. " +
 				"Prefer passing hwnd (and control_hwnd) from previous results for deterministic targets. " +
 				"Background control is the default and never takes focus or disturbs other tasks: clicks post mouse messages (BM_CLICK for standard buttons), " +
 				"set_text and type use WM_SETTEXT (type with only a window targets its single edit control), keys post WM_KEYDOWN/WM_KEYUP, scroll posts WM_MOUSEWHEEL, " +

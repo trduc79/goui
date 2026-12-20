@@ -16,6 +16,8 @@
 | `-task-timeout` | 2m | longest one task; the light is yellow meanwhile |
 | `-session-timeout` | 20s | end a session after this idle time |
 | `-stop-key` | insert | press 5x quickly to stop the helper |
+| `-edgeai`, `-edge-start` | search, true | edgeai.exe path; start the edgeai hub when it is not running |
+| `-edge-eval` | off | allow `goui remote edge eval <js>` (JavaScript in the page) |
 | `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
 | `-module`, `-quiet` | defaults | must equal the host's |
 | `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
@@ -29,7 +31,8 @@ Subcommands: keygen, ping, apps, snapshot, act, teams (status, chats, open,
 read, scroll, search, clear-search, snapshot), hub, paste.
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
-`-app`, `-o`, `-max`, `-action -name -type -nth -value`, `-module`, `-quiet`,
+`-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),
+`-search-mode auto|background|foreground` (teams search, clear-search), `-module`, `-quiet`,
 `-stop-key`.
 `goui remote paste` types clipboard text into the foreground remote session
 (hotkey Ctrl+Alt+Shift+V) when clipboard sharing is unavailable; no helper.
