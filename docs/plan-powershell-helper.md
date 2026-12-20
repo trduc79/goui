@@ -751,6 +751,29 @@ installed on the development machine).
 ### Phase 4: godisktalk as a plugin, and the bulk path (later)
 See section 11.
 
+**Status when the unattended loop stopped (all code of Phases 1-3 is done and committed on
+`main`, not pushed).** What is left, and why it was not done:
+
+- **Phase 4 plugin:** the goui side is only a manifest, but it needs `godisktalk op --json`,
+  which does not exist yet and belongs to the **godisktalk repo**. That repo had uncommitted
+  changes of its own (`internal/web`), so it was left alone. Decision needed: may we change
+  godisktalk (add the inline `op --json` form with `ValidateJob` and the refusal of
+  `powershell.run`/`agent.update`)?
+- **Phase 4 bulk path:** [plan-disktalk.md](plan-disktalk.md) starts with D0, measurements of the real
+  redirected drive on the real remote (cannot be run here), and moves whole datasets off the
+  remote, so it needs the compliance review of section 13 first. Nothing was built.
+- **Phase 0 on the real remote** (all unchecked above): link speed, PowerShell version and
+  policy, `az` login and role, the real JSON shape of ADF calls (so far only the local az
+  was exercised: account list, group list, the REST token path; the default subscription has
+  no data factory), SQL servers and auth. After the shapes are known, fix recipe field names.
+- **Never run against a real helper/RDP session:** the whole stack was tested with loopback
+  and local processes (including real PowerShell and az), not over the optical link.
+- **Section 13 questions** are all still open (compliance of `ps`, audit content, data leaving
+  the remote, Reader roles, SQL logins, PowerShell version, ADF write actions).
+- Smaller leftovers: file-based JSON recipes and `kind: ps` recipes (Phase 2), the `-changed`
+  flag is not in the MCP tools, `adf.ir` does not yet add `get-status` for self-hosted IRs,
+  `-race` could not be run (no cgo on this machine).
+
 ## 11. godisktalk as a plugin, and the bulk path (later)
 
 - **Plugin:** add a manifest `plugins\godisktalk.json`, using the plugin framework
