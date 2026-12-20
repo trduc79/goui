@@ -231,13 +231,31 @@ var flateDict = []byte("" +
 	"C:\\Users\\C:\\Windows\\C:\\ProgramData\\C:\\temp\\.log.json.txt.png" +
 	"okerrorpathtextselectorbuttonwindowdeviceWorkspace")
 
+// Pack flags: 0 raw, then one per deflate dictionary (see dicts.go). Pack tries
+// every dictionary and keeps the smallest result, so a message about SQL is
+// primed with SQL words and one about az with az words. Both ends run the same
+// build: a peer from before the extra dictionaries answers "bad pack flag" to
+// flags above 1.
+const (
+	packRaw  = 0
+	packBase = 1 // flateDict
+	packPS   = 2 // dictPS
+	packSQL  = 3 // dictSQL
+	packAz   = 4 // dictAz
+)
+
+var packDicts = map[byte][]byte{packBase: flateDict, packPS: dictPS, packSQL: dictSQL, packAz: dictAz}
+
 // Pack compresses a compact message when that helps and prefixes a one-byte
-// flag (1 = compressed). The result is the Link payload.
+// flag. The result is the Link payload.
 func Pack(msg []byte) []byte {
-	if c, ok := deflate(msg); ok {
-		return append([]byte{1}, c...)
+	best, bestFlag := msg, byte(packRaw)
+	for _, flag := range []byte{packBase, packPS, packSQL, packAz} {
+		if c, ok := deflateWith(msg, packDicts[flag]); ok && len(c) < len(best) {
+			best, bestFlag = c, flag
+		}
 	}
-	return append([]byte{0}, msg...)
+	return append([]byte{bestFlag}, best...)
 }
 
 // Unpack reverses Pack.
@@ -245,19 +263,21 @@ func Unpack(b []byte) ([]byte, error) {
 	if len(b) == 0 {
 		return nil, errTruncated
 	}
-	switch b[0] {
-	case 0:
+	if b[0] == packRaw {
 		return append([]byte(nil), b[1:]...), nil
-	case 1:
-		return inflate(b[1:])
-	default:
+	}
+	dict, ok := packDicts[b[0]]
+	if !ok {
 		return nil, errors.New("rdpbridge: bad pack flag")
 	}
+	return inflateWith(b[1:], dict)
 }
 
-func deflate(msg []byte) ([]byte, bool) {
+func deflate(msg []byte) ([]byte, bool) { return deflateWith(msg, flateDict) }
+
+func deflateWith(msg, dict []byte) ([]byte, bool) {
 	var buf bytes.Buffer
-	w, err := flate.NewWriterDict(&buf, flate.BestCompression, flateDict)
+	w, err := flate.NewWriterDict(&buf, flate.BestCompression, dict)
 	if err != nil {
 		return nil, false
 	}
@@ -273,14 +293,12 @@ func deflate(msg []byte) ([]byte, bool) {
 	return buf.Bytes(), true
 }
 
-func inflate(b []byte) ([]byte, error) {
-	r := flate.NewReaderDict(bytes.NewReader(b), flateDict)
+func inflate(b []byte) ([]byte, error) { return inflateWith(b, flateDict) }
+
+func inflateWith(b, dict []byte) ([]byte, error) {
+	r := flate.NewReaderDict(bytes.NewReader(b), dict)
 	defer r.Close()
-	out, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return io.ReadAll(r)
 }
 
 // --- small encode/decode helpers ---

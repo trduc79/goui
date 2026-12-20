@@ -725,7 +725,7 @@ installed on the development machine).
       2-minute query detaches and is fetched with `job wait`.
 
 ### Phase 3: speed and compression
-- [ ] `Pack` with several dictionaries (6.4) and the dictionaries themselves.
+- [x] `Pack` with several dictionaries (6.4) and the dictionaries themselves (`internal/rdpbridge/dicts.go`; flags 2 PS, 3 SQL, 4 az/ADF).
 - [ ] Script cache by hash (6.6).
 - [ ] Persistent PowerShell worker for recipes (5.2).
 - [ ] ADF fast path: the helper takes an ARM token (internal, in memory) and calls

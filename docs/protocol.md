@@ -71,6 +71,14 @@ are used only when the round trip is exact and shorter, like the other ops.
 Examples: `datafactory pipeline list -g @rg --factory-name @df` 76 -> 12 bytes;
 `ctx show` 13 -> 2.
 
+Pack (every message): a flag byte, then the payload. 0 raw; 1 deflate with the base
+dictionary; 2 PowerShell words; 3 SQL words; 4 az/ADF words (`internal/rdpbridge/dicts.go`).
+`Pack` tries all four and keeps the smallest, which costs microseconds. Host and helper
+have to be the same build: a peer from before this change refuses flags 2-4 ("bad pack
+flag"). Example (the test sentences use words the dictionaries hold, so real gains vary):
+a 166-byte SQL request packs to 56 bytes against 138 with the base dictionary, a 230-byte
+PowerShell request to 86 against 188.
+
 Job requests (op 0x2A, `shellreq.JobReq`): options, an op code (1 list, 2 status, 3 get,
 4 cancel, 5 drop), id, from, sort, sum, where strings. `job get 7 -wait 90` is 9 bytes. Every
 shell request can carry `wait` (options flag 0x80, seconds). A reply with a `job` field holds

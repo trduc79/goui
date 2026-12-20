@@ -282,3 +282,68 @@ func TestJobAndWaitCompactRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestPackEveryDictionaryRoundTrips(t *testing.T) {
+	samples := map[string][]byte{
+		"base": []byte(`{"op":"click","selector":"button","path":"C:\\Users\\x.log.json"}`),
+		"ps":   []byte("Get-ChildItem C:\\temp | Where-Object { $_.Length -gt 1MB } | Sort-Object -Property Length -Descending | Select-Object -First 10 | ConvertTo-Json -Compress -Depth 4"),
+		"sql":  []byte("SELECT TOP (10) * FROM dbo.Txs WHERE created_at >= @p1 AND status = @p3 ORDER BY id DESC"),
+		"az":   []byte("Operation on target failed: ErrorCode=UserErrorFailedFileOperation,'Type=Microsoft.DataTransfer.Common.Shared.HybridDeliveryException,Message=Failure happened on 'Source' side."),
+		"none": {0x01, 0x02, 0x03},
+	}
+	for name, msg := range samples {
+		packed := Pack(msg)
+		got, err := Unpack(packed)
+		if err != nil || string(got) != string(msg) {
+			t.Errorf("%s: round trip: %v", name, err)
+		}
+	}
+	// Each dictionary is picked for its own kind of message, and every flag unpacks.
+	want := map[string]byte{"ps": packPS, "sql": packSQL, "az": packAz}
+	for name, flag := range want {
+		if f := Pack(samples[name])[0]; f != flag {
+			t.Errorf("%s message packed with flag %d, want %d", name, f, flag)
+		}
+	}
+	for flag, dict := range packDicts {
+		c, ok := deflateWith(samples["sql"], dict)
+		if !ok {
+			continue
+		}
+		got, err := Unpack(append([]byte{flag}, c...))
+		if err != nil || string(got) != string(samples["sql"]) {
+			t.Errorf("flag %d: %v", flag, err)
+		}
+	}
+	if _, err := Unpack([]byte{9, 1, 2}); err == nil {
+		t.Error("unknown flag accepted")
+	}
+	if len(dictPS) > 32<<10 || len(dictSQL) > 32<<10 || len(dictAz) > 32<<10 {
+		t.Error("a dictionary is larger than the deflate window")
+	}
+}
+
+// The extra dictionaries have to earn their place: typical shell requests get
+// smaller than with the base dictionary alone.
+func TestExtraDictionariesShrinkShellMessages(t *testing.T) {
+	msgs := map[string]string{
+		"sql": mustJSON(t, shellreq.SQLReq{Host: "rpt", Query: "SELECT t.name, COUNT(*) AS n FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.name LIKE @p1 GROUP BY t.name ORDER BY n DESC", Params: []string{"%tx%"}}),
+		"ps":  mustJSON(t, shellreq.PSReq{Script: "Get-ChildItem C:\\logs -Recurse | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-1) } | Sort-Object -Property Length -Descending | Select-Object -First 10 Name, Length | ConvertTo-Json -Compress -Depth 4"}),
+	}
+	for name, m := range msgs {
+		ex := Exec{ID: 1, Op: ExecSQL, Arg: m}
+		if name == "ps" {
+			ex.Op = ExecPS
+		}
+		raw := ex.Encode()
+		base, ok := deflateWith(raw, flateDict)
+		if !ok {
+			base = raw
+		}
+		best := Pack(raw)
+		t.Logf("%s: raw %d, base dictionary %d, best %d (flag %d)", name, len(raw), len(base)+1, len(best), best[0])
+		if len(best) >= len(base)+1 {
+			t.Errorf("%s: no gain over the base dictionary", name)
+		}
+	}
+}
