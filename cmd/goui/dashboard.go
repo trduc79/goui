@@ -206,8 +206,10 @@ func portalPluginChecks() []portal.PluginCheck {
 			c.Error = err.Error()
 		} else {
 			c.Program = exe
-			if port, ok := m.Alive(); ok {
-				c.HubRunning, c.HubPort = true, port
+			if m.Hub != nil {
+				if port, ok := m.Alive(); ok {
+					c.HubRunning, c.HubPort = true, port
+				}
 			}
 		}
 		out = append(out, c)
@@ -220,7 +222,7 @@ func portalPluginChecks() []portal.PluginCheck {
 func portalPluginSet(name string, enabled bool) error {
 	reg, _ := plugin.Load(plugin.DefaultDirs()...)
 	if _, err := reg.Get(name); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", portal.ErrNotFound, err)
 	}
 	return plugin.SetDisabled(name, !enabled)
 }

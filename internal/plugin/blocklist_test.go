@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -43,6 +44,43 @@ func TestDisabledPluginRefusesToRun(t *testing.T) {
 	_, err := m.Run(context.Background(), "cmd", []string{"status"}, RunOptions{})
 	if err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("run = %v", err)
+	}
+}
+
+func TestBlocklistPreservesOtherNames(t *testing.T) {
+	// The folder does not exist yet: SetDisabled must create it.
+	t.Setenv("GOUI_PLUGIN_BLOCKLIST", filepath.Join(t.TempDir(), "sub", "disabled.json"))
+	if err := SetDisabled("edge", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDisabled("godisktalk", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDisabled("edge", false); err != nil {
+		t.Fatal(err)
+	}
+	names, err := LoadBlocklist()
+	if err != nil || len(names) != 1 || !names["godisktalk"] {
+		t.Fatalf("names = %v, %v", names, err)
+	}
+}
+
+func TestBlocklistConcurrentWriters(t *testing.T) {
+	t.Setenv("GOUI_PLUGIN_BLOCKLIST", filepath.Join(t.TempDir(), "disabled.json"))
+	var wg sync.WaitGroup
+	for _, n := range []string{"a", "b", "c", "d"} {
+		wg.Add(1)
+		go func(n string) {
+			defer wg.Done()
+			if err := SetDisabled(n, true); err != nil {
+				t.Errorf("set %s: %v", n, err)
+			}
+		}(n)
+	}
+	wg.Wait()
+	names, err := LoadBlocklist()
+	if err != nil || len(names) != 4 {
+		t.Fatalf("names = %v, %v", names, err)
 	}
 }
 

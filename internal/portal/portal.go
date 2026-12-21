@@ -95,6 +95,10 @@ const (
 	maxLimit     = 1000
 )
 
+// ErrNotFound marks a source error for a missing resource: the handler answers
+// 404 instead of 400.
+var ErrNotFound = errors.New("not found")
+
 // Register mounts the portal's JSON API on mux. The page itself is served by
 // New, or by the caller at "/" when it wants its own routes beside the API.
 func Register(mux *http.ServeMux, s Sources) {
@@ -270,7 +274,11 @@ func (h handler) pluginSet(enabled bool) http.HandlerFunc {
 			return
 		}
 		if err := h.s.PluginSet(name, enabled); err != nil {
-			writeError(w, http.StatusBadRequest, err)
+			code := http.StatusInternalServerError
+			if errors.Is(err, ErrNotFound) {
+				code = http.StatusNotFound
+			}
+			writeError(w, code, err)
 			return
 		}
 		writeJSON(w, map[string]any{"name": name, "enabled": enabled})

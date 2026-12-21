@@ -45,7 +45,6 @@ Two deployments share the code:
   same status, plugins, logs and hub control.
 
 Supporting pieces:
-
 - `internal/jobstore`: `active.json` (atomic snapshot) and
   `history.jsonl` (finished jobs, trimmed when large) under
   `$GOUI_JOBS_DIR` or `<home>\goui\jobs`.
@@ -59,6 +58,10 @@ replaced as a whole and job ids start at 1 in each process, so two agents
 writing the same folder would overwrite each other's snapshot and collide on
 ids; the history trim is also a read-modify-write that assumes one writer.
 Per-process snapshots and globally unique ids are the next step.
+
+The plugin blocklist is per machine and user
+(`plugins-disabled.json`); the plugin itself runs where the helper runs, so
+disable it on the machine that runs it.
 
 The page (`internal/portal/page.html`) has tabs: Overview, Jobs, History,
 Plugins, Metrics, Logs. Mutating endpoints require a JSON content type and

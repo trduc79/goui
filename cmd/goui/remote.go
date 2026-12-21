@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"goui/internal/appsnap"
-	"goui/internal/plugin"
 	"goui/internal/disktalk"
+	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/shellx"
@@ -865,7 +865,7 @@ func setupPluginMenu(bb *rdpbridge.Billboard) {
 	reg := registry()
 	for _, name := range reg.Names() {
 		m, err := reg.Get(name)
-		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 {
+		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 || m.Disabled() {
 			continue
 		}
 		if exe, err := m.FindExe(pluginExe[name]); err == nil {

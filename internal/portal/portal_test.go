@@ -296,8 +296,11 @@ func TestPluginCheckAndToggle(t *testing.T) {
 			return []PluginCheck{{Name: "edge", Program: "edge.exe", HubRunning: true, HubPort: 9222}}
 		},
 		PluginSet: func(name string, enabled bool) error {
-			if name == "nope" {
-				return errors.New("plugin not found")
+			switch name {
+			case "nope":
+				return fmt.Errorf("%w: no such plugin", ErrNotFound)
+			case "io":
+				return errors.New("disk full")
 			}
 			set = append(set, fmt.Sprintf("%s=%v", name, enabled))
 			return nil
@@ -317,8 +320,11 @@ func TestPluginCheckAndToggle(t *testing.T) {
 	if rr.Code != http.StatusOK || len(set) != 2 || set[1] != "edge=false" {
 		t.Fatalf("disable = %d %v", rr.Code, set)
 	}
-	if rr := postJSON(mux, "/api/plugins/nope/disable", `{}`); rr.Code != http.StatusBadRequest {
-		t.Fatalf("unknown plugin = %d", rr.Code)
+	if rr := postJSON(mux, "/api/plugins/nope/disable", `{}`); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown plugin = %d, want 404", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/plugins/io/disable", `{}`); rr.Code != http.StatusInternalServerError {
+		t.Fatalf("store error = %d, want 500", rr.Code)
 	}
 	// A foreign page cannot toggle a plugin.
 	req := httptest.NewRequest("POST", "/api/plugins/edge/disable", strings.NewReader(`{}`))
