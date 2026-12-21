@@ -127,16 +127,17 @@ function table(cols, rows, empty) {
   if (!rows.length) return `<div class="empty">${esc(empty || "Nothing here yet.")}</div>`;
   return `<table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
+const jname = j => `${esc(j.name)}${j.instance ? ` <span class="pill">${esc(j.instance.split("-").pop())}</span>` : ""}`;
 const jobRow = j => `<tr>
   <td class="num">${esc(j.id)}</td>
-  <td>${esc(j.name)}</td>
+  <td>${jname(j)}</td>
   <td>${statePill(j.state)}</td>
   <td>${esc(j.mode)} / ${esc(j.access)}</td>
   <td>${esc((j.resources || []).join(", "))}</td>
   <td>${esc(when(j))}</td></tr>`;
 const histRow = j => `<tr>
   <td class="num">${esc(j.id)}</td>
-  <td>${esc(j.name)}</td>
+  <td>${jname(j)}</td>
   <td>${statePill(j.state)}</td>
   <td class="num">${esc(dur(j))}</td>
   <td>${esc(when(j))}</td>

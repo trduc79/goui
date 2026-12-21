@@ -2,29 +2,36 @@
 // processes (for example the dashboard web portal) can show what the agent is
 // running now and what it ran before.
 //
-// The agent writes two files under one folder: active.json, the snapshot of
-// queued and running jobs (replaced atomically), and history.jsonl, one record
-// per finished job (newest last). Readers never lock and tolerate a missing or
-// half-written file, so the portal can start before the agent and run beside it.
+// The agent writes two kinds of file under one folder: active-<instance>.json,
+// one snapshot of queued and running jobs per agent process (merged on read),
+// and history.jsonl, one record per finished job (newest last). Readers never
+// lock and tolerate a missing or half-written file, so the portal can start
+// before the agent and run beside it.
 package jobstore
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"goui/internal/filelock"
 	"goui/internal/jobs"
 )
 
 const (
-	historyFile = "history.jsonl"
-	activeFile  = "active.json"
+	historyFile  = "history.jsonl"
+	activePrefix = "active-"
+	activeSuffix = ".json"
 
 	// historyMaxBytes bounds history.jsonl: when it grows past this, the
 	// oldest records are dropped so a long-running agent never fills the disk.
@@ -35,7 +42,10 @@ const (
 
 // Record is one job's state as written to disk. It mirrors jobs.JobInfo with
 // real timestamps, so both the agent and the portal can sort and age records.
+// Instance names the agent process that ran it: ids restart at 1 in each
+// process, so (Instance, ID) is the global key.
 type Record struct {
+	Instance  string     `json:"instance,omitempty"`
 	ID        uint64     `json:"id"`
 	Name      string     `json:"name"`
 	Mode      string     `json:"mode,omitempty"`
@@ -61,20 +71,48 @@ func (r Record) DurationMs() int64 {
 	return r.Finished.Sub(r.Started).Milliseconds()
 }
 
-// Store reads and writes the job records under one folder. Its writes are
-// serialized, so several goroutines may record jobs at once; it assumes one
-// agent process writes a folder (see HistoryPath).
+// Store reads and writes the job records under one folder. Several agent
+// processes may share a folder: each writes its own active snapshot (merged on
+// read) and appends to the history under an inter-process lock. Writes within a
+// process are serialized too.
 type Store struct {
 	dir      string
+	pid      int
+	instance string
 	maxBytes int
 	keep     int
-	mu       sync.Mutex
+	// lockTimeout bounds waiting for another process's history lock.
+	lockTimeout time.Duration
+	mu          sync.Mutex
+	// alive reports whether a pid is running; tests replace it.
+	alive func(pid int) bool
 }
 
-// New returns a store rooted at dir.
+// New returns a store rooted at dir for this process.
 func New(dir string) *Store {
-	return &Store{dir: dir, maxBytes: historyMaxBytes, keep: historyKeep}
+	return &Store{
+		dir:         dir,
+		pid:         os.Getpid(),
+		instance:    newInstance(),
+		maxBytes:    historyMaxBytes,
+		keep:        historyKeep,
+		lockTimeout: 2 * time.Second,
+		alive:       processAlive,
+	}
 }
+
+// newInstance is this process's name in the records: its pid plus a random
+// suffix, so a reused pid never merges two runs.
+func newInstance() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", os.Getpid())
+	}
+	return fmt.Sprintf("%d-%x", os.Getpid(), b)
+}
+
+// Instance identifies this agent process in the records.
+func (s *Store) Instance() string { return s.instance }
 
 // DefaultDir is $GOUI_JOBS_DIR, or <home>\goui\jobs.
 func DefaultDir() string {
@@ -94,17 +132,28 @@ func (s *Store) Dir() string { return s.dir }
 // HistoryPath is the JSON-lines file of finished jobs.
 func (s *Store) HistoryPath() string { return filepath.Join(s.dir, historyFile) }
 
-// ActivePath is the snapshot file of queued and running jobs.
-func (s *Store) ActivePath() string { return filepath.Join(s.dir, activeFile) }
+// ActivePath is this process's snapshot file of queued and running jobs.
+func (s *Store) ActivePath() string {
+	return filepath.Join(s.dir, activePrefix+s.instance+activeSuffix)
+}
+
+// RemoveActive deletes this process's snapshot, for a clean exit.
+func (s *Store) RemoveActive() { _ = os.Remove(s.ActivePath()) }
 
 // Append adds one record to the history (newest last), trimming the oldest
-// records first when the file has grown too large.
+// records first when the file has grown too large. An inter-process lock makes
+// the trim and the append one step, so several agents can share the folder.
 func (s *Store) Append(r Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
+	lock, err := filelock.Acquire(s.HistoryPath()+".lock", s.lockTimeout)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	if err := s.trimLocked(); err != nil {
 		return err
 	}
@@ -176,7 +225,7 @@ func writeFileAtomic(path string, b []byte) error {
 		os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := replaceFile(name, path); err != nil {
 		os.Remove(name)
 		return err
 	}
@@ -201,27 +250,66 @@ func (s *Store) SaveActive(rs []Record) error {
 	return writeFileAtomic(s.ActivePath(), b)
 }
 
-// Active reads the current snapshot; a missing file means no active jobs.
+// Active merges every live process's snapshot, sorted by instance and then by
+// id, and removes snapshots that cannot be live: a name that is not ours, an
+// earlier process that had our pid, or a process that is gone. A missing file
+// means no active jobs. A dead agent whose pid was reused by an unrelated
+// process is the one case it cannot tell apart.
 func (s *Store) Active() ([]Record, error) {
-	b, err := os.ReadFile(s.ActivePath())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	files, err := filepath.Glob(filepath.Join(s.dir, activePrefix+"*"+activeSuffix))
 	if err != nil {
 		return nil, err
 	}
-	var rs []Record
-	if err := json.Unmarshal(b, &rs); err != nil {
-		return nil, err
+	var out []Record
+	for _, p := range files {
+		pid := pidFromActive(p)
+		switch {
+		case pid <= 0:
+			_ = os.Remove(p) // not a snapshot we wrote
+			continue
+		case p != s.ActivePath() && pid == s.pid:
+			_ = os.Remove(p) // an earlier process with the same pid
+			continue
+		case pid != s.pid && !s.alive(pid):
+			_ = os.Remove(p) // a crashed agent left it behind
+			continue
+		}
+		f, err := openShared(p)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(f)
+		f.Close()
+		if err != nil {
+			continue
+		}
+		var rs []Record
+		if json.Unmarshal(b, &rs) != nil {
+			continue
+		}
+		out = append(out, rs...)
 	}
-	return rs, nil
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Instance != out[j].Instance {
+			return out[i].Instance < out[j].Instance
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// pidFromActive reads the pid out of active-<pid>-<random>.json.
+func pidFromActive(path string) int {
+	name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), activePrefix), activeSuffix)
+	pid, _ := strconv.Atoi(strings.SplitN(name, "-", 2)[0])
+	return pid
 }
 
 // History returns the newest limit finished jobs, oldest first. limit <= 0
 // returns everything. Damaged lines (a write cut short) are skipped, including
 // one longer than a scanner could hold.
 func (s *Store) History(limit int) ([]Record, error) {
-	f, err := os.Open(s.HistoryPath())
+	f, err := openShared(s.HistoryPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

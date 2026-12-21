@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"goui/internal/filelock"
 )
 
 // The blocklist is the operator's "off" switch for a plugin: a small JSON file
@@ -62,11 +64,11 @@ func SetDisabled(name string, disabled bool) error {
 	}
 	blocklistMu.Lock()
 	defer blocklistMu.Unlock()
-	unlock, err := lockBlocklist(path)
+	lock, err := filelock.Acquire(path+".lock", 2*time.Second)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer lock.Release()
 	names, err := LoadBlocklist()
 	if err != nil {
 		return err
@@ -104,37 +106,25 @@ func SetDisabled(name string, disabled bool) error {
 		os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameRetry(tmpName, path); err != nil {
 		os.Remove(tmpName)
 		return err
 	}
 	return nil
 }
 
-// lockBlocklist takes an exclusive lock file beside the blocklist so two goui
-// processes cannot lose each other's updates. A lock older than a minute is
-// assumed to be left by a crashed process and is removed.
-func lockBlocklist(path string) (func(), error) {
-	lock := path + ".lock"
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			f.Close()
-			return func() { os.Remove(lock) }, nil
+// renameRetry renames over path, retrying briefly: on Windows a reader that
+// has the file open without FILE_SHARE_DELETE blocks the rename until it
+// closes.
+func renameRetry(tmp, path string) error {
+	var err error
+	for i := 0; i < 20; i++ {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
 		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		if st, serr := os.Stat(lock); serr == nil && time.Since(st.ModTime()) > time.Minute {
-			os.Remove(lock) // a crashed holder
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("the plugin blocklist is locked by another process")
-		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
+	return err
 }
 
 // blocklistWarn makes an unreadable blocklist warn once, not once per command.

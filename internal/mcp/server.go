@@ -522,6 +522,7 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 	wg.Wait()
 	stopPortal() // stop taking requests before the queue drains
 	q.shutdown()
+	q.store.RemoveActive() // the snapshot is for live agents only
 	return sc.Err()
 }
 

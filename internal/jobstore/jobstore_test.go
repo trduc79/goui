@@ -1,12 +1,14 @@
 package jobstore
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"goui/internal/filelock"
 	"goui/internal/jobs"
 )
 
@@ -65,9 +67,131 @@ func TestActiveSnapshotRoundTrip(t *testing.T) {
 	// No temp files are left in the folder.
 	entries, _ := os.ReadDir(s.Dir())
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "active-") {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
 			t.Fatalf("leftover temp file %s", e.Name())
 		}
+	}
+}
+
+func TestActiveMergesProcesses(t *testing.T) {
+	dir := t.TempDir()
+	a, b := New(dir), New(dir)
+	// Two stores in one test process stand in for two processes: b gets its
+	// own pid and a is told that pid is alive.
+	b.pid = a.pid + 1
+	b.instance = fmt.Sprintf("%d-%s", b.pid, strings.SplitN(a.Instance(), "-", 2)[1])
+	a.alive = func(pid int) bool { return pid == b.pid }
+	if a.Instance() == b.Instance() || a.ActivePath() == b.ActivePath() {
+		t.Fatalf("instances must differ: %q %q", a.Instance(), b.Instance())
+	}
+	ra, rb := rec(1, jobs.Running), rec(1, jobs.Queued)
+	ra.Instance, rb.Instance = a.Instance(), b.Instance()
+	if err := a.SaveActive([]Record{ra}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SaveActive([]Record{rb}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := a.Active()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("active = %+v, %v", all, err)
+	}
+	if all[0].Instance == all[1].Instance {
+		t.Fatalf("one process was merged twice: %+v", all)
+	}
+	if all[0].Instance > all[1].Instance {
+		t.Fatalf("not sorted by instance: %+v", all)
+	}
+	// A clean exit removes only its own snapshot.
+	a.RemoveActive()
+	all, _ = a.Active()
+	if len(all) != 1 || all[0].Instance != b.Instance() {
+		t.Fatalf("after remove = %+v", all)
+	}
+}
+
+func TestActivePrunesDeadProcess(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	s.alive = func(int) bool { return false }
+	dead := filepath.Join(dir, activePrefix+"424242-dead"+activeSuffix)
+	if err := os.WriteFile(dead, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Active(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Fatalf("dead snapshot kept: %v", err)
+	}
+}
+
+func TestAppendRespectsHeldLock(t *testing.T) {
+	s := New(t.TempDir())
+	s.lockTimeout = 50 * time.Millisecond
+	if err := os.MkdirAll(s.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := filelock.Acquire(s.HistoryPath()+".lock", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if err := s.Append(rec(1, jobs.Done)); err == nil {
+		t.Fatal("append must fail while another process holds the lock")
+	}
+	held.Release()
+	if err := s.Append(rec(1, jobs.Done)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A writer can replace a file while a reader has it open: on Windows that
+// needs FILE_SHARE_DELETE, which openShared passes.
+func TestReplaceWhileReaderOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openShared(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := writeFileAtomic(path, []byte("new")); err != nil {
+		t.Fatalf("replace while a reader is open: %v", err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "new" {
+		t.Fatalf("content = %q", b)
+	}
+}
+
+func TestActivePrunesBadNames(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	garbage := filepath.Join(dir, activePrefix+"garbage"+activeSuffix)
+	ownPIDOther := filepath.Join(dir, fmt.Sprintf("%s%d-beef%s", activePrefix, os.Getpid(), activeSuffix))
+	for _, p := range []string{garbage, ownPIDOther} {
+		if err := os.WriteFile(p, []byte("[]"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Active(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{garbage, ownPIDOther} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s kept: %v", filepath.Base(p), err)
+		}
+	}
+}
+
+func TestProcessAlive(t *testing.T) {
+	if !processAlive(os.Getpid()) {
+		t.Fatal("the test process should be alive")
+	}
+	if processAlive(0) {
+		t.Fatal("pid 0 is not a process")
 	}
 }
 
