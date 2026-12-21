@@ -608,6 +608,16 @@ queued or running job.
 {"name":"goui_queue_submit","arguments":{"tool":"goui_slack_search","arguments":{"query":"invoices"},"resources":["window:0x1234"]}}
 ```
 
+With `batch_argument`, the job is input-safe: each `goui_queue_input` line re-runs
+the tool with that argument replaced by the line, and a `batch_end` line
+(default `END`) finishes the batch and returns every per-line result:
+
+```json
+{"name":"goui_queue_submit","arguments":{"tool":"goui_teams_read_chat","batch_argument":"chat"}}
+{"name":"goui_queue_input","arguments":{"job_id":3,"input":"Project Alpha"}}
+{"name":"goui_queue_input","arguments":{"job_id":3,"input":"END"}}
+```
+
 ## Layout
 
 - `cmd/goui/` — public executable entry point and CLI dispatch.

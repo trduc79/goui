@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,6 +219,52 @@ func TestQueueStatusOverview(t *testing.T) {
 	close(release)
 	if _, err := jobByID(t, q, id).Wait(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestQueueBatchInput(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	reg := map[string]tool{"do": {Name: "do", run: func(a args) (any, error) {
+		mu.Lock()
+		seen = append(seen, a.str("item"))
+		mu.Unlock()
+		return "ok:" + a.str("item"), nil
+	}}}
+	q := testQueue(t, 1, reg)
+	out, err := q.submit(args{"tool": "do", "batch_argument": "item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := jobByID(t, q, out.(map[string]any)["job_id"].(uint64))
+	deadline := time.Now().Add(3 * time.Second)
+	for j.State() != jobs.Running && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if j.State() != jobs.Running {
+		t.Fatalf("state = %s", j.State())
+	}
+	for _, line := range []string{"a", "b", "END"} {
+		if err := j.SendInput(line); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+	}
+	res, err := j.Wait(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _ := res.([]any)
+	if len(items) != 2 {
+		t.Fatalf("results = %+v", items)
+	}
+	if got := items[0].(map[string]any)["result"]; got != "ok:a" {
+		t.Fatalf("first result = %v", got)
+	}
+	mu.Lock()
+	got := append([]string(nil), seen...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("tool saw %v", got)
 	}
 }
 

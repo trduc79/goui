@@ -200,18 +200,52 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	if desc == "" {
 		desc = name
 	}
-	return jobs.Spec{
+	batchArg := strings.TrimSpace(a.str("batch_argument"))
+	endMarker := a.str("batch_end")
+	if endMarker == "" {
+		endMarker = "END"
+	}
+	spec := jobs.Spec{
 		Name:      desc,
 		Mode:      mode,
 		Access:    access,
 		Resources: resources,
 		Priority:  int(a.num("priority", 0)),
-		Run: func(context.Context, <-chan jobs.Input) (any, error) {
+	}
+	if batchArg != "" {
+		// Batch job: run the tool once per input line, with the line as one
+		// argument, and finish when the end marker arrives.
+		baseArgs := jobArgs
+		spec.InputSafe = true
+		spec.Run = func(_ context.Context, in <-chan jobs.Input) (any, error) {
+			results := []any{}
+			for v := range in {
+				if v.Data == endMarker {
+					return results, nil
+				}
+				callArgs := args{}
+				for k, val := range baseArgs {
+					callArgs[k] = val
+				}
+				callArgs[batchArg] = v.Data
+				item := map[string]any{"input": v.Data}
+				res, err := t.run(callArgs)
+				item["result"] = res
+				if err != nil {
+					item["error"] = err.Error()
+				}
+				results = append(results, item)
+			}
+			return results, nil
+		}
+	} else {
+		spec.Run = func(context.Context, <-chan jobs.Input) (any, error) {
 			// Tool calls do not take a context: a cancelled running job stops
 			// being marked running only once the current call returns.
 			return t.run(jobArgs)
-		},
-	}, nil
+		}
+	}
+	return spec, nil
 }
 
 // pruneLocked drops the oldest finished jobs past maxJobHistory. q.mu is held.
@@ -365,6 +399,7 @@ func queueTools(q *queueState) []tool {
 			Description: "Submit any goui tool call as a scheduled job and return its job_id immediately. " +
 				"Background jobs (default) run in parallel up to the scheduler's limit, but never at the same time as an incompatible job: declare resources so jobs that touch the same window/app serialize while disjoint ones overlap. " +
 				"mode=foreground puts the job in the exclusive lane: it waits for all running jobs to finish, blocks new starts, and runs alone. " +
+				"With batch_argument the job is input-safe: every goui_queue_input line re-runs the tool with that argument, and a batch_end line finishes it. " +
 				"Use goui_queue_status to read the result later and goui_queue_cancel to stop it. Do not submit queue tools.",
 			InputSchema: schema(map[string]any{
 				"tool":      desc(pStr, "Tool name to run, e.g. goui_slack_search."),
@@ -374,9 +409,32 @@ func queueTools(q *queueState) []tool {
 				"access":    desc(pStr, "exclusive (default) or shared for read-only jobs."),
 				"resources": desc(map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					`Resource locks, e.g. ["window:0x1234", "session:rdp"]. Default: the window handles in the arguments (hwnd/control_hwnd/window), else app:goui.`),
-				"priority": desc(pInt, "Higher runs first within a lane (FIFO on ties)."),
+				"priority":       desc(pInt, "Higher runs first within a lane (FIFO on ties)."),
+				"batch_argument": desc(pStr, "Run the tool once per input line (sent with goui_queue_input), passing the line as this argument; makes the job input-safe."),
+				"batch_end":      desc(pStr, `Input line that finishes the batch (default "END").`),
 			}, "tool"),
 			run: func(a args) (any, error) { return q.submit(a) },
+		},
+		{
+			Name:        "goui_queue_input",
+			Description: "Send one more input line to a running input-safe job. Batch jobs (submitted with batch_argument) re-run their tool with the line. Fails when the job is not running, does not accept input, or its mailbox is full.",
+			InputSchema: schema(map[string]any{
+				"job_id": desc(pAnyID, "Job id returned by goui_queue_submit."),
+				"input":  desc(pStr, "Input line."),
+			}, "job_id", "input"),
+			run: func(a args) (any, error) {
+				j, err := q.job(a)
+				if err != nil {
+					return nil, err
+				}
+				if !a.has("input") {
+					return nil, errors.New("input is required")
+				}
+				if err := j.SendInput(a.str("input")); err != nil {
+					return nil, err
+				}
+				return map[string]any{"job_id": j.ID(), "sent": true, "state": j.State()}, nil
+			},
 		},
 		{
 			Name: "goui_queue_status",
