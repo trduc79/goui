@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/jobs"
 	"goui/internal/jobstore"
 	"goui/internal/portal"
 )
@@ -144,6 +145,10 @@ type tool struct {
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	run         func(a args) (any, error)
+	// runInput, when set, also receives the job's input channel. Such a tool
+	// is submitted as input-safe, so goui_queue_input (and the portal) can feed
+	// it while it runs; run is still used for direct calls.
+	runInput func(a args, in <-chan jobs.Input) (any, error)
 }
 
 // ImageResult is returned by screenshot-like tools: a text metadata block plus

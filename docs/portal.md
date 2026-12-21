@@ -32,6 +32,7 @@ provides them from the job store, plugin registry, hub and run records.
 | `GET /api/metrics` | the host/helper performance records |
 | `POST /api/jobs` | submit a tool call as a job (`tool`, `arguments`, `mode`, `resources`, ...) |
 | `POST /api/jobs/{id}/cancel` | cancel a queued or running job |
+| `POST /api/jobs/{id}/input` | send extra input to a running, input-safe job |
 | `GET /api/audit?limit=` | the newest recorded actions (time, remote, action, target, outcome) |
 
 `GET /` serves the page (`internal/portal/page.html`); it hides the tabs whose
@@ -157,8 +158,9 @@ refuse a foreign `Origin`.
    MCP process (done).
 3. Several agents per store: per-process snapshots, instance-keyed ids and an
    inter-process lock (done).
-4. Input for long jobs: a tool run interface that reads the job's input
-   channel, then the input endpoint and button.
+4. Input for long jobs: a tool can opt into the job's input channel
+   (`runInput`) and is then submitted input-safe, fed by `goui_queue_input` and
+   `POST /api/jobs/{id}/input` (done).
 5. Plugin management: enable/disable and checks are done; editing manifests
    and restarting a plugin's hub from the page are not.
 6. Radar, disk collector and session views.

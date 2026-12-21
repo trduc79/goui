@@ -64,6 +64,9 @@ func (q *queueState) portalSources(opts ServeOptions) portal.Sources {
 	}
 	s.Submit = func(a map[string]any) (any, error) { return q.submit(args(a)) }
 	s.Cancel = func(id uint64) (any, error) { return q.cancel(args{"job_id": float64(id)}) }
+	s.Input = func(id uint64, data string) (any, error) {
+		return q.input(args{"job_id": float64(id), "input": data})
+	}
 	return s
 }
 

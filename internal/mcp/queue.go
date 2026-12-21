@@ -155,7 +155,11 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 		Access:    access,
 		Resources: resources,
 		Priority:  int(a.num("priority", 0)),
-		Run: func(context.Context, <-chan jobs.Input) (any, error) {
+		InputSafe: t.runInput != nil,
+		Run: func(_ context.Context, in <-chan jobs.Input) (any, error) {
+			if t.runInput != nil {
+				return t.runInput(jobArgs, in)
+			}
 			// Tool calls do not take a context: a cancelled running job stops
 			// being marked running only once the current call returns.
 			return t.run(jobArgs)
@@ -176,12 +180,13 @@ func (q *queueState) submit(a args) (any, error) {
 	q.byID[j.ID()] = j
 	q.mu.Unlock()
 	return map[string]any{
-		"job_id":    j.ID(),
-		"name":      spec.Name,
-		"mode":      spec.Mode.String(),
-		"access":    spec.Access.String(),
-		"resources": spec.Resources,
-		"state":     j.State(),
+		"job_id":     j.ID(),
+		"name":       spec.Name,
+		"mode":       spec.Mode.String(),
+		"access":     spec.Access.String(),
+		"resources":  spec.Resources,
+		"input_safe": spec.InputSafe,
+		"state":      j.State(),
 	}, nil
 }
 
@@ -234,6 +239,17 @@ func (q *queueState) cancel(a args) (any, error) {
 	}, nil
 }
 
+func (q *queueState) input(a args) (any, error) {
+	j, err := q.job(a)
+	if err != nil {
+		return nil, err
+	}
+	if err := j.SendInput(a.str("input")); err != nil {
+		return nil, err
+	}
+	return map[string]any{"job_id": j.ID(), "accepted": true}, nil
+}
+
 func (q *queueState) shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -273,6 +289,16 @@ func queueTools(q *queueState) []tool {
 			Description: "Cancel a queued or running job. Queued jobs are removed immediately; a running job's context is cancelled, but a tool call that is already executing finishes first.",
 			InputSchema: schema(map[string]any{"job_id": desc(pNum, "Job id returned by goui_queue_submit.")}, "job_id"),
 			run:         func(a args) (any, error) { return q.cancel(a) },
+		},
+		{
+			Name: "goui_queue_input",
+			Description: "Send extra input to a running job whose tool accepts it (the submit reply's input_safe is true): an answer to a prompt, another work item. " +
+				"Success means the input was buffered, not processed; input left when the job ends is discarded.",
+			InputSchema: schema(map[string]any{
+				"job_id": desc(pNum, "Job id returned by goui_queue_submit."),
+				"input":  desc(pStr, "The input line."),
+			}, "job_id", "input"),
+			run: func(a args) (any, error) { return q.input(a) },
 		},
 	}
 }

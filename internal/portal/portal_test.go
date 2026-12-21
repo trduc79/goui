@@ -482,6 +482,32 @@ func TestRejectedMutationsAreAudited(t *testing.T) {
 	}
 }
 
+func TestInputEndpoint(t *testing.T) {
+	var gotID uint64
+	var gotData, audited string
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Input: func(id uint64, data string) (any, error) {
+			gotID, gotData = id, data
+			if data == "bad" {
+				return nil, errors.New("job 7 does not accept input")
+			}
+			return map[string]any{"accepted": true}, nil
+		},
+		Audit: func(e audit.Entry) { audited = e.Action },
+	})
+	rr := postJSON(mux, "/api/jobs/7/input", `{"input":"hello"}`)
+	if rr.Code != http.StatusOK || gotID != 7 || gotData != "hello" || audited != "job.input" {
+		t.Fatalf("input = %d, %d %q, audit %q", rr.Code, gotID, gotData, audited)
+	}
+	if rr := postJSON(mux, "/api/jobs/7/input", `{"input":"bad"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("refused input = %d", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/jobs/abc/input", `{"input":"x"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad id = %d", rr.Code)
+	}
+}
+
 func TestPluginsAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, Sources{

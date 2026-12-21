@@ -171,6 +171,7 @@ async function overview() {
 async function jobsView() {
   const jobs = await api("/api/jobs");
   const canCancel = mounted.has("POST /api/jobs/{id}/cancel");
+  const canInput = mounted.has("POST /api/jobs/{id}/input");
   const canSubmit = mounted.has("POST /api/jobs");
   let h = "";
   if (canSubmit) {
@@ -189,7 +190,7 @@ async function jobsView() {
     <td>${esc(j.mode)} / ${esc(j.access)}</td>
     <td>${esc((j.resources || []).join(", "))}</td>
     <td>${esc(when(j))}</td>
-    <td>${canCancel ? `<button class="danger" data-cancel="${esc(j.id)}">cancel</button>` : ""}</td>
+    <td>${j.state === "running" && j.input_safe && canInput ? `<button data-input="${esc(j.id)}">input</button> ` : ""}${canCancel ? `<button class="danger" data-cancel="${esc(j.id)}">cancel</button>` : ""}</td>
   </tr>`);
   return h + table(["#","job","state","mode","resources","since",""], rows, "No queued or running jobs.");
 }
@@ -356,12 +357,16 @@ document.addEventListener("change", e => {
 });
 document.addEventListener("click", async e => {
   const b = e.target.closest("button");
-  if (!b || (!b.dataset.action && !b.dataset.cancel && !b.dataset.plugin)) return;
+  if (!b || (!b.dataset.action && !b.dataset.cancel && !b.dataset.plugin && !b.dataset.input)) return;
   controlMsg = "";
   try {
     if (b.dataset.cancel) {
       if (!confirm(`Cancel job ${b.dataset.cancel}?`)) return;
       await post(`/api/jobs/${encodeURIComponent(b.dataset.cancel)}/cancel`, {});
+    } else if (b.dataset.input) {
+      const data = prompt(`Input for job ${b.dataset.input}`);
+      if (data === null) return;
+      await post(`/api/jobs/${encodeURIComponent(b.dataset.input)}/input`, {input: data});
     } else if (b.dataset.plugin) {
       const name = b.dataset.plugin, enable = b.dataset.enable === "1";
       if (!enable && !confirm(`Disable plugin ${name}? Its commands will refuse to run.`)) return;
