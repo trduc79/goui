@@ -376,7 +376,7 @@ func cmdHelper(args []string) error {
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
-	shellCfg.DiskRaw = diskCfg.raw
+	diskCfg.apply(&shellCfg)
 	stopVK, err := parseStopKey(stopKey)
 	if err != nil {
 		return err

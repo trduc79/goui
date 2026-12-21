@@ -5,6 +5,7 @@ package shellx
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -139,6 +140,33 @@ func TestPSRedactsOutput(t *testing.T) {
 	out, _ = off.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `"4111 1111 1111 1111"`}))
 	if !strings.Contains(string(out), "4111 1111 1111 1111") {
 		t.Errorf("redact off still masked: %s", out)
+	}
+}
+
+// -disk-raw reaches a ps table export.
+func TestPSDiskRaw(t *testing.T) {
+	needPowerShell(t)
+	const card = "4111111111111111"
+	for _, raw := range []bool{false, true} {
+		s, _ := newTestService(t, "ps", func(c *Config) { c.Redact, c.DiskRaw = true, raw })
+		fe := &fakeExport{}
+		s.SetExporter(fe.fn)
+		arg := psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ note = "card ` + card + `" }`,
+			Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+		if _, err := s.PS(context.Background(), arg); err != nil {
+			t.Fatal(err)
+		}
+		hasCard := false
+		for _, row := range fe.rows {
+			for _, v := range row {
+				if strings.Contains(fmt.Sprint(v), card) {
+					hasCard = true
+				}
+			}
+		}
+		if hasCard != raw {
+			t.Errorf("raw=%v: card present=%v in %v", raw, hasCard, fe.rows)
+		}
 	}
 }
 

@@ -183,6 +183,44 @@ func TestEndToEndSurvivesStallsAndACollectorRestart(t *testing.T) {
 	e.check(9, rows, st)
 }
 
+// The dashboard's view: drive health, rate and the transfer totals.
+func TestMetricsReportDriveAndTransfers(t *testing.T) {
+	var mu sync.Mutex
+	var last Metrics
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Metrics = func(m Metrics) { mu.Lock(); last = m; mu.Unlock() }
+	})
+	e.h.Start()
+	tr, err := e.h.Export(Source{Job: 5, Family: "sql", Format: FmtCSV, Cols: []string{"id", "name", "hash"}, Rows: testRows(3000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitDone(5, 15*time.Second)
+	// The counters are for what is in flight: they must have shown the whole
+	// transfer at some point, and drop to zero when it ends.
+	var maxChunks, maxBytes int64
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		m := last
+		mu.Unlock()
+		maxChunks, maxBytes = max(maxChunks, m.Chunks), max(maxBytes, m.Bytes)
+		if m.Xfers == 0 && maxChunks > 0 {
+			if m.State != StateOK || m.KBs != 0 {
+				t.Errorf("metrics at the end %+v, want state ok and no rate", m)
+			}
+			if maxChunks != int64(len(tr.Chunks)) || maxBytes != tr.Gz {
+				t.Errorf("the metrics saw %d chunks / %d bytes, want %d / %d", maxChunks, maxBytes, len(tr.Chunks), tr.Gz)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the metrics never caught up: %+v", m)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestSmallExportOvertakesABigOneBetweenChunks(t *testing.T) {
 	e := newE2E(t, OSFS{}, func(c *Config) { c.Sizing = Sizing{Target: time.Second, Min: 4 << 10, Max: 4 << 10} })
 	// Cut both before the sender starts, so the order is decided by class, not by timing.

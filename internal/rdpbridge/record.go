@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -84,11 +85,21 @@ func (r *Recorder) write(e Event) {
 	_, _ = r.f.Write(append(b, '\n'))
 }
 
-func (r *Recorder) snapshot(force bool) {
-	s := Stats.Snapshot()
-	key := fmt.Sprint(s.Counts, len(s.Phases))
-	for k, v := range s.Phases {
-		key += fmt.Sprint(k, v.N)
+func (r *Recorder) snapshot(force bool) { r.snapshotOf(Stats, force) }
+
+// snapshotOf writes m's state when it changed since the last write (or when
+// force is set). A caller gives its own Metrics so a test does not depend on
+// whatever else the process collected.
+func (r *Recorder) snapshotOf(m *Metrics, force bool) {
+	s := m.Snapshot()
+	key := fmt.Sprint(s.Counts, s.Disk)
+	names := make([]string, 0, len(s.Phases))
+	for k := range s.Phases {
+		names = append(names, k)
+	}
+	sort.Strings(names) // a map's order changes every run; the key must not
+	for _, k := range names {
+		key += fmt.Sprint(k, s.Phases[k].N)
 	}
 	if !force && key == r.last {
 		return
