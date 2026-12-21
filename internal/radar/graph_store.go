@@ -24,9 +24,18 @@ type graphSnap struct {
 // tombstones of removed edges), then writes a snapshot at the new positions.
 func SaveGraph(s *Store, g *Graph, at time.Time) error {
 	g.ensure()
+	pos := map[string]Pos{}
+	save := func(kind string, rec any) error {
+		p, err := s.Append(kind, at, rec)
+		if err != nil {
+			return err
+		}
+		pos[kind] = p
+		return nil
+	}
 	for _, k := range sortedSet(g.dirtyNodes) {
 		if n, ok := g.nodes[k]; ok {
-			if _, err := s.Append("map-nodes", at, *n); err != nil {
+			if err := save("map-nodes", *n); err != nil {
 				return err
 			}
 		}
@@ -40,19 +49,32 @@ func SaveGraph(s *Store, g *Graph, at time.Time) error {
 		} else {
 			continue
 		}
-		if _, err := s.Append("map-edges", at, e); err != nil {
+		if err := save("map-edges", e); err != nil {
 			return err
 		}
 	}
-	pos := map[string]Pos{}
+	if len(pos) == 0 {
+		g.clearDirty()
+		return nil // nothing changed: the old snapshot still covers the logs
+	}
 	for _, kind := range []string{"map-nodes", "map-edges"} {
+		if _, ok := pos[kind]; ok {
+			continue
+		}
 		p, err := s.LastPos(kind)
 		if err != nil {
 			return err
 		}
 		pos[kind] = p
 	}
-	if _, err := s.SaveSnapshot(uint64(at.UnixNano()), pos, g.snap()); err != nil {
+	seq := uint64(at.UnixNano())
+	if at.UnixNano() < 0 {
+		seq = 1
+	}
+	if last := s.MaxSnapshotSeq(); seq <= last {
+		seq = last + 1 // the newest snapshot must win, even after a backdated save
+	}
+	if _, err := s.SaveSnapshot(seq, pos, g.snap()); err != nil {
 		return err
 	}
 	g.clearDirty()

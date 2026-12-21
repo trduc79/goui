@@ -237,6 +237,27 @@ func (g *Graph) Tombstones() []Edge {
 	return out
 }
 
+// Keys lists every node key in the map, including endpoints of edges whose node
+// record has not been written yet.
+func (g *Graph) Keys() []string {
+	seen := map[string]bool{}
+	for k := range g.nodes {
+		seen[k] = true
+	}
+	for k := range g.out {
+		seen[k] = true
+	}
+	for k := range g.in {
+		seen[k] = true
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Node returns a copy of one node.
 func (g *Graph) Node(key string) (Node, bool) {
 	n, ok := g.nodes[key]

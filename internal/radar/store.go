@@ -83,7 +83,8 @@ func (s *Store) logPath(kind string, at time.Time) string {
 }
 
 // Append writes one record as one line, in one write, and flushes it. It returns
-// where the line is, for a snapshot.
+// where the next record of the kind will start (the end of this line), which is
+// what a snapshot stores.
 func (s *Store) Append(kind string, at time.Time, rec any) (Pos, error) {
 	if err := checkKind(kind); err != nil {
 		return Pos{}, err
@@ -120,7 +121,7 @@ func (s *Store) Append(kind string, at time.Time, rec any) (Pos, error) {
 	if err := f.Close(); err != nil {
 		return Pos{}, err
 	}
-	return Pos{File: rel, Off: off}, nil
+	return Pos{File: rel, Off: off + int64(len(b))}, nil
 }
 
 func marshalLine(rec any) ([]byte, error) {
