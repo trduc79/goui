@@ -66,7 +66,10 @@ type Config struct {
 	PSCLM  bool
 	Audit  string // off, hash (default) or full
 	Redact bool   // mask card numbers and e-mail addresses in ps output
-	Dir    string // state folder (default ~/goui/shell)
+	// DiskRaw lets the disk path export unredacted rows (-disk-raw). It is a
+	// helper-side flag only: the host cannot ask for it.
+	DiskRaw bool
+	Dir     string // state folder (default ~/goui/shell)
 }
 
 // Has reports whether a family is on.

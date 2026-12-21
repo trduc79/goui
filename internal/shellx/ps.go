@@ -204,7 +204,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 			return nil, fmt.Errorf("ps: %v", err)
 		}
 		if req.To != "" {
-			return s.exportTable(ctx, t, "ps", "", req.Opts, s.cfg.Redact, ent, t0)
+			return s.exportTable(ctx, t, "ps", "", req.Opts, s.diskRedact(s.cfg.Redact), ent, t0)
 		}
 		out, err = buildTableReply(t, cfg)
 		if err != nil {

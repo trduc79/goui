@@ -41,6 +41,7 @@ type diskFlags struct {
 	slow, window, hostMinFree, jobMax sizeFlag
 	spoolMax                          sizeFlag
 	ackEvery, ackWait, keep, giveUp   time.Duration
+	raw                               bool
 }
 
 // sizeFlag is an int64 that reads 256KB, 16MB, 2GB.
@@ -93,6 +94,7 @@ func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&d.ackWait, "disk-ack-wait", 30*time.Minute, "no ack for this long: the transfer waits for the host")
 	fs.DurationVar(&d.keep, "disk-keep", 72*time.Hour, "staged chunks are kept this long after a transfer ends")
 	fs.DurationVar(&d.giveUp, "disk-give-up", 6*time.Hour, "no progress for this long: the transfer fails (the chunks are kept, disk resume tries again)")
+	fs.BoolVar(&d.raw, "disk-raw", false, "do not redact card numbers and e-mail addresses in disk exports (the host cannot ask for this; off is the safe default)")
 }
 
 func goHome() string {
@@ -121,7 +123,7 @@ func setupDisk(d diskFlags, key []byte) error {
 		Drive:  disktalk.DriveConfig{OpTimeout: d.opTimeout, IOBlock: int(d.ioBlock.or(1 << 20)), MaxStuck: d.maxStuck, SlowRate: float64(d.slow.or(32 << 10))},
 		Sizing: disktalk.Sizing{Target: d.chunkTarget, Min: int(d.chunkMin.or(256 << 10)), Max: int(d.chunkMax.or(16 << 20))},
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
-		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Audit: audit,
+		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
 	}
 	h, err := disktalk.NewHelper(cfg)
 	if err != nil {

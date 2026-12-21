@@ -455,7 +455,7 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 		if r.Write || req.Changed {
 			return nil, errors.New(r.Name + ": to=disk does not apply to a write action or to -changed")
 		}
-		return s.exportTable(ctx, t, "recipe", r.Name, req.Opts, strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact, ent, t0)
+		return s.exportTable(ctx, t, "recipe", r.Name, req.Opts, s.diskRedact(strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact), ent, t0)
 	}
 	cfg := s.shape(req.Opts, strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact)
 	out, err := buildTableReply(t, cfg)
