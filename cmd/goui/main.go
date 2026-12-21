@@ -23,6 +23,7 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/dotenv"
+	"goui/internal/edge"
 	"goui/internal/mcp"
 	"goui/internal/onenote"
 	"goui/internal/remotedesktop"
@@ -135,6 +136,7 @@ AI / MCP:
                                read-thread, open-thread-window,
                                open-message-window, search, open-result, clear-search,
                                windows
+  edge <subcommand>            Edge window discovery: windows
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
                                open, read, scroll, windows, snapshot (read-only UI
                                tree to a JSON file; run inside a remote session)
@@ -258,6 +260,8 @@ func run() error {
 		return cmdAppLink(rest)
 	case "slack":
 		return cmdSlack(rest)
+	case "edge":
+		return cmdEdge(rest)
 	case "teams":
 		return cmdTeams(rest)
 	case "windowsapp":
@@ -632,6 +636,24 @@ func cmdSlack(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown slack subcommand %q", sub)
+	}
+}
+
+func cmdEdge(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui edge <windows> [options]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("edge " + sub)
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	switch sub {
+	case "windows":
+		return printJSON(edge.Windows())
+	default:
+		return fmt.Errorf("unknown edge subcommand %q", sub)
 	}
 }
 

@@ -206,7 +206,10 @@ func (j *Job) Result() (any, error)
    submit/status/cancel/input; batch jobs consume input lines).
 4. Slack/Teams popout discovery (done: `teams windows` / `slack windows` list
    every top-level window so jobs can target each hwnd separately); Edge
-   multi-window helper (not started: the repo has no Edge adapter yet).
+   multi-window helper (done for discovery: `goui edge windows` /
+   `goui_edge_windows` list every Edge browser window via `appwin.List` so
+   parallel tasks can target separate hwnds; per-window targeting inside the
+   external edgeai plugin is not ours to change).
 5. rdpbridge: helper-side dispatcher (done: `Executor.SetMaxParallel` +
    ordered worker queue); host-side per-session scheduling is the MCP queue
    with `session:<sid>` resources and the foreground lane (done); input

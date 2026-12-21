@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/edge"
 	"goui/internal/inputmode"
 	"goui/internal/onenote"
 	"goui/internal/remotedesktop"
@@ -817,6 +818,14 @@ func tools(e *automation.Engine) []tool {
 			InputSchema: schema(nil),
 			run: func(a args) (any, error) {
 				return teams.Windows(), nil
+			},
+		},
+		{
+			Name:        "goui_edge_windows",
+			Description: "List every Microsoft Edge browser window (hwnd, title, class, exe, pid, visibility, minimized, foreground), best candidate first. Each hwnd is a separate target for parallel tasks; nothing is restored.",
+			InputSchema: schema(nil),
+			run: func(a args) (any, error) {
+				return edge.Windows(), nil
 			},
 		},
 		{

@@ -606,6 +606,7 @@ Tools (all prefixed `goui_`):
 | `goui_teams_status` | Current Teams view/conversation/search/compose state |
 | `goui_teams_windows` | Teams top-level windows (main, accounts, popouts) for parallel targets |
 | `goui_slack_windows` | Slack top-level windows for parallel targets |
+| `goui_edge_windows` | Edge browser windows as separate parallel targets |
 | `goui_teams_chats` | Teams left-rail chats, teams, channels, communities and state |
 | `goui_teams_open_chat` / `goui_teams_read_chat` | Navigate to or read a Teams conversation |
 | `goui_teams_scroll_messages` | Scroll the Teams message list with UIA ScrollIntoView |
@@ -692,6 +693,7 @@ the lines with `[Console]::In.ReadLine()`.
 - `internal/appwin/` — shared main-window discovery for app adapters: process,
   class and title matching, multi-window listing, plus system-tray (hidden
   window) restore that never changes the foreground window.
+- `internal/edge/` — Edge browser window discovery (`appwin.List`) so parallel tasks can target separate windows.
 - `internal/jobs/` — two-lane job scheduler: exclusive foreground lane,
   parallel background lane with per-resource compatibility, input mailboxes,
   cancellation and status.
