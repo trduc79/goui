@@ -1,0 +1,118 @@
+package radar
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAPI(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	// Seed an incident and a graph before the hub starts.
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveIncident(st, now, Incident{ID: "12", Day: "2026-12-21", Category: "copy.sink.dup", State: IncOpen, First: now, Last: now}); err != nil {
+		t.Fatal(err)
+	}
+	g := NewGraph()
+	g.UpsertNode(Node{Key: "sql:dw/dbo.Orders", Name: "Orders"}, now)
+	if err := SaveGraph(st, g, now); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	api, err := NewAPI(dir, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+
+	req := func(method, path, body string) (int, string) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		r, _ := http.NewRequest(method, srv.URL+path, rd)
+		r.Header.Set("X-Radar-Token", "tok")
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res.StatusCode, string(b)
+	}
+
+	// The token guards everything.
+	if res, err := http.Get(srv.URL + "/api/radar/health"); err != nil {
+		t.Fatal(err)
+	} else if res.StatusCode != http.StatusForbidden {
+		t.Errorf("without the token = %d", res.StatusCode)
+		res.Body.Close()
+	} else {
+		res.Body.Close()
+	}
+	if code, body := req("GET", "/api/radar/health", ""); code != 200 || !strings.Contains(body, `"ok":true`) {
+		t.Errorf("health = %d %s", code, body)
+	}
+	if _, body := req("GET", "/api/radar/map/find?q=orders", ""); !strings.Contains(body, "sql:dw/dbo.Orders") {
+		t.Errorf("find = %s", body)
+	}
+	if _, body := req("GET", "/api/radar/incidents?day=2026-12-21", ""); !strings.Contains(body, `"id":"12"`) {
+		t.Errorf("incidents = %s", body)
+	}
+	if code, body := req("POST", "/api/radar/incidents/12/ack", `{"text":"on it","who":"me"}`); code != 200 || !strings.Contains(body, `"state":"acknowledged"`) {
+		t.Errorf("ack = %d %s", code, body)
+	}
+	if _, body := req("POST", "/api/radar/incidents/12/note", `{"text":"found it","who":"me"}`); !strings.Contains(body, `"kind":"note"`) {
+		t.Errorf("note = %s", body)
+	}
+	if code, _ := req("POST", "/api/radar/incidents/99/ack", `{}`); code != 404 {
+		t.Errorf("unknown incident = %d", code)
+	}
+
+	// Config writes are validated and audited.
+	if code, body := req("POST", "/api/radar/config/commitments", `{"value":{"commitments":[{"id":"c","ds":"d","every":"1d"}]},"reason":"first","who":"me"}`); code != 200 {
+		t.Errorf("config = %d %s", code, body)
+	}
+	if _, body := req("GET", "/api/radar/config/commitments", ""); !strings.Contains(body, `"id":"c"`) {
+		t.Errorf("get config = %s", body)
+	}
+	changes, _ := os.ReadFile(filepath.Join(dir, "config", "changes.jsonl"))
+	if !strings.Contains(string(changes), `"reason":"first"`) || !strings.Contains(string(changes), `"who":"me"`) {
+		t.Errorf("audit = %s", changes)
+	}
+	if code, _ := req("POST", "/api/radar/config/commitments", `{"value":{}}`); code != 400 {
+		t.Errorf("without a reason = %d", code)
+	}
+	if code, _ := req("GET", "/api/radar/config/nope", ""); code != 404 {
+		t.Errorf("unknown config = %d", code)
+	}
+
+	// The incident changes are in the log, not only in memory.
+	api.Close()
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := LoadIncidents(st2)
+	st2.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := in.Get("12")
+	if !ok || got.State != IncAcked || len(got.Notes) != 2 {
+		t.Errorf("reloaded = %+v", got)
+	}
+}

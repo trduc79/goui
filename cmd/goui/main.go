@@ -22,13 +22,13 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/dotenv"
 	"goui/internal/mcp"
 	"goui/internal/onenote"
+	"goui/internal/remotedesktop"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
-	"goui/internal/dotenv"
-	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -271,6 +271,8 @@ func run() error {
 		return cmdDisk(rest)
 	case "dashboard":
 		return cmdDashboard(rest)
+	case "radar":
+		return cmdRadar(rest)
 	case "storageexplorer":
 		return cmdStorageExplorer(rest)
 	case "onenote":

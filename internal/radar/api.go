@@ -1,0 +1,296 @@
+package radar
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The hub is the one writer of a Radar folder. Everything else (the dashboard,
+// the CLI, the MCP tools) reads and changes it through this JSON API over
+// localhost, guarded by a per-run token. Reads never block; writes are
+// serialized, and a config write is audited in config/changes.jsonl.
+
+// API is the hub.
+type API struct {
+	store *Store
+	token string
+	mu    sync.Mutex
+	inc   *Incidents
+}
+
+// NewAPI takes the folder's lock and loads the incident set.
+func NewAPI(dir, token string) (*API, error) {
+	st, err := Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	inc, err := LoadIncidents(st)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	return &API{store: st, token: token, inc: inc}, nil
+}
+
+// Close releases the folder.
+func (a *API) Close() error { return a.store.Close() }
+
+// Store is the writer (for the command that serves the API).
+func (a *API) Store() *Store { return a.store }
+
+// Handler serves the API. With a token, every request must carry it in the
+// X-Radar-Token header or the token query parameter.
+func (a *API) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/radar/health", a.health)
+	mux.HandleFunc("GET /api/radar/incidents", a.listIncidents)
+	mux.HandleFunc("POST /api/radar/incidents/{id}/{op}", a.changeIncident)
+	mux.HandleFunc("GET /api/radar/map/find", a.mapFind)
+	mux.HandleFunc("GET /api/radar/map/lineage", a.mapLineage)
+	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
+	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
+	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
+	return a.guard(mux)
+}
+
+func (a *API) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.token != "" && r.Header.Get("X-Radar-Token") != a.token && r.URL.Query().Get("token") != a.token {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, format string, args ...any) {
+	writeJSON(w, code, map[string]string{"error": fmt.Sprintf(format, args...)})
+}
+
+func (a *API) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": a.store.Dir(), "at": time.Now().UTC().Format(time.RFC3339)})
+}
+
+func (a *API) listIncidents(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	list := a.inc.List(r.URL.Query().Get("day"))
+	a.mu.Unlock()
+	writeJSON(w, http.StatusOK, list)
+}
+
+// changeIncident is POST /incidents/{id}/{ack|note|resolve}.
+func (a *API) changeIncident(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text string `json:"text"`
+		Jira string `json:"jira"`
+		Who  string `json:"who"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	id, op := r.PathValue("id"), r.PathValue("op")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cur, ok := a.inc.Get(id)
+	if !ok {
+		fail(w, http.StatusNotFound, "no incident %q", id)
+		return
+	}
+	who := body.Who
+	if who == "" {
+		who = userName()
+	}
+	next, err := Transition(cur, op, who, body.Text, body.Jira, time.Now())
+	if err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if _, err := SaveIncident(a.store, time.Now(), next); err != nil {
+		fail(w, http.StatusInternalServerError, "saving the incident: %v", err)
+		return
+	}
+	a.inc.Put(next)
+	writeJSON(w, http.StatusOK, next)
+}
+
+func userName() string {
+	for _, k := range []string{"USERNAME", "USER"} {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return "unknown"
+}
+
+// session opens a read-only view next to the hub.
+func (a *API) session() (*Session, error) { return OpenSession(a.store.Dir()) }
+
+func (a *API) mapFind(w http.ResponseWriter, r *http.Request) {
+	s, err := a.session()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	max, _ := strconv.Atoi(r.URL.Query().Get("max"))
+	writeJSON(w, http.StatusOK, s.Find(r.URL.Query().Get("q"), max))
+}
+
+func (a *API) mapLineage(w http.ResponseWriter, r *http.Request) {
+	s, err := a.session()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
+	writeJSON(w, http.StatusOK, s.Lineage(r.URL.Query().Get("node"), r.URL.Query().Get("dir") != "down", depth))
+}
+
+func (a *API) mapETA(w http.ResponseWriter, r *http.Request) {
+	s, err := a.session()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	var due time.Time
+	if v := r.URL.Query().Get("due"); v != "" {
+		if due, err = time.Parse(time.RFC3339, v); err != nil {
+			fail(w, http.StatusBadRequest, "due: %v", err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, s.ETA(r.URL.Query().Get("target"), due, time.Now()))
+}
+
+// configTargets are the files people edit through the API and their type.
+func configTargets() map[string]func() any {
+	return map[string]func() any{
+		"commitments": func() any { return &CommitFile{} },
+		"overrides":   func() any { return &Overrides{} },
+		"groups":      func() any { return &map[string]any{} },
+		"alerts":      func() any { return &map[string]any{} },
+		"audience":    func() any { return &map[string]any{} },
+		"holidays":    func() any { return &map[string]any{} },
+	}
+}
+
+func (a *API) configPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	name := r.PathValue("name")
+	if _, ok := configTargets()[name]; !ok {
+		fail(w, http.StatusNotFound, "no config %q", name)
+		return "", false
+	}
+	return filepath.Join(a.store.Dir(), "config", name+".json"), true
+}
+
+func (a *API) getConfig(w http.ResponseWriter, r *http.Request) {
+	path, ok := a.configPath(w, r)
+	if !ok {
+		return
+	}
+	v := configTargets()[r.PathValue("name")]()
+	if err := LoadConfig(path, v); err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// putConfig is POST /config/{name} with {"value":..., "reason":"...", "who":"..."}.
+func (a *API) putConfig(w http.ResponseWriter, r *http.Request) {
+	path, ok := a.configPath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Value  json.RawMessage `json:"value"`
+		Reason string          `json:"reason"`
+		Who    string          `json:"who"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if len(body.Value) == 0 {
+		fail(w, http.StatusBadRequest, "value is required")
+		return
+	}
+	if strings.TrimSpace(body.Reason) == "" {
+		fail(w, http.StatusBadRequest, "reason is required (it goes into the audit trail)")
+		return
+	}
+	v := configTargets()[r.PathValue("name")]()
+	if err := json.Unmarshal(body.Value, v); err != nil {
+		fail(w, http.StatusBadRequest, "value: %v", err)
+		return
+	}
+	old := configTargets()[r.PathValue("name")]()
+	_ = LoadConfig(path, old) // a missing or bad old file is not fatal
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := SaveConfig(path, v); err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	who := body.Who
+	if who == "" {
+		who = userName()
+	}
+	if err := appendConfigChange(a.store.Dir(), who, r.PathValue("name"), body.Reason, old, v); err != nil {
+		fail(w, http.StatusInternalServerError, "saved, but the audit trail failed: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// appendConfigChange adds one line to config/changes.jsonl: who, when, what,
+// before, after, why.
+func appendConfigChange(dir, who, name, reason string, before, after any) error {
+	rec := map[string]any{
+		"who": who, "at": time.Now().UTC().Format(time.RFC3339), "file": name + ".json",
+		"reason": reason, "before": before, "after": after,
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "config", "changes.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(append(b, '\n'))
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
+// decodeBody reads one small JSON body.
+func decodeBody(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("the body is not the expected JSON: %v", err)
+	}
+	return nil
+}
