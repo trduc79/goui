@@ -107,6 +107,11 @@ func (s *Service) psToDisk(ctx context.Context, req shellreq.PSReq, as, exe stri
 		return nil, fmt.Errorf("ps: %w", err)
 	}
 	if res.Exit != 0 {
+		if expErr == nil {
+			// The output ended at its marker, so the transfer was already
+			// started; say so instead of a plain failure a caller would retry.
+			return nil, fmt.Errorf("ps failed (exit %d) after its output was complete; the transfer was started: %s", res.Exit, psErrorText(res))
+		}
 		return nil, fmt.Errorf("ps failed (exit %d): %s", res.Exit, psErrorText(res))
 	}
 	if expErr != nil {
@@ -167,22 +172,28 @@ func (s *Service) feedPS(ctx context.Context, r io.Reader, req shellreq.PSReq, a
 	empty := len(header) == 1 && header[0] == marker
 	var project []int
 	if empty {
+		if len(req.Cols) > 0 {
+			return fmt.Errorf("no column %q: the script printed nothing", req.Cols[0])
+		}
 		header = nil
 	} else if len(req.Cols) > 0 {
 		project = make([]int, len(req.Cols))
+		cols := make([]string, len(req.Cols))
 		for i, name := range req.Cols {
 			project[i] = -1
+			// Column names match like a reply's: case-insensitively, and the
+			// table's spelling is what is kept.
 			for j, h := range header {
-				if h == name {
-					project[i] = j
+				if strings.EqualFold(h, name) {
+					project[i], cols[i] = j, h
 					break
 				}
 			}
 			if project[i] < 0 {
-				return fmt.Errorf("ps: no column %q (it has %s)", name, strings.Join(header, ", "))
+				return fmt.Errorf("no column %q (it has %s)", name, shorten(strings.Join(header, ", "), 120))
 			}
 		}
-		header = req.Cols
+		header = cols
 	}
 	format := "csv"
 	if req.Fmt == "jsonl" {

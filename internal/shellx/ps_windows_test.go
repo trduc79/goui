@@ -241,6 +241,38 @@ func TestPSStreamFailureIsNotComplete(t *testing.T) {
 	}
 }
 
+// An empty result is a valid empty transfer, and -cols matches like a reply
+// (case-insensitively, keeping the table's spelling).
+func TestPSStreamEmptyAndCols(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `@()`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if fe.req.Feed == nil || fe.feedErr != nil || len(fe.rows) != 0 {
+		t.Errorf("empty result: export %+v, feed %v, %d rows", fe.req.Format, fe.feedErr, len(fe.rows))
+	}
+	// A column asked of an empty result is still an error.
+	arg = psArg(t, shellreq.PSReq{Script: `@()`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"nope"}}})
+	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "printed nothing") {
+		t.Errorf("cols on an empty result: %v", err)
+	}
+	// The spelling of a matched column is the table's.
+	fe = &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg = psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ Name = "x"; Id = 1 }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"name"}}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if len(fe.req.Cols) != 1 || fe.req.Cols[0] != "Name" || len(fe.rows) != 1 || fe.rows[0][0] != "x" {
+		t.Errorf("cols %v, rows %v", fe.req.Cols, fe.rows)
+	}
+}
+
 // -cols and -fmt apply to a streamed ps table.
 func TestPSStreamColsAndJSONL(t *testing.T) {
 	needPowerShell(t)
