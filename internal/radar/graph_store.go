@@ -12,7 +12,10 @@ import (
 // records again, which is harmless: an upsert by key or by from/kind/to is
 // idempotent.
 
-// SaveGraph appends every node and edge of g to the store at time at.
+// SaveGraph appends every node and edge of g to the store at time at, then the
+// tombstones of the removed edges, so a manual override survives a restart.
+// Saving the same graph twice appends records again, which is harmless: an
+// upsert by key or by from/kind/to is idempotent.
 func SaveGraph(s *Store, g *Graph, at time.Time) error {
 	for _, n := range g.Nodes() {
 		if _, err := s.Append("map-nodes", at, n); err != nil {
@@ -24,11 +27,16 @@ func SaveGraph(s *Store, g *Graph, at time.Time) error {
 			return err
 		}
 	}
+	for _, e := range g.Tombstones() {
+		if _, err := s.Append("map-edges", at, e); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // LoadGraph rebuilds the map from the logs, keeping each record's own
-// first_seen and last_seen.
+// first_seen (the earliest) and last_seen (the latest), and applying tombstones.
 func LoadGraph(s *Store) (*Graph, error) {
 	g := NewGraph()
 	if err := s.Replay("map-nodes", func(line []byte) error {
@@ -37,7 +45,7 @@ func LoadGraph(s *Store) (*Graph, error) {
 			return err
 		}
 		g.UpsertNode(n, n.Last)
-		if cur, ok := g.nodes[n.Key]; ok {
+		if cur, ok := g.nodes[n.Key]; ok && (cur.First.IsZero() || (!n.First.IsZero() && n.First.Before(cur.First))) {
 			cur.First = n.First
 		}
 		return nil
@@ -49,8 +57,12 @@ func LoadGraph(s *Store) (*Graph, error) {
 		if err := json.Unmarshal(line, &e); err != nil {
 			return err
 		}
+		if e.Removed {
+			g.putTombstone(e)
+			return nil
+		}
 		g.AddEdge(e, e.Last)
-		if cur, ok := g.edges[edgeID(e.From, e.Kind, e.To)]; ok {
+		if cur, ok := g.edges[edgeID(e.From, e.Kind, e.To)]; ok && (cur.First.IsZero() || (!e.First.IsZero() && e.First.Before(cur.First))) {
 			cur.First = e.First
 		}
 		return nil
