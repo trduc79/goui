@@ -115,10 +115,20 @@ func DecodeInput(msg []byte) (Input, error) {
 		return Input{}, errors.New("rdpbridge: not an input")
 	}
 	var in Input
-	in.ID = uint32(r.uvarint())
+	id := r.uvarint()
+	if id > uint64(^uint32(0)) {
+		return Input{}, errors.New("rdpbridge: input id out of range")
+	}
+	in.ID = uint32(id)
 	flags, _ := r.byte()
+	if flags&^byte(1) != 0 {
+		return Input{}, errors.New("rdpbridge: unknown input flags")
+	}
 	in.EOF = flags&1 != 0
 	in.Data = r.str()
+	if in.EOF && in.Data != "" {
+		return Input{}, errors.New("rdpbridge: input EOF carries data")
+	}
 	return in, r.err
 }
 

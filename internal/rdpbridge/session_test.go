@@ -540,18 +540,47 @@ func TestExecutorStreamInput(t *testing.T) {
 		}
 		return []byte(arg + ":" + strings.Join(lines, ",")), nil
 	})
+	h := newHelperState(exec)
 	// Input and EOF that arrive before the command starts are buffered.
-	if !exec.DeliverInput(5, "early") || !exec.DeliverEOF(5) {
+	if !h.in.deliverInput(5, "early") || !h.in.deliverEOF(5) {
 		t.Fatal("early input/EOF refused")
 	}
-	out, err := exec.runInput(context.Background(), 5, ExecType, "arg")
+	if h.in.deliverInput(5, "after-eof") {
+		t.Fatal("input after EOF accepted")
+	}
+	out, err := h.exec.runInput(context.Background(), h.in, 5, ExecType, "arg")
 	if err != nil || string(out) != "arg:early" {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
 	// A non-stream op still runs normally.
 	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) { return []byte("plain"), nil })
-	if out, err := exec.runInput(context.Background(), 7, ExecReadFile, "f"); err != nil || string(out) != "plain" {
+	if out, err := h.exec.runInput(context.Background(), h.in, 7, ExecReadFile, "f"); err != nil || string(out) != "plain" {
 		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestStreamInputClosesOnCancel(t *testing.T) {
+	exec := NewExecutor()
+	exec.RegisterStream(ExecType, func(_ context.Context, _ string, stdin <-chan string) ([]byte, error) {
+		n := 0
+		for range stdin {
+			n++
+		}
+		return []byte(fmt.Sprint(n)), nil
+	})
+	h := newHelperState(exec)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.exec.runInput(ctx, h.in, 1, ExecType, "")
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // the handler is ranging over stdin
+	cancel()                          // must close stdin and unblock it
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not return after cancel: stdin was not closed")
 	}
 }
 
@@ -595,5 +624,9 @@ func TestCallWithInputStreamsInput(t *testing.T) {
 	}
 	if string(data) != "arg:a,b,c" {
 		t.Fatalf("data = %q", data)
+	}
+	// nil input closes stdin immediately instead of hanging the command.
+	if data, err := NewRemoteEngine(hs).CallStream(ctx, ExecType, "arg", nil); err != nil || string(data) != "arg:" {
+		t.Fatalf("nil input = %q, %v", data, err)
 	}
 }

@@ -55,19 +55,101 @@ type Executor struct {
 	running atomic.Int32 // commands in progress; the idle timeout waits for them
 	lastEnd atomic.Int64 // unix nanoseconds when the last result reached the host (or the command failed)
 
-	inMu   sync.Mutex
-	inputs map[uint32]chan string // stdin of running stream commands, by exec id
-	// Input can arrive before the worker registers the stdin channel, since
-	// the read loop dispatches asynchronously. A small per-id buffer bridges
-	// that window.
-	pending    map[uint32][]string
-	pendingEOF map[uint32]bool
-
 	working     atomic.Int32 // commands executing now (not counting sending their results)
 	onWork      func(working bool)
 	workMu      sync.Mutex
 	taskTimeout time.Duration
 	maxParallel atomic.Int32
+}
+
+// inputState owns stdin routing for one served session. The Executor is reused
+// across sessions, so keeping this per session stops input from a finished
+// session reaching a command that later reuses the same exec id.
+type inputState struct {
+	mu         sync.Mutex
+	inputs     map[uint32]chan string
+	pending    map[uint32][]string // input that arrived before the command started
+	pendingEOF map[uint32]bool
+	done       map[uint32]bool // commands that already ran; further input is refused
+}
+
+func newInputState() *inputState {
+	return &inputState{
+		inputs:     map[uint32]chan string{},
+		pending:    map[uint32][]string{},
+		pendingEOF: map[uint32]bool{},
+		done:       map[uint32]bool{},
+	}
+}
+
+// deliverInput queues stdin data for command id. It never blocks and reports
+// whether the data was accepted.
+func (s *inputState) deliverInput(id uint32, data string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done[id] || s.pendingEOF[id] {
+		return false // after EOF or completion: discard
+	}
+	if ch := s.inputs[id]; ch != nil {
+		select {
+		case ch <- data:
+			return true
+		default:
+			return false
+		}
+	}
+	if len(s.pending[id]) >= inputBuffer {
+		return false
+	}
+	s.pending[id] = append(s.pending[id], data)
+	return true
+}
+
+// deliverEOF closes the stdin of command id (or marks it closed before it
+// starts). It reports whether there was anything to close.
+func (s *inputState) deliverEOF(id uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ch := s.inputs[id]; ch != nil {
+		delete(s.inputs, id)
+		close(ch)
+		return true
+	}
+	if s.done[id] || s.pendingEOF[id] {
+		return false
+	}
+	s.pendingEOF[id] = true
+	return true
+}
+
+// begin registers stdin for a starting command, draining early input.
+func (s *inputState) begin(id uint32) (ch chan string, earlyEOF bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch = make(chan string, inputBuffer)
+	for _, line := range s.pending[id] {
+		ch <- line
+	}
+	earlyEOF = s.pendingEOF[id]
+	delete(s.pending, id)
+	delete(s.pendingEOF, id)
+	if !earlyEOF {
+		s.inputs[id] = ch
+	}
+	return ch, earlyEOF
+}
+
+// end retires a command, closing stdin exactly once.
+func (s *inputState) end(id uint32, ch chan string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.done[id] = true
+	delete(s.pending, id)
+	delete(s.pendingEOF, id)
+	if cur, ok := s.inputs[id]; ok && cur == ch {
+		delete(s.inputs, id)
+		close(ch)
+	}
 }
 
 // notifyWork reports the current busy level to the work hook. Calls are
@@ -125,11 +207,8 @@ func (e *Executor) LastFinished() time.Time {
 // permitted to perform; everything else is refused with ErrOpNotAllowed.
 func NewExecutor() *Executor {
 	return &Executor{
-		ops:        map[uint8]ExecFunc{},
-		streams:    map[uint8]ExecStreamFunc{},
-		inputs:     map[uint32]chan string{},
-		pending:    map[uint32][]string{},
-		pendingEOF: map[uint32]bool{},
+		ops:     map[uint8]ExecFunc{},
+		streams: map[uint8]ExecStreamFunc{},
 	}
 }
 
@@ -146,41 +225,6 @@ func (e *Executor) RegisterStream(op uint8, fn ExecStreamFunc) {
 	e.mu.Lock()
 	e.streams[op] = fn
 	e.mu.Unlock()
-}
-
-// DeliverInput queues stdin data for the running command id. It never blocks
-// and reports whether the data was accepted (false only when the per-command
-// buffer is full).
-func (e *Executor) DeliverInput(id uint32, data string) bool {
-	e.inMu.Lock()
-	defer e.inMu.Unlock()
-	if ch := e.inputs[id]; ch != nil {
-		select {
-		case ch <- data:
-			return true
-		default:
-			return false
-		}
-	}
-	if len(e.pending[id]) >= inputBuffer {
-		return false
-	}
-	e.pending[id] = append(e.pending[id], data)
-	return true
-}
-
-// DeliverEOF closes the stdin of the running command id (or marks it closed
-// before it starts).
-func (e *Executor) DeliverEOF(id uint32) bool {
-	e.inMu.Lock()
-	defer e.inMu.Unlock()
-	if ch := e.inputs[id]; ch != nil {
-		delete(e.inputs, id)
-		close(ch)
-		return true
-	}
-	e.pendingEOF[id] = true
-	return true
 }
 
 func (e *Executor) account(ctx context.Context, fn func(context.Context) ([]byte, error)) ([]byte, error) {
@@ -219,8 +263,9 @@ func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error
 }
 
 // runInput runs op with stdin when a stream handler is registered for it,
-// otherwise it behaves like run.
-func (e *Executor) runInput(ctx context.Context, id uint32, op uint8, arg string) ([]byte, error) {
+// otherwise it behaves like run. stdin is closed when the host signals EOF,
+// when ctx is done, or when the handler returns.
+func (e *Executor) runInput(ctx context.Context, st *inputState, id uint32, op uint8, arg string) ([]byte, error) {
 	e.mu.RLock()
 	stream := e.streams[op]
 	e.mu.RUnlock()
@@ -228,27 +273,23 @@ func (e *Executor) runInput(ctx context.Context, id uint32, op uint8, arg string
 		return e.run(ctx, op, arg)
 	}
 	return e.account(ctx, func(ctx context.Context) ([]byte, error) {
-		stdin := make(chan string, inputBuffer)
-		e.inMu.Lock()
-		for _, line := range e.pending[id] {
-			stdin <- line
-		}
-		earlyEOF := e.pendingEOF[id]
-		delete(e.pending, id)
-		delete(e.pendingEOF, id)
+		stdin, earlyEOF := st.begin(id)
 		if earlyEOF {
 			close(stdin)
-		} else {
-			e.inputs[id] = stdin
 		}
-		e.inMu.Unlock()
+		stop := make(chan struct{})
 		defer func() {
-			e.inMu.Lock()
-			if ch, ok := e.inputs[id]; ok && ch == stdin {
-				delete(e.inputs, id)
-				close(stdin)
+			close(stop)
+			st.end(id, stdin)
+		}()
+		// A handler is allowed to range over stdin, so stdin must close when
+		// the command is cancelled, not only when the handler returns.
+		go func() {
+			select {
+			case <-ctx.Done():
+				st.end(id, stdin)
+			case <-stop:
 			}
-			e.inMu.Unlock()
 		}()
 		t0 := time.Now()
 		defer func() { Stats.Since("helper.task", t0) }()
@@ -267,6 +308,7 @@ type execWait struct {
 // helperState dispatches execs idempotently and caches recent results.
 type helperState struct {
 	exec *Executor
+	in   *inputState
 
 	mu       sync.Mutex
 	cache    map[uint32][]byte // exec id -> packed Result message
@@ -276,7 +318,7 @@ type helperState struct {
 }
 
 func newHelperState(exec *Executor) *helperState {
-	return &helperState{exec: exec, cache: map[uint32][]byte{}, inflight: map[uint32]*execWait{}, cap: 64}
+	return &helperState{exec: exec, in: newInputState(), cache: map[uint32][]byte{}, inflight: map[uint32]*execWait{}, cap: 64}
 }
 
 // handle runs an exec (or returns the cached result for a repeated id) and
@@ -321,7 +363,7 @@ func (h *helperState) handle(ctx context.Context, e Exec) (packed []byte) {
 		h.mu.Unlock()
 	}()
 
-	data, err := h.exec.runInput(ctx, e.ID, e.Op, e.Arg)
+	data, err := h.exec.runInput(ctx, h.in, e.ID, e.Op, e.Arg)
 	res := Result{ID: e.ID, OK: err == nil}
 	if err != nil {
 		res.Data = []byte(err.Error())
@@ -474,10 +516,12 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 				in, derr := DecodeInput(msg)
 				if derr == nil {
 					if in.EOF {
-						exec.DeliverEOF(in.ID)
-					} else if !exec.DeliverInput(in.ID, in.Data) {
-						Logf("helper: dropped input for exec %d (buffer full)", in.ID)
+						h.in.deliverEOF(in.ID)
+					} else if !h.in.deliverInput(in.ID, in.Data) {
+						Logf("helper: dropped input for exec %d (buffer full or closed)", in.ID)
 					}
+				} else {
+					Logf("helper: bad input message: %v", derr)
 				}
 			}
 			continue // ignore anything that is not a command
@@ -698,23 +742,30 @@ func (s *HostSession) CallWithInput(ctx context.Context, op uint8, arg string, i
 	}
 	Stats.Since("call.send", t0)
 
-	if input != nil {
+	if input == nil {
+		// No stdin at all: close it at once so a stream handler can finish.
+		_ = s.pipe.SendMessage(sctx, Pack(Input{ID: id, EOF: true}.Encode()))
+	} else {
+		ictx, icancel := context.WithCancel(ctx)
+		defer icancel()
 		go func() {
+			defer func() {
+				// Best effort: never leave the remote stdin open when we stop
+				// streaming (input closed, send failed or call returned).
+				eofCtx, c := context.WithTimeout(context.Background(), time.Second)
+				_ = s.pipe.SendMessage(eofCtx, Pack(Input{ID: id, EOF: true}.Encode()))
+				c()
+			}()
 			for {
 				select {
 				case line, ok := <-input:
-					ictx, cancel := context.WithTimeout(ctx, 2*time.Second)
-					var err error
-					if ok {
-						err = s.pipe.SendMessage(ictx, Pack(Input{ID: id, Data: line}.Encode()))
-					} else {
-						err = s.pipe.SendMessage(ictx, Pack(Input{ID: id, EOF: true}.Encode()))
-					}
-					cancel()
-					if err != nil || !ok {
+					if !ok {
 						return
 					}
-				case <-ctx.Done():
+					if err := s.pipe.SendMessage(ictx, Pack(Input{ID: id, Data: line}.Encode())); err != nil {
+						return
+					}
+				case <-ictx.Done():
 					return
 				}
 			}
