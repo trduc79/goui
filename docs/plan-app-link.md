@@ -177,8 +177,7 @@ Examples:
 
 `FallbackOnError` is deliberately opt-in for mutating capabilities: retrying a
 half-done "send" on another backend could send twice. A fallback needs a second
-candidate, so `Run` only tries the other backend when `AllowFallback` was set
-(or the request left several candidates through a preference).
+candidate, so `Run` only tries the other backend when `AllowFallback` was set.
 
 ## Integration
 

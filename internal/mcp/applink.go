@@ -59,13 +59,12 @@ func appLinkTool() tool {
 				unavailable = append(unavailable, b)
 			}
 			plan, err := reg.Plan(applink.Request{
-				App:             a.str("app"),
-				Capability:      a.str("capability"),
-				Prefer:          prefer,
-				MaxMode:         mode,
-				AllowFallback:   a.boolean("fallback"),
-				FallbackOnError: a.boolean("fallback_on_error"),
-				Unavailable:     unavailable,
+				App:           a.str("app"),
+				Capability:    a.str("capability"),
+				Prefer:        prefer,
+				MaxMode:       mode,
+				AllowFallback: a.boolean("fallback"),
+				Unavailable:   unavailable,
 			})
 			if err != nil {
 				return nil, err
