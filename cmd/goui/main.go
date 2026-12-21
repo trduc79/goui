@@ -126,6 +126,10 @@ AI / MCP:
   modes [-app name] [-json|-markdown] which commands of which apps need the app in the
                                foreground, which only a brief activation, and which
                                stay in the background (teams, slack, onenote, ...)
+  applink [-app name] [-capability c] [-mode m] [-prefer backend] [-fallback]
+                               native and web variants of the same app: what each
+                               supports, and which to try for a capability (e.g.
+                               background-only Slack read = web)
   slack <subcommand>           Slack Desktop UIA actions: status, channels,
                                open, read, threads, open-thread, scroll-thread,
                                read-thread, open-thread-window,
@@ -249,6 +253,8 @@ func run() error {
 		return cmdPlugins(rest)
 	case "modes":
 		return cmdModes(rest)
+	case "applink":
+		return cmdAppLink(rest)
 	case "slack":
 		return cmdSlack(rest)
 	case "teams":
