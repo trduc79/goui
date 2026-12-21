@@ -55,13 +55,15 @@ type Executor struct {
 
 // notifyWork reports the current busy level to the work hook. Calls are
 // serialized and level-driven, so a late goroutine cannot report "idle" while
-// another command is running.
+// another command is running. The hook must not call back into the executor.
 func (e *Executor) notifyWork() {
 	e.workMu.Lock()
 	defer e.workMu.Unlock()
-	if e.onWork != nil {
-		e.onWork(e.working.Load() > 0)
+	if e.onWork == nil {
+		return
 	}
+	defer func() { _ = recover() }() // a panicking hook must not corrupt the counters
+	e.onWork(e.working.Load() > 0)
 }
 
 // SetMaxParallel bounds how many commands the helper runs at once. 1 is the
@@ -119,14 +121,17 @@ func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error
 	e.notifyWork()
 	defer func() {
 		e.working.Add(-1)
-		e.notifyWork()
-		e.lastEnd.Store(time.Now().UnixNano())
 		e.running.Add(-1)
+		e.lastEnd.Store(time.Now().UnixNano())
+		e.notifyWork()
 	}()
 	if e.taskTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.taskTimeout)
 		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // already cancelled (bye/close): do not start the handler
 	}
 	e.mu.RLock()
 	fn := e.ops[op]
@@ -178,7 +183,9 @@ func (h *helperState) handle(ctx context.Context, e Exec) (packed []byte) {
 		case <-ew.done:
 			return ew.result
 		case <-ctx.Done():
-			return Pack(Result{ID: e.ID, Data: []byte(ctx.Err().Error())}.Encode())
+			// Do not fabricate a result for the original command id: the first
+			// run will still deliver the real one. nil tells the caller to skip.
+			return nil
 		}
 	}
 	ew := &execWait{done: make(chan struct{})}
@@ -280,6 +287,7 @@ func (q *execQueue) pop() (Exec, bool) {
 		return Exec{}, false
 	}
 	e := q.items[0]
+	q.items[0] = Exec{} // do not retain the command payload
 	q.items = q.items[1:]
 	return e, true
 }
@@ -314,6 +322,9 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 					return // never start a command after bye/cancel
 				}
 				reply := h.handle(execCtx, e)
+				if reply == nil {
+					continue // cancelled while waiting on a duplicate
+				}
 				// Delivering the result can take seconds over the optical link.
 				// The idle time runs from when the host has received it, so the
 				// session counts as busy while it is sent, but only for a bounded
@@ -342,8 +353,8 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		}
 		op, _ := OpcodeOf(msg)
 		if op == OpBye {
-			queue.close()
 			cancelExec() // the host has what it needs: stop running and sending
+			queue.close()
 			return ErrSessionBye
 		}
 		if op != OpExec {

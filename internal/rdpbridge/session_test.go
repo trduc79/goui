@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -334,6 +335,10 @@ func TestHelperIdempotentDispatchConcurrent(t *testing.T) {
 }
 
 func TestHelperServePreservesArrivalOrder(t *testing.T) {
+	// One OS thread makes the old goroutine-per-command dispatcher reorder
+	// reliably, so this test actually guards the regression.
+	prev := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 	hostPipe, helperPipe := helperPipePair(t)
 	exec := NewExecutor() // sequential: order must be exactly arrival order
 	var mu sync.Mutex
@@ -380,6 +385,8 @@ func TestHelperServePreservesArrivalOrder(t *testing.T) {
 }
 
 func TestHelperServeNoRunAfterBye(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 	hostPipe, helperPipe := helperPipePair(t)
 	exec := NewExecutor()
 	started := make(chan struct{}, 4)
@@ -419,5 +426,95 @@ func TestHelperServeNoRunAfterBye(t *testing.T) {
 	case <-started:
 		t.Fatal("a queued command started after the goodbye")
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestHelperPanicBecomesErrorResult(t *testing.T) {
+	hostPipe, helperPipe := helperPipePair(t)
+	exec := NewExecutor()
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) {
+		panic("boom")
+	})
+	exec.Register(ExecType, func(context.Context, string) ([]byte, error) {
+		return []byte("still serving"), nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HelperServe(ctx, helperPipe, exec) }()
+	if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: 1, Op: ExecReadFile}.Encode())); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := hostPipe.ReceiveMessage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, _ := Unpack(raw)
+	r, err := DecodeResult(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.OK || !strings.Contains(string(r.Data), "panic:") {
+		t.Fatalf("panic result = ok:%v data:%q", r.OK, r.Data)
+	}
+	// The helper keeps serving after the panic.
+	if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: 2, Op: ExecType}.Encode())); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = hostPipe.ReceiveMessage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, _ = Unpack(raw)
+	r, err = DecodeResult(msg)
+	if err != nil || !r.OK || string(r.Data) != "still serving" {
+		t.Fatalf("next command = %+v, %v", r, err)
+	}
+	cancel()
+	<-done
+}
+
+func TestExecQueueFIFOAndClose(t *testing.T) {
+	q := newExecQueue()
+	for i := 0; i < 3; i++ {
+		q.push(Exec{ID: uint32(i + 1)})
+	}
+	for i := 0; i < 3; i++ {
+		e, ok := q.pop()
+		if !ok || e.ID != uint32(i+1) {
+			t.Fatalf("pop %d = %+v ok=%v", i, e, ok)
+		}
+	}
+	got := make(chan Exec, 1)
+	go func() {
+		if e, ok := q.pop(); ok {
+			got <- e
+		}
+	}()
+	time.Sleep(50 * time.Millisecond) // the popper is blocked
+	q.push(Exec{ID: 9})
+	select {
+	case e := <-got:
+		if e.ID != 9 {
+			t.Fatalf("blocked popper got %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("push did not wake the blocked popper")
+	}
+	exited := make(chan struct{})
+	go func() {
+		_, _ = q.pop()
+		close(exited)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	q.close()
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close did not wake the blocked popper")
+	}
+	q.push(Exec{ID: 10}) // dropped after close
+	if _, ok := q.pop(); ok {
+		t.Fatal("pop after close returned an item")
 	}
 }
