@@ -312,8 +312,13 @@ func TestQueueBatchCancelStopsBufferedLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	if _, err := j.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+	res, err := j.Wait(context.Background())
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("wait err = %v", err)
+	}
+	summary, _ := res.(map[string]any)
+	if summary["processed"] != 1 {
+		t.Fatalf("partial results = %+v", summary)
 	}
 	mu.Lock()
 	got := append([]string(nil), calls...)
@@ -387,6 +392,26 @@ func TestQueueInputTool(t *testing.T) {
 	}
 	if _, err := inTool.run(args{"job_id": float64(id), "input": true}); err == nil {
 		t.Fatal("non-string input accepted")
+	}
+	// A running batch job is input-safe: non-string input is refused by type,
+	// string input is delivered.
+	out, err = q.submit(args{"tool": "do", "batch_argument": "item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchID := out.(map[string]any)["job_id"].(uint64)
+	if _, err := inTool.run(args{"job_id": float64(batchID), "input": true}); err == nil || !strings.Contains(err.Error(), "must be a string") {
+		t.Fatalf("non-string input err = %v", err)
+	}
+	res, err := inTool.run(args{"job_id": float64(batchID), "input": "END"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := res.(map[string]any); m["sent"] != true {
+		t.Fatalf("input result = %+v", res)
+	}
+	if _, err := jobByID(t, q, batchID).Wait(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -525,4 +550,85 @@ func mustJSON(t *testing.T, b []byte) map[string]any {
 		t.Fatalf("bad JSON %q: %v", b, err)
 	}
 	return m
+}
+
+func TestCoerceArg(t *testing.T) {
+	tests := []struct {
+		schema string
+		line   string
+		want   any
+		fail   bool
+	}{
+		{"integer", "42", float64(42), false},
+		{"integer", "0x10", float64(16), false},
+		{"integer", "x", nil, true},
+		{"number", "1.5", 1.5, false},
+		{"number", "nope", nil, true},
+		{"boolean", "true", true, false},
+		{"boolean", "maybe", nil, true},
+		{"string", "hello", "hello", false},
+		{"", "raw", "raw", false},
+	}
+	for _, tt := range tests {
+		got, err := coerceArg(tt.schema, tt.line)
+		if tt.fail {
+			if err == nil {
+				t.Errorf("%s %q: expected error", tt.schema, tt.line)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("%s %q = %v, %v; want %v", tt.schema, tt.line, got, err, tt.want)
+		}
+	}
+}
+
+func TestBatchCollectorBounds(t *testing.T) {
+	var acc batchCollector
+	for i := 0; i < batchMaxResults+5; i++ {
+		acc.add(map[string]any{"input": "x"}, 1)
+	}
+	if acc.processed != batchMaxResults+5 || len(acc.items) != batchMaxResults || !acc.truncated {
+		t.Fatalf("count bound: processed=%d items=%d truncated=%v", acc.processed, len(acc.items), acc.truncated)
+	}
+	var bytesAcc batchCollector
+	bytesAcc.add(map[string]any{"input": "big"}, batchMaxBytes+1)
+	if !bytesAcc.truncated || len(bytesAcc.items) != 0 || bytesAcc.processed != 1 {
+		t.Fatalf("byte bound: %+v", bytesAcc)
+	}
+	out := bytesAcc.result()
+	if items, ok := out["results"].([]any); !ok || len(items) != 0 {
+		t.Fatalf("result shape = %+v", out)
+	}
+	img := summarizeResult(ImageResult{Text: "shot", PNG: []byte{1, 2, 3}})
+	m, ok := img.(map[string]any)
+	if !ok || m["text"] != "shot" || m["image_bytes"] != 3 {
+		t.Fatalf("image summary = %+v", img)
+	}
+}
+
+func TestQueueBatchWindowArgNeedsResources(t *testing.T) {
+	reg := map[string]tool{"x": {Name: "x", run: func(args) (any, error) { return nil, nil }}}
+	q := testQueue(t, 1, reg)
+	if _, err := q.submit(args{"tool": "x", "batch_argument": "hwnd"}); err == nil {
+		t.Fatal("window batch target accepted without resources")
+	}
+	if _, err := q.submit(args{"tool": "x", "batch_argument": "hwnd", "resources": []any{"window:0x1"}}); err != nil {
+		t.Fatalf("explicit resources rejected: %v", err)
+	}
+}
+
+func TestQueueBatchArgValidation(t *testing.T) {
+	reg := map[string]tool{"x": {Name: "x", run: func(args) (any, error) { return nil, nil }}}
+	q := testQueue(t, 1, reg)
+	for _, tt := range []args{
+		{"tool": "x", "batch_argument": 123},
+		{"tool": "x", "batch_argument": "   "},
+		{"tool": "x", "batch_end": "STOP"},
+		{"tool": "x", "batch_argument": "item", "batch_end": "   "},
+	} {
+		if _, err := q.submit(tt); err == nil {
+			t.Errorf("submit(%v) accepted", tt)
+		}
+	}
 }

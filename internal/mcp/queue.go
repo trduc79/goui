@@ -212,13 +212,13 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	endMarker := "END"
 	if raw, ok := a["batch_end"]; ok && raw != nil {
 		str, ok := raw.(string)
-		if !ok || str == "" {
+		if !ok || strings.TrimSpace(str) == "" {
 			return jobs.Spec{}, errors.New("batch_end must be a non-empty string")
 		}
 		if batchArg == "" {
 			return jobs.Spec{}, errors.New("batch_end requires batch_argument")
 		}
-		endMarker = str
+		endMarker = strings.TrimSpace(str)
 	}
 	spec := jobs.Spec{
 		Name:      desc,
@@ -254,6 +254,11 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 					if !ok {
 						return acc.result(), nil
 					}
+					// The select above can pick a buffered line even when the
+					// context was cancelled in between: never start it then.
+					if err := ctx.Err(); err != nil {
+						return acc.result(), err
+					}
 					if v.Data == endMarker {
 						return acc.result(), nil
 					}
@@ -261,7 +266,8 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 					argValue, cerr := coerceArg(schemaType, v.Data)
 					if cerr != nil {
 						item["error"] = "invalid input: " + cerr.Error()
-						acc.add(item, 0)
+						acc.failed++
+						acc.add(item, len(v.Data))
 						continue
 					}
 					callArgs := args{}
@@ -275,7 +281,7 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 						item["error"] = err.Error()
 						acc.failed++
 					}
-					acc.add(item, resultSize(res))
+					acc.add(item, resultSize(v.Data, res))
 				}
 			}
 		}
@@ -336,26 +342,27 @@ func summarizeResult(v any) any {
 	return v
 }
 
-func resultSize(v any) int {
+func resultSize(input string, v any) int {
+	size := len(input)
 	switch r := v.(type) {
 	case ImageResult:
-		return len(r.Text) + len(r.PNG)
+		size += len(r.Text) + 16 // retained as text + byte count
 	case string:
-		return len(r)
+		size += len(r)
 	case nil:
-		return 0
 	default:
-		return 512 // rough default; the count cap bounds the rest
+		size += 512 // rough default; the count cap bounds the rest
 	}
+	return size
 }
 
 // coerceArg converts an input line to the tool argument's declared type.
 func coerceArg(schemaType, line string) (any, error) {
 	switch schemaType {
 	case "integer":
-		n, err := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
+		n, err := parseInt(strings.TrimSpace(line), "input")
 		if err != nil {
-			return nil, fmt.Errorf("expected an integer: %v", err)
+			return nil, err
 		}
 		return float64(n), nil
 	case "number":
@@ -547,9 +554,9 @@ func queueTools(q *queueState) []tool {
 				"mode":      desc(pStr, "background (default) or foreground (exclusive lane)."),
 				"access":    desc(pStr, "exclusive (default) or shared for read-only jobs."),
 				"resources": desc(map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					`Resource locks, e.g. ["window:0x1234", "session:rdp"]. Default: the window handles in the arguments (hwnd/control_hwnd/window), else app:goui.`),
+					`Resource locks, e.g. ["window:0x1234", "session:rdp"]. Default: the window handles in the arguments (hwnd/control_hwnd/window), else app:goui. Required when batch_argument targets a window.`),
 				"priority":       desc(pInt, "Higher runs first within a lane (FIFO on ties)."),
-				"batch_argument": desc(pStr, "Run the tool once per input line (sent with goui_queue_input), passing the line as this argument; makes the job input-safe."),
+				"batch_argument": desc(pStr, "Run the tool once per input line (sent with goui_queue_input), passing the line as this argument; makes the job input-safe. Batching over hwnd/control_hwnd/window requires explicit resources."),
 				"batch_end":      desc(pStr, `Input line that finishes the batch (default "END").`),
 			}, "tool"),
 			run: func(a args) (any, error) { return q.submit(a) },

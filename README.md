@@ -613,11 +613,14 @@ With `batch_argument`, the job is input-safe: each `goui_queue_input` line re-ru
 the tool with that argument replaced by the line, and a `batch_end` line
 (default `END`) finishes the batch. The end-marker line is consumed, not passed
 to the tool (a batch without it runs until cancelled). Per-line errors are
-recorded in the results but do not fail the job, and the retained results are
-bounded (100 entries / 1 MiB) with `processed`, `failed` and `truncated`
+recorded in the results but do not fail the job (`failed` counts both tool
+errors and invalid lines), and the retained results are a bounded prefix
+(100 entries / about 1 MiB) with `processed`, `failed` and `truncated`
 counters. Batching over a window-targeting argument (`hwnd`, `control_hwnd`,
 `window`) requires explicit `resources`, since each line can touch a different
-window:
+window; app-specific targets such as `chat` or `node` inherit the base
+arguments' locks, so pass explicit `resources` when those lines may touch
+different windows too:
 
 ```json
 {"name":"goui_queue_submit","arguments":{"tool":"goui_teams_read_chat","batch_argument":"chat"}}
