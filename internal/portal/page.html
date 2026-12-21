@@ -182,7 +182,7 @@ async function jobsView() {
       <button data-action="job-submit">Submit job</button>
     </div>`;
   }
-  if (controlMsg && (canSubmit || canCancel)) h += `<div class="msg">${esc(controlMsg)}</div>`;
+  if (controlMsg && (canSubmit || canCancel || canInput)) h += `<div class="msg">${esc(controlMsg)}</div>`;
   const rows = jobs.map(j => `<tr>
     <td class="num">${esc(j.id)}</td>
     <td>${esc(j.name)}</td>
@@ -367,6 +367,7 @@ document.addEventListener("click", async e => {
       const data = prompt(`Input for job ${b.dataset.input}`);
       if (data === null) return;
       await post(`/api/jobs/${encodeURIComponent(b.dataset.input)}/input`, {input: data});
+      controlMsg = `input sent to job ${b.dataset.input}`;
     } else if (b.dataset.plugin) {
       const name = b.dataset.plugin, enable = b.dataset.enable === "1";
       if (!enable && !confirm(`Disable plugin ${name}? Its commands will refuse to run.`)) return;

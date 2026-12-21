@@ -474,13 +474,17 @@ func (h handler) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Input string `json:"input"`
+		Input *string `json:"input"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		h.reject(w, r, "job.input", strconv.FormatUint(id, 10), fmt.Errorf("body must be JSON: %w", err))
 		return
 	}
-	out, err := h.s.Input(id, body.Input)
+	if body.Input == nil {
+		h.reject(w, r, "job.input", strconv.FormatUint(id, 10), errors.New("input is required"))
+		return
+	}
+	out, err := h.s.Input(id, *body.Input)
 	h.record(r, "job.input", strconv.FormatUint(id, 10), err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)

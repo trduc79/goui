@@ -160,7 +160,8 @@ refuse a foreign `Origin`.
    inter-process lock (done).
 4. Input for long jobs: a tool can opt into the job's input channel
    (`runInput`) and is then submitted input-safe, fed by `goui_queue_input` and
-   `POST /api/jobs/{id}/input` (done).
+   `POST /api/jobs/{id}/input` (the interface and endpoints are done; no
+   shipped tool opts in yet).
 5. Plugin management: enable/disable and checks are done; editing manifests
    and restarting a plugin's hub from the page are not.
 6. Radar, disk collector and session views.

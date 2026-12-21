@@ -244,6 +244,9 @@ func (q *queueState) input(a args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !a.has("input") {
+		return nil, errors.New("input is required")
+	}
 	if err := j.SendInput(a.str("input")); err != nil {
 		return nil, err
 	}

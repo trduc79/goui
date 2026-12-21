@@ -484,7 +484,8 @@ func TestRejectedMutationsAreAudited(t *testing.T) {
 
 func TestInputEndpoint(t *testing.T) {
 	var gotID uint64
-	var gotData, audited string
+	var gotData string
+	var audits []string
 	mux := http.NewServeMux()
 	Register(mux, Sources{
 		Input: func(id uint64, data string) (any, error) {
@@ -494,17 +495,29 @@ func TestInputEndpoint(t *testing.T) {
 			}
 			return map[string]any{"accepted": true}, nil
 		},
-		Audit: func(e audit.Entry) { audited = e.Action },
+		Audit: func(e audit.Entry) { audits = append(audits, e.Action) },
 	})
 	rr := postJSON(mux, "/api/jobs/7/input", `{"input":"hello"}`)
-	if rr.Code != http.StatusOK || gotID != 7 || gotData != "hello" || audited != "job.input" {
-		t.Fatalf("input = %d, %d %q, audit %q", rr.Code, gotID, gotData, audited)
+	if rr.Code != http.StatusOK || gotID != 7 || gotData != "hello" {
+		t.Fatalf("input = %d, %d %q", rr.Code, gotID, gotData)
 	}
 	if rr := postJSON(mux, "/api/jobs/7/input", `{"input":"bad"}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("refused input = %d", rr.Code)
 	}
 	if rr := postJSON(mux, "/api/jobs/abc/input", `{"input":"x"}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("bad id = %d", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/jobs/7/input", `{}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("missing input = %d", rr.Code)
+	}
+	// Every request, accepted or not, is audited exactly once.
+	if len(audits) != 4 {
+		t.Fatalf("audit = %v, want 4 entries", audits)
+	}
+	for _, a := range audits {
+		if a != "job.input" {
+			t.Fatalf("audit = %v", audits)
+		}
 	}
 }
 

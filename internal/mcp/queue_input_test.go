@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -55,5 +56,23 @@ func TestQueueInputToTool(t *testing.T) {
 	pid := out.(map[string]any)["job_id"].(uint64)
 	if _, err := q.input(args{"job_id": float64(pid), "input": "x"}); err == nil {
 		t.Fatal("a plain tool must refuse input")
+	}
+	if _, err := q.input(args{"job_id": float64(id)}); err == nil {
+		t.Fatal("input without a payload must be refused")
+	}
+}
+
+// A tool that only has runInput can still be called directly: it gets a closed
+// input channel rather than a nil-function panic.
+func TestInputOnlyToolDirectCall(t *testing.T) {
+	tl := tool{Name: "feed", runInput: func(a args, in <-chan jobs.Input) (any, error) {
+		for range in {
+			return nil, errors.New("unexpected input")
+		}
+		return "end of input", nil
+	}}
+	res, err := tl.call(args{})
+	if err != nil || res != "end of input" {
+		t.Fatalf("call = %v, %v", res, err)
 	}
 }
