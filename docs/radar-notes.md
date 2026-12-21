@@ -20,6 +20,7 @@ at the end.
 | Host storage: append-only monthly JSONL with torn-line recovery, gob snapshots + log tail, atomic JSON config with line-numbered errors and last-good fallback, one-writer hub lock | `internal/radar/store.go`, `snapshot.go`, `config.go`, `lock_windows.go` | `internal/radar/store_test.go` |
 | Cadence inference (5m, 1h, 1d with weekends, 1w, 1M with business day, in the business time zone across DST) and `overrides.json` rules that win over it | `internal/radar/cadence.go` | `internal/radar/cadence_test.go` |
 | State at T: the period that should be there vs the newest one that arrived, deciding fresh, waiting, late, missing or failed for 5m, 1h, 1d, 1w and 1M | `internal/radar/state.go` | `internal/radar/state_test.go` |
+| Graph store: nodes and typed edges with `src`/`conf`/`first_seen`/`last_seen`, idempotent upserts, both-way index, upstream/downstream walks, group scope | `internal/radar/graph.go` | `internal/radar/graph_test.go` |
 
 Everything is read-only and goes through the existing families, allowlists,
 guards and byte budgets. No new dependency was added.
