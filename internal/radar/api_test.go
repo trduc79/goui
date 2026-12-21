@@ -179,6 +179,20 @@ func TestAPI(t *testing.T) {
 		t.Errorf("empty proposal = %d", code)
 	}
 
+	// Harvested rows land through the hub.
+	if code, body := req("POST", "/api/radar/map/ingest", `{"kind":"adf","rows":[{"kind":"pipeline","name":"PL_Main","node":"adf:f1/pl:PL_Main","calls":"PL_Child","datasets":"ds_in"}]}`); code != 200 || !strings.Contains(body, `"used":1`) {
+		t.Errorf("ingest = %d %s", code, body)
+	}
+	if _, body := req("GET", "/api/radar/map/lineage?node=adf:f1/pl:PL_Main&dir=up", ""); !strings.Contains(body, "adf:f1/ds:ds_in") {
+		t.Errorf("ingested lineage = %s", body)
+	}
+	if code, _ := req("POST", "/api/radar/map/ingest", `{"kind":"nope","rows":[{}]}`); code != 400 {
+		t.Errorf("bad kind = %d", code)
+	}
+	if code, _ := req("POST", "/api/radar/map/ingest", `{"kind":"adf","rows":[]}`); code != 400 {
+		t.Errorf("empty rows = %d", code)
+	}
+
 	// Time travel: the accepted edge did not exist at the fixture time, and
 	// does exist at a later one.
 	if _, body := req("GET", "/api/radar/map/lineage?node=b&dir=up", ""); !strings.Contains(body, `"a"`) {

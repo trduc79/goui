@@ -1,0 +1,49 @@
+package radar
+
+import (
+	"testing"
+	"time"
+)
+
+func TestIngest(t *testing.T) {
+	at := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	g := NewGraph()
+	adf := []MapRow{
+		{"kind": "pipeline", "name": "PL_Main", "node": "adf:f1/pl:PL_Main", "calls": "PL_Child", "datasets": "ds_in,ds_out"},
+		{"kind": "dataset", "name": "ds_in", "node": "adf:f1/ds:ds_in"},
+		{"kind": "pipeline", "node": ""}, // ignored
+	}
+	if n := IngestADF(g, adf, at); n != 2 {
+		t.Errorf("used = %d", n)
+	}
+	for _, e := range [][3]string{
+		{"adf:f1/pl:PL_Main", EdgeCalls, "adf:f1/pl:PL_Child"},
+		{"adf:f1/ds:ds_in", EdgeReads, "adf:f1/pl:PL_Main"},
+		{"adf:f1/ds:ds_out", EdgeReads, "adf:f1/pl:PL_Main"},
+	} {
+		if !g.HasEdge(e[0], e[1], e[2]) {
+			t.Errorf("missing edge %v", e)
+		}
+	}
+	nodes, edges := len(g.Nodes()), len(g.Edges())
+	// Idempotent: the same harvest again only moves last_seen.
+	IngestADF(g, adf, at.Add(time.Hour))
+	if len(g.Nodes()) != nodes || len(g.Edges()) != edges {
+		t.Errorf("duplicated: %d/%d -> %d/%d", nodes, edges, len(g.Nodes()), len(g.Edges()))
+	}
+
+	obs := []MapRow{{"from": "blob:raw/orders/", "to": "sql:dw/dbo.Orders", "kind": "reads", "src": "run", "conf": "high", "run": "#x"}}
+	if n := IngestObserved(g, obs, at); n != 1 {
+		t.Errorf("observed used = %d", n)
+	}
+	IngestObserved(g, obs, at.Add(time.Minute))
+	if !g.HasEdge("blob:raw/orders/", EdgeReads, "sql:dw/dbo.Orders") {
+		t.Error("the observed edge is missing")
+	}
+	if len(g.Edges()) != edges+1 {
+		t.Errorf("the observed edge was not deduplicated: %d", len(g.Edges()))
+	}
+	if IngestObserved(g, []MapRow{{"from": "", "to": "x"}}, at) != 0 {
+		t.Error("an empty from was used")
+	}
+}

@@ -62,6 +62,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/map/find", a.mapFind)
 	mux.HandleFunc("GET /api/radar/map/lineage", a.mapLineage)
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
+	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
 	mux.HandleFunc("GET /api/radar/suggestions", a.listSuggestions)
@@ -402,6 +403,46 @@ func (a *API) changeSuggestion(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Radar-Audit-Error", err.Error())
 	}
 	writeJSON(w, http.StatusOK, *cur)
+}
+
+// ingestMap is POST /map/ingest: the compact rows a harvester sent
+// ({"kind":"adf"|"observed","rows":[...]}) become map nodes and edges.
+func (a *API) ingestMap(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Kind string   `json:"kind"`
+		Rows []MapRow `json:"rows"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if body.Kind != "adf" && body.Kind != "observed" {
+		fail(w, http.StatusBadRequest, "kind is adf or observed, not %q", body.Kind)
+		return
+	}
+	if len(body.Rows) == 0 {
+		fail(w, http.StatusBadRequest, "rows is empty")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sess, err := OpenSession(a.store.Dir())
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	now := time.Now()
+	used := 0
+	if body.Kind == "adf" {
+		used = IngestADF(sess.Graph, body.Rows, now)
+	} else {
+		used = IngestObserved(sess.Graph, body.Rows, now)
+	}
+	if err := SaveGraph(a.store, sess.Graph, now); err != nil {
+		fail(w, http.StatusInternalServerError, "saving the map: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"used": used, "nodes": len(sess.Graph.Nodes()), "edges": len(sess.Graph.Edges())})
 }
 
 // validateConfigValue checks the typed value, not only that it is JSON.
