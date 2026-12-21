@@ -6,6 +6,7 @@ package appwin
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -111,6 +112,22 @@ func score(m Match, visible bool, class, title string) int {
 	return s
 }
 
+// rank scores one top-level window for m; a negative score means it is not a
+// candidate. Visible windows in use outrank minimized, hidden or other-profile
+// ones: an app can have several windows (Teams allows several profiles).
+func rank(m Match, h uintptr, visible bool, class, title string) int {
+	s := score(m, visible, class, title)
+	if s >= 0 && visible {
+		if !w32.IsIconic(h) {
+			s += 3
+		}
+		if w32.RootWindow(h) == w32.RootWindow(w32.GetForegroundWindow()) {
+			s += 4
+		}
+	}
+	return s
+}
+
 // Find returns the best matching top-level window for m. When the best match
 // is hidden (the app is in the system tray), Find restores it without
 // activation before returning.
@@ -124,21 +141,7 @@ func Find(m Match) (uintptr, error) {
 			return true
 		}
 		visible := w32.IsWindowVisible(h)
-		class := strings.ToLower(w32.ClassName(h))
-		title := strings.ToLower(w32.WindowCaption(h))
-		s := score(m, visible, class, title)
-		if s >= 0 && visible {
-			// An app can have several windows (Teams allows several profiles).
-			// Prefer the one the user is working in: the foreground window, then
-			// one that is not minimized, so a hidden or other-profile window is
-			// never picked while a window in use exists.
-			if !w32.IsIconic(h) {
-				s += 3
-			}
-			if w32.RootWindow(h) == w32.RootWindow(w32.GetForegroundWindow()) {
-				s += 4
-			}
-		}
+		s := rank(m, h, visible, strings.ToLower(w32.ClassName(h)), strings.ToLower(w32.WindowCaption(h)))
 		if s > bestScore {
 			best, bestScore, bestVisible = h, s, visible
 		}
@@ -151,4 +154,60 @@ func Find(m Match) (uintptr, error) {
 		RestoreIfHidden(best)
 	}
 	return w32.RootWindow(best), nil
+}
+
+// Window is one matched top-level window.
+type Window struct {
+	HWND       uintptr `json:"hwnd"`
+	Title      string  `json:"title"`
+	Class      string  `json:"class"`
+	Exe        string  `json:"exe"`
+	Visible    bool    `json:"visible"`
+	Minimized  bool    `json:"minimized"`
+	Foreground bool    `json:"foreground"`
+}
+
+// List returns every top-level window of the app matching m, best candidate
+// first using the same ranking as Find. Unlike Find it never restores hidden
+// windows, so it is safe for discovery: each returned hwnd can be handed to an
+// adapter to run a separate task (e.g. a detached Slack/Teams conversation).
+func List(m Match) []Window {
+	type scored struct {
+		w Window
+		s int
+	}
+	var out []scored
+	fg := w32.RootWindow(w32.GetForegroundWindow())
+	w32.EnumTopLevel(func(h uintptr) bool {
+		exe := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
+		if !hasProcess(m.Processes, exe) {
+			return true
+		}
+		visible := w32.IsWindowVisible(h)
+		class := strings.ToLower(w32.ClassName(h))
+		title := strings.ToLower(w32.WindowCaption(h))
+		s := rank(m, h, visible, class, title)
+		if s < 0 {
+			return true
+		}
+		out = append(out, scored{
+			w: Window{
+				HWND:       h,
+				Title:      w32.WindowCaption(h),
+				Class:      w32.ClassName(h),
+				Exe:        exe,
+				Visible:    visible,
+				Minimized:  w32.IsIconic(h),
+				Foreground: fg != 0 && w32.RootWindow(h) == fg,
+			},
+			s: s,
+		})
+		return true
+	})
+	sort.SliceStable(out, func(i, j int) bool { return out[i].s > out[j].s })
+	wins := make([]Window, len(out))
+	for i, sc := range out {
+		wins[i] = sc.w
+	}
+	return wins
 }

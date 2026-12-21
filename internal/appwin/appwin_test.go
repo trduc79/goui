@@ -30,3 +30,9 @@ func TestScore(t *testing.T) {
 		t.Error("hidden main window should outrank a visible helper window")
 	}
 }
+
+func TestListNoMatch(t *testing.T) {
+	if wins := List(Match{Processes: []string{"goui-definitely-not-running.exe"}}); len(wins) != 0 {
+		t.Fatalf("got %v", wins)
+	}
+}
