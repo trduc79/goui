@@ -204,6 +204,7 @@ type JobInfo struct {
 	Enqueued  string   `json:"enqueued,omitempty"`
 	Started   string   `json:"started,omitempty"`
 	Finished  string   `json:"finished,omitempty"`
+	Error     string   `json:"error,omitempty"`
 }
 
 func (j *Job) info() JobInfo {
@@ -228,6 +229,9 @@ func (j *Job) info() JobInfo {
 	}
 	if !j.finished.IsZero() {
 		info.Finished = j.finished.Format(time.RFC3339Nano)
+	}
+	if j.err != nil {
+		info.Error = j.err.Error()
 	}
 	return info
 }

@@ -14,6 +14,11 @@ type Options struct {
 	// MaxParallel bounds the background lane (foreground jobs always run
 	// alone). Values below 1 mean 1.
 	MaxParallel int
+	// OnEvent, when set, receives every job lifecycle change (queued,
+	// running, done, failed, canceled) in order, from one goroutine. It may
+	// block without delaying scheduling, and must not call back into the
+	// scheduler.
+	OnEvent func(JobInfo)
 }
 
 // Scheduler runs jobs on two lanes: an exclusive foreground lane and a
@@ -32,6 +37,10 @@ type Scheduler struct {
 	closed  bool
 	allDone chan struct{}
 
+	// events feeds OnEvent; nil when no listener was given.
+	events chan JobInfo
+	evDone chan struct{}
+
 	wg sync.WaitGroup
 }
 
@@ -40,7 +49,30 @@ func New(opts Options) *Scheduler {
 	if opts.MaxParallel < 1 {
 		opts.MaxParallel = 1
 	}
-	return &Scheduler{opts: opts, running: map[uint64]*Job{}}
+	s := &Scheduler{opts: opts, running: map[uint64]*Job{}}
+	if opts.OnEvent != nil {
+		s.events = make(chan JobInfo, 1024)
+		s.evDone = make(chan struct{})
+		go func() {
+			defer close(s.evDone)
+			for e := range s.events {
+				opts.OnEvent(e)
+			}
+		}()
+	}
+	return s
+}
+
+// notifyLocked queues j's current state for OnEvent without blocking
+// scheduling. s.mu must be held, and j.mu must not be.
+func (s *Scheduler) notifyLocked(j *Job) {
+	if s.events == nil {
+		return
+	}
+	select {
+	case s.events <- j.info():
+	default: // a stuck listener must not stall the scheduler
+	}
 }
 
 // ErrClosed is returned when submitting to a shut-down scheduler.
@@ -79,6 +111,7 @@ func (s *Scheduler) Submit(spec Spec) (*Job, error) {
 	} else {
 		s.bg = insertSorted(s.bg, j)
 	}
+	s.notifyLocked(j) // queued
 	s.tryScheduleLocked()
 	return j, nil
 }
@@ -133,6 +166,7 @@ func (s *Scheduler) cancelQueuedLocked(j *Job) {
 	close(j.done)
 	j.mu.Unlock()
 	s.totals.Canceled++
+	s.notifyLocked(j)
 }
 
 // Status reports the running and queued jobs and lifetime totals.
@@ -197,9 +231,21 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	}
 	select {
 	case <-wait:
+		s.closeEvents()
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// closeEvents ends the OnEvent goroutine once no job can report again.
+func (s *Scheduler) closeEvents() {
+	s.mu.Lock()
+	ch := s.events
+	s.events = nil
+	s.mu.Unlock()
+	if ch != nil {
+		close(ch)
 	}
 }
 
@@ -309,6 +355,7 @@ func (s *Scheduler) startLocked(j *Job) {
 	ctx := j.ctx
 	j.mu.Unlock()
 	s.running[j.id] = j
+	s.notifyLocked(j) // running
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -363,6 +410,7 @@ func (s *Scheduler) finish(j *Job, res any, err error) {
 	case Canceled:
 		s.totals.Canceled++
 	}
+	s.notifyLocked(j) // done, failed or canceled
 	s.tryScheduleLocked()
 	s.mu.Unlock()
 }

@@ -6,14 +6,19 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"goui/internal/jobstore"
+	"goui/internal/plugin"
+	"goui/internal/portal"
 	"goui/internal/rdpbridge"
 )
 
@@ -91,10 +96,109 @@ func dashState(dir string) []dashSource {
 	return out
 }
 
-// cmdDashboard serves a small web page showing the host's and the helper's
-// performance and logs. It only reads the record files both sides write under
-// ~/goui/metrics, so it can be started at any time, before or after them, and
-// on either machine (the helper's record is on the remote machine).
+// tailFile returns the last n lines of path, reading only the end of a large
+// file. It is used for logs written by other processes.
+func tailFile(path string, n int) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	const maxTail = 256 << 10
+	cut := false
+	if st.Size() > maxTail {
+		if _, err := f.Seek(st.Size()-maxTail, io.SeekStart); err != nil {
+			return nil, err
+		}
+		cut = true
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	var lines []string
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if cut && len(lines) > 0 {
+		lines = lines[1:] // the first line starts mid-record
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return lines, nil
+}
+
+// metricLogLines returns the log lines of one side's run record.
+func metricLogLines(dir, name string, n int) ([]string, error) {
+	for _, s := range dashState(dir) {
+		if s.Name != name {
+			continue
+		}
+		out := make([]string, 0, len(s.Logs))
+		for _, l := range s.Logs {
+			out = append(out, l.T.Format(time.RFC3339)+" "+l.Msg)
+		}
+		if len(out) > n {
+			out = out[len(out)-n:]
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("no %q record in %s", name, dir)
+}
+
+// portalLogs resolves the portal's log sources: the hub's own log and the
+// host/helper run records.
+func portalLogs(dir string) func(string, int) ([]string, error) {
+	return func(source string, n int) ([]string, error) {
+		switch source {
+		case "hub":
+			return hubLogLines(n)
+		case "host", "helper":
+			return metricLogLines(dir, source, n)
+		default:
+			return nil, fmt.Errorf("unknown log source %q (use hub, host or helper)", source)
+		}
+	}
+}
+
+// portalPlugins lists the plugin manifests with their commands and opt-in
+// capabilities for the portal's plugins tab.
+func portalPlugins() []portal.Plugin {
+	reg, _ := plugin.Load(plugin.DefaultDirs()...)
+	out := []portal.Plugin{}
+	for _, name := range reg.Names() {
+		m, err := reg.Get(name)
+		if err != nil {
+			continue
+		}
+		p := portal.Plugin{Name: m.Name, Source: reg.Sources[name], Description: m.Description}
+		for _, c := range m.Commands {
+			s := c.Name
+			if len(c.Subs) > 0 && !c.Positional {
+				s += " {" + strings.Join(c.Subs, "|") + "}"
+			}
+			p.Commands = append(p.Commands, s)
+		}
+		for capName, cp := range m.Capabilities {
+			p.Capabilities = append(p.Capabilities, portal.Capability{Name: capName, Description: cp.Description, Risk: cp.Risk})
+		}
+		sort.Slice(p.Capabilities, func(i, j int) bool { return p.Capabilities[i].Name < p.Capabilities[j].Name })
+		out = append(out, p)
+	}
+	return out
+}
+
+// cmdDashboard serves the goui web hub: the agent's status, running jobs and
+// history, the loaded plugins, the hub's log, and controls for the hub, plus
+// the performance records both sides write under ~/goui/metrics. It only reads
+// files and talks to the hub socket, so it can be started at any time, before
+// or after the agent, and on either machine.
 func cmdDashboard(args []string) error {
 	var addr, dir string
 	fs := newFlagSet("dashboard")
@@ -102,6 +206,11 @@ func cmdDashboard(args []string) error {
 	fs.StringVar(&dir, "dir", rdpbridge.MetricsDir(), "folder holding the run records")
 	if err := parseFlags(fs, args); err != nil {
 		return err
+	}
+	store := jobstore.New(jobstore.DefaultDir())
+	started := time.Now()
+	state := func() map[string]any {
+		return map[string]any{"dir": dir, "sources": dashState(dir)}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +225,25 @@ func cmdDashboard(args []string) error {
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"dir": dir, "sources": dashState(dir)})
+		_ = json.NewEncoder(w).Encode(state())
+	})
+	portal.Register(mux, portal.Sources{
+		Status: func() portal.Status {
+			return portal.Status{
+				Version:   version,
+				Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+				Started:   started.Format(time.RFC3339),
+				UptimeSec: time.Since(started).Seconds(),
+				Hub:       hubState(),
+				Note:      "run records: " + dir,
+			}
+		},
+		Jobs:    func() []jobstore.Record { rs, _ := store.Active(); return rs },
+		History: func(limit int) []jobstore.Record { rs, _ := store.History(limit); return rs },
+		Plugins: portalPlugins,
+		Logs:    portalLogs(dir),
+		Control: portalControl,
+		Metrics: func() any { return state() },
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -127,7 +254,7 @@ func cmdDashboard(args []string) error {
 		defer c()
 		_ = srv.Shutdown(sctx)
 	}()
-	fmt.Fprintf(os.Stderr, "goui dashboard: http://%s  (reading %s; Ctrl+C to stop)\n", addr, dir)
+	fmt.Fprintf(os.Stderr, "goui portal: http://%s  (jobs %s, records %s; Ctrl+C to stop)\n", addr, store.Dir(), dir)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

@@ -1,0 +1,127 @@
+# Web Portal Hub Plan
+
+Status: first slice implemented. Scope: one local web hub (`goui dashboard`)
+that shows the agent's state and lets an operator act on it without a terminal.
+
+## Goals
+
+- One page for everything the agent is doing: status, jobs, history, plugins,
+  logs, metrics, hub control.
+- Read-mostly by default; every mutating action is explicit and named.
+- Works beside the agent, not inside it: the portal only reads files and talks
+  to the hub socket, so it can start before or after the agent and survive its
+  restarts.
+- Same API under the UI, so scripts and tests use the same surface.
+
+## Current state (implemented)
+
+`internal/portal` serves the JSON API over pluggable sources; `cmd/goui`
+provides them from the job store, plugin registry, hub and run records.
+
+| Endpoint | Shows |
+| --- | --- |
+| `GET /api` | the endpoints this process mounts |
+| `GET /api/status` | version, platform, uptime, hub state |
+| `GET /api/jobs` | queued and running jobs (live snapshot) |
+| `GET /api/history?limit=` | finished jobs, newest last |
+| `GET /api/plugins` | manifests: source, commands, opt-in capabilities |
+| `GET /api/logs?source=&lines=` | hub / host / helper log tails |
+| `POST /api/control` | `hub-status`, `hub-start`, `hub-stop`, `hub-restart` |
+| `GET /api/metrics` | the host/helper performance records |
+
+Supporting pieces:
+
+- `internal/jobstore`: `active.json` (atomic snapshot) and
+  `history.jsonl` (finished jobs, trimmed when large) under
+  `$GOUI_JOBS_DIR` or `<home>\goui\jobs`.
+- `internal/jobs`: `Options.OnEvent` reports each lifecycle change
+  (queued, running, done, failed, canceled) with the job's error.
+- `internal/mcp`: the queue records every event to the store, so the portal
+  shows jobs from any process that shares the folder.
+
+The page (`cmd/goui/dashboard.html`) has tabs: Overview, Jobs, History,
+Plugins, Metrics, Logs.
+
+## Feature map (what the hub can grow into)
+
+### Agent
+
+- Status: version, commit, platform, uptime, memory, goroutines, open MCP
+  sessions, active engine.
+- Restart / reload: restart the MCP server, reload tools and plugins, reload
+  configuration (with a confirmation and an audit entry).
+- Capabilities: which tools are enabled, their schemas and permissions.
+
+### Jobs and the queue
+
+- Live jobs: state, lane (foreground/background), resources, age, progress.
+- Submit a tool call from the page with its arguments (validated against the
+  tool schema) and a mode/priority/resources.
+- Cancel one job, drain the queue, pause/resume the background lane.
+- Send input to a running input-safe job (answers to prompts, extra files).
+- History: filter by state/tool/time, search, per-job detail with the result
+  or error, duration and the resources it held.
+- Queue metrics: wait time vs run time, per-tool throughput, failures.
+
+### Plugins
+
+- List manifests with source folder, commands and opt-in capabilities.
+- Check each plugin: program found, hub running, port.
+- Enable/disable a plugin or a capability (with a restart), edit its manifest.
+- Start/stop a plugin's hub.
+
+### Sessions and remote
+
+- Hub status: session open, last command, idle countdown, commands and
+  connections so far.
+- Remote sessions: which RDP session windows exist, their state, which hub
+  owns them.
+- Foreground lane: what holds the user's screen right now.
+- Disk collector: watched folder, received results, last chunk.
+
+### Logs and metrics
+
+- Tail hub, host and helper logs; filter by level or text; download.
+- Performance cards per side: phases, counts, hints (already in the Metrics
+  tab).
+- Link health: sent/received/resend/damaged counters over time.
+
+### Radar and maps
+
+- The radar map as a graph: nodes, edges, deltas, snapshot age.
+- Cadence and dependencies; which sources are stale.
+- Commitments and their status.
+
+### Operations
+
+- Health endpoint (`/healthz`) for watches and scripts.
+- Audit trail: who did what from the page, when.
+- Auth: a token (or localhost-only by default) before any mutating action.
+- Themes/refresh rate; a compact mobile layout.
+- Alerts: a banner when a job fails, the hub dies or a record goes stale.
+
+## API rules
+
+- GET is read-only; every change is a POST with a named action.
+- Unknown actions and bad bodies are 400 with `{"error": ...}`.
+- A source that is not provided has no route (404), so the same portal works
+  in the agent, the dashboard and tests.
+- Responses are JSON, `Cache-Control: no-store`.
+
+## Testing
+
+- Unit: `internal/portal` with fake sources (routes, limits, errors, method
+  checks); `internal/jobstore` (round trip, atomic replace, damaged lines);
+  `internal/jobs` (event order, failure, cancellation); `internal/mcp` (active
+  snapshot and history for a real submitted job).
+- Manual: `goui dashboard`, then open the page and each tab.
+
+## Milestones
+
+1. Portal API + job store + scheduler events + tabs (this change).
+2. Agent status and in-process portal: serve the same API from the MCP
+   process so live jobs and control need no shared folder.
+3. Job actions: submit, cancel, drain, pause, input.
+4. Plugin actions and hub lifecycle with confirmation.
+5. Radar, disk collector and session views.
+6. Auth, audit log and alerts.
