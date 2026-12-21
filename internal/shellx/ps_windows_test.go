@@ -188,6 +188,54 @@ func TestPSStreamFailureIsNotComplete(t *testing.T) {
 	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v", err)
 	}
+	if fe.feedErr == nil {
+		t.Error("the feed saw a complete result: the transfer would look complete")
+	}
+	// A script that dies before its first output fails the same way.
+	fe = &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg = psArg(t, shellreq.PSReq{Script: `throw "early"`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err == nil {
+		t.Fatal("an early failure was accepted")
+	}
+	if fe.req.Feed != nil {
+		t.Error("an export was started for a script that failed before its output")
+	}
+	// exit skips the end marker, so it counts as a failure (documented).
+	fe = &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg = psArg(t, shellreq.PSReq{Script: `"line one"; exit 0`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsText}})
+	if _, err := s.PS(context.Background(), arg); err == nil {
+		t.Error("exit was accepted")
+	}
+	if fe.feedErr == nil {
+		t.Error("exit looked like a complete result")
+	}
+}
+
+// -cols and -fmt apply to a streamed ps table.
+func TestPSStreamColsAndJSONL(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ a = 1; b = 2 }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"b"}, Fmt: "jsonl"}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if fe.req.Format != "jsonl" || len(fe.req.Cols) != 1 || fe.req.Cols[0] != "b" {
+		t.Errorf("request %+v", fe.req)
+	}
+	if len(fe.rows) != 1 || len(fe.rows[0]) != 1 || fe.rows[0][0] != "2" {
+		t.Errorf("rows %v", fe.rows)
+	}
+	// An unknown column is refused.
+	arg = psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ a = 1 }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"nope"}}})
+	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "no column") {
+		t.Errorf("unknown column: %v", err)
+	}
 }
 
 func TestPSTTL(t *testing.T) {

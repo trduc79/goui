@@ -125,6 +125,9 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	default:
 		return nil, fmt.Errorf("ps: -as must be text, table or json, not %q", as)
 	}
+	if req.To != "" && req.To != shellreq.ToDisk {
+		return nil, fmt.Errorf("ps: -to must be %q, not %q", shellreq.ToDisk, shorten(req.To, 12))
+	}
 	ent.ScriptSHA = sha(req.Script)
 	if req.Keep && s.cfg.ScriptCache > 0 {
 		s.scripts.put(shellreq.ScriptHash(req.Script), req.Script, s.cfg.ScriptCache)

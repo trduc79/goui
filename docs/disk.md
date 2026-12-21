@@ -59,7 +59,9 @@ number is the transfer's number for `disk status`, `disk ls` and `disk get`.
   and write actions refuse `-to disk`.
 - **ps as=table or text** is streamed: CSV records (or text lines) go to the cutter as PowerShell
   prints them, so the capture limit does not apply. The script ends with a marker, and a script
-  that dies half way makes the transfer **fail**, never look complete.
+  that dies half way makes the transfer **fail**, never look complete; a script that calls `exit`
+  skips the marker and counts as a failure too (let it end instead). `-cols` and `-fmt csv|jsonl`
+  apply as they would to a reply.
 - **Redaction** is applied to every cell exactly as a reply would (card numbers masked) unless the
   operator turned it off.
 - **Speed.** The rows are formatted by a small compiled class (`Add-Type`): 120,000 rows of ten
