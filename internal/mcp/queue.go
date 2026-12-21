@@ -4,12 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"goui/internal/automation"
 	"goui/internal/jobs"
 )
+
+// maxJobHistory bounds how many finished jobs stay addressable by id.
+const maxJobHistory = 200
 
 // queueState owns the MCP server's job scheduler and the jobs submitted to it.
 // It lets an agent run long tool calls in the background, keep the foreground
@@ -18,18 +25,105 @@ import (
 type queueState struct {
 	sched *jobs.Scheduler
 
-	mu   sync.Mutex
-	byID map[uint64]*jobs.Job
+	mu              sync.Mutex
+	byID            map[uint64]*jobs.Job
+	cancelRequested map[uint64]bool
 
 	reg map[string]tool // the server's tool registry (filled before calls)
+	own map[string]bool // tools that must not be submitted as jobs
 }
 
 func newQueueState(reg map[string]tool, maxParallel int) *queueState {
-	return &queueState{
-		sched: jobs.New(jobs.Options{MaxParallel: maxParallel}),
-		byID:  map[uint64]*jobs.Job{},
-		reg:   reg,
+	if maxParallel < 1 {
+		maxParallel = 1
 	}
+	return &queueState{
+		sched:           jobs.New(jobs.Options{MaxParallel: maxParallel}),
+		byID:            map[uint64]*jobs.Job{},
+		cancelRequested: map[uint64]bool{},
+		reg:             reg,
+		own:             map[string]bool{},
+	}
+}
+
+// queueParallel is the default background parallelism (env override).
+func queueParallel() int {
+	if v := strings.TrimSpace(os.Getenv("GOUIS_QUEUE_PARALLEL")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 4
+}
+
+// parseHandle parses a window handle written as decimal or 0x-hex.
+func parseHandle(s string) (uintptr, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	base := 10
+	if strings.HasPrefix(strings.ToLower(s), "0x") {
+		base = 16
+		s = s[2:]
+	}
+	n, err := strconv.ParseUint(s, base, 64)
+	if err != nil {
+		return 0, false
+	}
+	return uintptr(n), true
+}
+
+// canonicalResource normalizes numeric window resources so the same window
+// always maps to the same lock: "window:4660" and "window:0x1234" both become
+// "window:0x1234".
+func canonicalResource(s string) jobs.Resource {
+	s = strings.TrimSpace(s)
+	const prefix = "window:"
+	if len(s) > len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+		if h, ok := parseHandle(s[len(prefix):]); ok {
+			return jobs.Resource(fmt.Sprintf("window:0x%x", h))
+		}
+	}
+	return jobs.Resource(s)
+}
+
+// defaultResources derives resource locks from a tool call's arguments: every
+// explicit window/control target, or the whole app when none is given.
+func defaultResources(a args) ([]jobs.Resource, error) {
+	var out []jobs.Resource
+	add := func(h uintptr) {
+		if h == 0 {
+			return
+		}
+		r := jobs.Resource(fmt.Sprintf("window:0x%x", h))
+		for _, x := range out {
+			if x == r {
+				return
+			}
+		}
+		out = append(out, r)
+	}
+	for _, key := range []string{"hwnd", "control_hwnd"} {
+		if !a.has(key) {
+			continue
+		}
+		h, _, err := hwndArg(a, key)
+		if err != nil {
+			return nil, err
+		}
+		add(h)
+	}
+	if s := a.str("window"); s != "" {
+		q := automation.ParseWindowTarget(s)
+		if q.HWND != 0 {
+			add(q.HWND)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, "app:goui")
+	}
+	return out, nil
 }
 
 // submitArgs builds a scheduler spec from the submit tool arguments.
@@ -38,7 +132,7 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	if name == "" {
 		return jobs.Spec{}, errors.New("tool is required")
 	}
-	if strings.HasPrefix(name, "goui_queue_") {
+	if q.own[name] {
 		return jobs.Spec{}, errors.New("queue tools cannot be submitted as jobs")
 	}
 	t, ok := q.reg[name]
@@ -48,6 +142,10 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	jobArgs := args{}
 	switch raw := a["arguments"].(type) {
 	case nil:
+	case args:
+		for k, v := range raw {
+			jobArgs[k] = v
+		}
 	case map[string]any:
 		for k, v := range raw {
 			jobArgs[k] = v
@@ -55,30 +153,48 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	default:
 		return jobs.Spec{}, errors.New("arguments must be an object")
 	}
-	mode := jobs.Background
-	if strings.EqualFold(a.str("mode"), "foreground") {
+	var mode jobs.Mode
+	switch strings.ToLower(strings.TrimSpace(a.str("mode"))) {
+	case "", "background":
+		mode = jobs.Background
+	case "foreground":
 		mode = jobs.Foreground
+	default:
+		return jobs.Spec{}, fmt.Errorf("mode must be background or foreground, got %q", a.str("mode"))
 	}
-	access := jobs.Exclusive
-	if strings.EqualFold(a.str("access"), "shared") {
+	var access jobs.Access
+	switch strings.ToLower(strings.TrimSpace(a.str("access"))) {
+	case "", "exclusive":
+		access = jobs.Exclusive
+	case "shared":
 		access = jobs.Shared
+	default:
+		return jobs.Spec{}, fmt.Errorf("access must be exclusive or shared, got %q", a.str("access"))
 	}
 	var resources []jobs.Resource
-	if raw, ok := a["resources"].([]any); ok {
+	switch raw := a["resources"].(type) {
+	case nil:
+	case []any:
 		for _, v := range raw {
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				resources = append(resources, jobs.Resource(strings.TrimSpace(s)))
+				resources = append(resources, canonicalResource(s))
 			}
 		}
+	case []string:
+		for _, s := range raw {
+			if strings.TrimSpace(s) != "" {
+				resources = append(resources, canonicalResource(s))
+			}
+		}
+	default:
+		return jobs.Spec{}, errors.New("resources must be an array of strings")
 	}
 	if len(resources) == 0 {
-		// Safe default: the target window when one is given, otherwise the
-		// whole goui app, so unrelated calls serialize instead of racing.
-		if h, ok := jobArgs["hwnd"]; ok && h != nil {
-			resources = append(resources, jobs.Resource(fmt.Sprintf("window:%v", h)))
-		} else {
-			resources = append(resources, "app:goui")
+		def, err := defaultResources(jobArgs)
+		if err != nil {
+			return jobs.Spec{}, err
 		}
+		resources = def
 	}
 	desc := a.str("name")
 	if desc == "" {
@@ -98,6 +214,27 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	}, nil
 }
 
+// pruneLocked drops the oldest finished jobs past maxJobHistory. q.mu is held.
+func (q *queueState) pruneLocked() {
+	if len(q.byID) <= maxJobHistory {
+		return
+	}
+	ids := make([]uint64, 0, len(q.byID))
+	for id := range q.byID {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if len(q.byID) <= maxJobHistory {
+			break
+		}
+		if q.byID[id].State().Terminal() {
+			delete(q.byID, id)
+			delete(q.cancelRequested, id)
+		}
+	}
+}
+
 func (q *queueState) submit(a args) (any, error) {
 	spec, err := q.submitArgs(a)
 	if err != nil {
@@ -109,27 +246,39 @@ func (q *queueState) submit(a args) (any, error) {
 	}
 	q.mu.Lock()
 	q.byID[j.ID()] = j
+	q.pruneLocked()
 	q.mu.Unlock()
+	access := spec.Access.String()
+	if spec.Mode == jobs.Foreground {
+		access = jobs.Exclusive.String() // the foreground lane is always exclusive
+	}
 	return map[string]any{
 		"job_id":    j.ID(),
 		"name":      spec.Name,
 		"mode":      spec.Mode.String(),
-		"access":    spec.Access.String(),
+		"access":    access,
 		"resources": spec.Resources,
 		"state":     j.State(),
 	}, nil
 }
 
 func (q *queueState) job(a args) (*jobs.Job, error) {
-	if !a.has("job_id") {
+	raw, ok := a["job_id"]
+	if !ok || raw == nil {
 		return nil, errors.New("job_id is required")
 	}
-	id := uint64(a.num("job_id", 0))
+	n, err := parseInt(raw, "job_id")
+	if err != nil {
+		return nil, err
+	}
+	if n < 0 {
+		return nil, errors.New("job_id must not be negative")
+	}
 	q.mu.Lock()
-	j := q.byID[id]
+	j := q.byID[uint64(n)]
 	q.mu.Unlock()
 	if j == nil {
-		return nil, fmt.Errorf("job %d not found", id)
+		return nil, fmt.Errorf("job %d not found (it may have been pruned from history)", n)
 	}
 	return j, nil
 }
@@ -142,7 +291,33 @@ func (q *queueState) status(a args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"job_id": j.ID(), "name": j.Name(), "state": j.State()}
+	info := j.Info()
+	out := map[string]any{
+		"job_id":    info.ID,
+		"name":      info.Name,
+		"state":     info.State,
+		"mode":      info.Mode,
+		"access":    info.Access,
+		"resources": info.Resources,
+	}
+	if info.Priority != 0 {
+		out["priority"] = info.Priority
+	}
+	if info.Enqueued != "" {
+		out["enqueued"] = info.Enqueued
+	}
+	if info.Started != "" {
+		out["started"] = info.Started
+	}
+	if info.Finished != "" {
+		out["finished"] = info.Finished
+	}
+	q.mu.Lock()
+	requested := q.cancelRequested[j.ID()]
+	q.mu.Unlock()
+	if requested {
+		out["cancel_requested"] = true
+	}
 	if j.State().Terminal() {
 		res, jerr := j.Result()
 		out["result"] = res
@@ -158,9 +333,16 @@ func (q *queueState) cancel(a args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if j.State().Terminal() {
+		return map[string]any{"job_id": j.ID(), "state": j.State(), "cancel_requested": false,
+			"message": "job already finished"}, nil
+	}
 	if err := q.sched.Cancel(j.ID()); err != nil {
 		return nil, err
 	}
+	q.mu.Lock()
+	q.cancelRequested[j.ID()] = true
+	q.mu.Unlock()
 	state := j.State()
 	return map[string]any{
 		"job_id":           j.ID(),
@@ -169,10 +351,10 @@ func (q *queueState) cancel(a args) (any, error) {
 	}, nil
 }
 
-func (q *queueState) shutdown() {
+func (q *queueState) shutdown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = q.sched.Shutdown(ctx)
+	return q.sched.Shutdown(ctx)
 }
 
 // queueTools exposes the scheduler over MCP.
@@ -191,7 +373,7 @@ func queueTools(q *queueState) []tool {
 				"mode":      desc(pStr, "background (default) or foreground (exclusive lane)."),
 				"access":    desc(pStr, "exclusive (default) or shared for read-only jobs."),
 				"resources": desc(map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					`Resource locks, e.g. ["window:0x1234", "session:rdp"]. Default: window:<hwnd> from arguments, else app:goui.`),
+					`Resource locks, e.g. ["window:0x1234", "session:rdp"]. Default: the window handles in the arguments (hwnd/control_hwnd/window), else app:goui.`),
 				"priority": desc(pInt, "Higher runs first within a lane (FIFO on ties)."),
 			}, "tool"),
 			run: func(a args) (any, error) { return q.submit(a) },
@@ -199,14 +381,14 @@ func queueTools(q *queueState) []tool {
 		{
 			Name: "goui_queue_status",
 			Description: "Without job_id: the scheduler state (running jobs, foreground and background queues, parallelism, totals). " +
-				"With job_id: that job's state and, once finished, its result or error.",
-			InputSchema: schema(map[string]any{"job_id": desc(pNum, "Optional job id returned by goui_queue_submit.")}),
+				"With job_id: that job's state, resources and timestamps plus, once finished, its result or error.",
+			InputSchema: schema(map[string]any{"job_id": desc(pAnyID, "Optional job id returned by goui_queue_submit.")}),
 			run:         func(a args) (any, error) { return q.status(a) },
 		},
 		{
 			Name:        "goui_queue_cancel",
-			Description: "Cancel a queued or running job. Queued jobs are removed immediately; a running job's context is cancelled, but a tool call that is already executing finishes first.",
-			InputSchema: schema(map[string]any{"job_id": desc(pNum, "Job id returned by goui_queue_submit.")}, "job_id"),
+			Description: "Cancel a queued or running job. Queued jobs are removed immediately; a running job's context is cancelled, but a tool call that is already executing finishes first. Cancelling a finished job is a no-op.",
+			InputSchema: schema(map[string]any{"job_id": desc(pAnyID, "Job id returned by goui_queue_submit.")}, "job_id"),
 			run:         func(a args) (any, error) { return q.cancel(a) },
 		},
 	}

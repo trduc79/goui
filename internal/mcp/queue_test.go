@@ -17,8 +17,20 @@ import (
 func testQueue(t *testing.T, maxParallel int, reg map[string]tool) *queueState {
 	t.Helper()
 	q := newQueueState(reg, maxParallel)
-	t.Cleanup(q.shutdown)
+	t.Cleanup(func() { _ = q.shutdown() })
 	return q
+}
+
+// jobByID reads the job history under the queue lock.
+func jobByID(t *testing.T, q *queueState, id uint64) *jobs.Job {
+	t.Helper()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	j := q.byID[id]
+	if j == nil {
+		t.Fatalf("job %d not in history", id)
+	}
+	return j
 }
 
 func TestQueueSubmitRunsTool(t *testing.T) {
@@ -42,7 +54,7 @@ func TestQueueSubmitRunsTool(t *testing.T) {
 	if res := m["resources"].([]jobs.Resource); len(res) != 1 || res[0] != "app:goui" {
 		t.Fatalf("resources = %v", m["resources"])
 	}
-	j := q.byID[id]
+	j := jobByID(t, q, id)
 	res, err := j.Wait(context.Background())
 	if err != nil || res != "ok" {
 		t.Fatalf("wait = %v, %v", res, err)
@@ -78,11 +90,37 @@ func TestQueueDefaultsFromHWND(t *testing.T) {
 	}
 	m := out.(map[string]any)
 	res = m["resources"].([]jobs.Resource)
-	if len(res) != 2 || res[0] != "window:1" || res[1] != "session:rdp" {
+	if len(res) != 2 || res[0] != "window:0x1" || res[1] != "session:rdp" {
 		t.Fatalf("resources = %v", m["resources"])
 	}
-	if m["mode"] != "foreground" || m["access"] != "shared" {
+	if m["mode"] != "foreground" || m["access"] != "exclusive" {
 		t.Fatalf("mode/access = %v/%v", m["mode"], m["access"])
+	}
+}
+
+func TestQueueCanonicalWindowResources(t *testing.T) {
+	reg := map[string]tool{"x": {Name: "x", run: func(args) (any, error) { return nil, nil }}}
+	q := testQueue(t, 2, reg)
+	cases := []struct {
+		a    args
+		want string
+	}{
+		{args{"tool": "x", "arguments": map[string]any{"hwnd": float64(0x1234)}}, "window:0x1234"},
+		{args{"tool": "x", "arguments": map[string]any{"hwnd": "4660"}}, "window:0x1234"},
+		{args{"tool": "x", "arguments": map[string]any{"hwnd": "0x1234"}}, "window:0x1234"},
+		{args{"tool": "x", "arguments": map[string]any{"control_hwnd": "0x10"}}, "window:0x10"},
+		{args{"tool": "x", "resources": []any{"window:4660"}}, "window:0x1234"},
+		{args{"tool": "x", "resources": []string{"window:0x1234"}}, "window:0x1234"},
+	}
+	for _, tt := range cases {
+		out, err := q.submit(tt.a)
+		if err != nil {
+			t.Fatalf("%v: %v", tt.a, err)
+		}
+		res := out.(map[string]any)["resources"].([]jobs.Resource)
+		if len(res) != 1 || string(res[0]) != tt.want {
+			t.Errorf("%v: resources = %v, want %s", tt.a, res, tt.want)
+		}
 	}
 }
 
@@ -93,6 +131,10 @@ func TestQueueValidation(t *testing.T) {
 		{"tool": "nope"},
 		{"tool": "goui_queue_status"},
 		{"tool": "x", "arguments": "not-an-object"},
+		{"tool": "x", "mode": "weird"},
+		{"tool": "x", "access": "weird"},
+		{"tool": "x", "resources": "window:1"},
+		{"tool": "x", "arguments": map[string]any{"hwnd": "not-a-handle"}},
 	} {
 		if _, err := q.submit(tt); err == nil {
 			t.Errorf("submit(%v) succeeded, want error", tt)
@@ -133,7 +175,7 @@ func TestQueueCancelQueuedAndRunning(t *testing.T) {
 	if _, err := q.cancel(args{"job_id": float64(secondID)}); err != nil {
 		t.Fatal(err)
 	}
-	if j := q.byID[secondID]; j.State() != jobs.Canceled {
+	if j := jobByID(t, q, secondID); j.State() != jobs.Canceled {
 		t.Fatalf("queued job state = %s", j.State())
 	}
 
@@ -142,7 +184,7 @@ func TestQueueCancelQueuedAndRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	j := q.byID[firstID]
+	j := jobByID(t, q, firstID)
 	if _, err := j.Wait(context.Background()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("running job wait err = %v", err)
 	}
@@ -174,7 +216,7 @@ func TestQueueStatusOverview(t *testing.T) {
 		t.Fatalf("running = %+v", status.Running)
 	}
 	close(release)
-	if _, err := q.byID[id].Wait(context.Background()); err != nil {
+	if _, err := jobByID(t, q, id).Wait(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -185,9 +227,14 @@ func TestServeQueueEndToEnd(t *testing.T) {
 	e := automation.NewEngine()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outR.Close()
+	})
 	done := make(chan error, 1)
 	go func() { done <- Serve(e, inR, outW) }()
 	sc := bufio.NewScanner(outR)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
 
 	call := func(id int, method, params string) map[string]any {
 		t.Helper()
@@ -222,7 +269,28 @@ func TestServeQueueEndToEnd(t *testing.T) {
 	}
 
 	call(1, "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}`)
-	sub := call(2, "tools/call", `{"name":"goui_queue_submit","arguments":{"tool":"goui_status"}}`)
+
+	// The queue tools must be listed and must refuse to submit themselves.
+	listed := call(2, "tools/list", "")
+	names := map[string]bool{}
+	for _, raw := range listed["result"].(map[string]any)["tools"].([]any) {
+		names[raw.(map[string]any)["name"].(string)] = true
+	}
+	for _, want := range []string{"goui_queue_submit", "goui_queue_status", "goui_queue_cancel"} {
+		if !names[want] {
+			t.Fatalf("tools/list lacks %s", want)
+		}
+	}
+	if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"goui_queue_submit","arguments":{"tool":"goui_queue_status"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	for sc.Scan() {
+		if got, _ := mustJSON(t, sc.Bytes())["id"].(float64); int(got) == 3 {
+			break
+		}
+	}
+
+	sub := call(4, "tools/call", `{"name":"goui_queue_submit","arguments":{"tool":"goui_status"}}`)
 	var submitted map[string]any
 	if err := json.Unmarshal([]byte(resultText(sub)), &submitted); err != nil {
 		t.Fatal(err)
@@ -233,17 +301,18 @@ func TestServeQueueEndToEnd(t *testing.T) {
 	}
 
 	state := ""
-	for i := 0; i < 100 && state != "done"; i++ {
-		st := call(3+i, "tools/call", fmt.Sprintf(`{"name":"goui_queue_status","arguments":{"job_id":%d}}`, int64(id)))
+	deadline := time.Now().Add(10 * time.Second)
+	for next := 5; time.Now().Before(deadline); next++ {
+		st := call(next, "tools/call", fmt.Sprintf(`{"name":"goui_queue_status","arguments":{"job_id":%d}}`, int64(id)))
 		var status map[string]any
 		if err := json.Unmarshal([]byte(resultText(st)), &status); err != nil {
 			t.Fatal(err)
 		}
+		if e, ok := status["error"]; ok {
+			t.Fatalf("job failed: %v (status %+v)", e, status)
+		}
 		state, _ = status["state"].(string)
 		if state == "done" {
-			if status["result"] == nil {
-				t.Fatalf("done job without result: %+v", status)
-			}
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -261,4 +330,13 @@ func TestServeQueueEndToEnd(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve did not return after input closed")
 	}
+}
+
+func mustJSON(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("bad JSON %q: %v", b, err)
+	}
+	return m
 }

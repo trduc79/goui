@@ -162,6 +162,7 @@ type Window struct {
 	Title      string  `json:"title"`
 	Class      string  `json:"class"`
 	Exe        string  `json:"exe"`
+	PID        uint32  `json:"pid,omitempty"`
 	Visible    bool    `json:"visible"`
 	Minimized  bool    `json:"minimized"`
 	Foreground bool    `json:"foreground"`
@@ -176,38 +177,52 @@ func List(m Match) []Window {
 		w Window
 		s int
 	}
-	var out []scored
+	best := map[uintptr]scored{}
 	fg := w32.RootWindow(w32.GetForegroundWindow())
 	w32.EnumTopLevel(func(h uintptr) bool {
-		exe := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
-		if !hasProcess(m.Processes, exe) {
+		exeRaw := w32.ProcessName(w32.WindowPID(h))
+		if !hasProcess(m.Processes, strings.ToLower(exeRaw)) {
 			return true
 		}
 		visible := w32.IsWindowVisible(h)
-		class := strings.ToLower(w32.ClassName(h))
-		title := strings.ToLower(w32.WindowCaption(h))
-		s := rank(m, h, visible, class, title)
+		class := w32.ClassName(h)
+		title := w32.WindowCaption(h)
+		s := rank(m, h, visible, strings.ToLower(class), strings.ToLower(title))
 		if s < 0 {
 			return true
 		}
-		out = append(out, scored{
+		root := w32.RootWindow(h)
+		if cur, ok := best[root]; ok && cur.s >= s {
+			return true
+		}
+		best[root] = scored{
 			w: Window{
 				HWND:       h,
-				Title:      w32.WindowCaption(h),
-				Class:      w32.ClassName(h),
-				Exe:        exe,
+				Title:      title,
+				Class:      class,
+				Exe:        exeRaw,
+				PID:        w32.WindowPID(h),
 				Visible:    visible,
 				Minimized:  w32.IsIconic(h),
-				Foreground: fg != 0 && w32.RootWindow(h) == fg,
+				Foreground: fg != 0 && root == fg,
 			},
 			s: s,
-		})
+		}
 		return true
 	})
-	sort.SliceStable(out, func(i, j int) bool { return out[i].s > out[j].s })
-	wins := make([]Window, len(out))
-	for i, sc := range out {
-		wins[i] = sc.w
+	list := make([]scored, 0, len(best))
+	for _, sc := range best {
+		list = append(list, sc)
 	}
-	return wins
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].s != list[j].s {
+			return list[i].s > list[j].s
+		}
+		return list[i].w.HWND < list[j].w.HWND
+	})
+	out := make([]Window, len(list))
+	for i, sc := range list {
+		out[i] = sc.w
+	}
+	return out
 }

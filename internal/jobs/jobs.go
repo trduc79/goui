@@ -143,6 +143,9 @@ func (j *Job) Result() (any, error) {
 	return j.result, j.err
 }
 
+// Info returns a serializable view of the job.
+func (j *Job) Info() JobInfo { return j.info() }
+
 // Wait blocks until the job is terminal or ctx is done. A finished job's
 // result wins over an already-cancelled context.
 func (j *Job) Wait(ctx context.Context) (any, error) {

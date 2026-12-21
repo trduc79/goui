@@ -371,11 +371,12 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
-	q := newQueueState(byName, 4)
+	q := newQueueState(byName, queueParallel())
 	qt := queueTools(q)
 	ts = append(ts, qt...)
 	for _, t := range qt {
 		byName[t.Name] = t
+		q.own[t.Name] = true
 	}
 	var wmu sync.Mutex
 	send := func(id json.RawMessage, result any, rpcErr map[string]any) {
@@ -489,7 +490,9 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 		}
 	}
 	wg.Wait()
-	q.shutdown()
+	if err := q.shutdown(); err != nil {
+		fmt.Fprintf(os.Stderr, "goui: queue shutdown: %v\n", err)
+	}
 	return sc.Err()
 }
 
