@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
@@ -29,6 +30,7 @@ type Scheduler struct {
 	running map[uint64]*Job
 	totals  Totals
 	closed  bool
+	allDone chan struct{}
 
 	wg sync.WaitGroup
 }
@@ -66,9 +68,11 @@ func (s *Scheduler) Submit(spec Spec) (*Job, error) {
 	if s.closed {
 		return nil, ErrClosed
 	}
+	if s.running == nil {
+		s.running = map[uint64]*Job{}
+	}
 	s.nextID++
-	s.seq++
-	j.id, j.seq = s.nextID, s.seq
+	j.id = s.nextID
 	s.totals.Submitted++
 	if spec.Mode == Foreground {
 		s.fg = insertSorted(s.fg, j)
@@ -80,7 +84,8 @@ func (s *Scheduler) Submit(spec Spec) (*Job, error) {
 }
 
 // Cancel stops a queued or running job. Queued jobs are removed at once;
-// running jobs have their context cancelled.
+// running jobs have their context cancelled and are marked cancelled when they
+// return. It is an error to cancel a job that already finished.
 func (s *Scheduler) Cancel(id uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,6 +93,7 @@ func (s *Scheduler) Cancel(id uint64) error {
 		if j.id == id {
 			s.fg = append(s.fg[:i], s.fg[i+1:]...)
 			s.cancelQueuedLocked(j)
+			s.tryScheduleLocked() // a cancelled foreground job unblocks the lane
 			return nil
 		}
 	}
@@ -95,11 +101,17 @@ func (s *Scheduler) Cancel(id uint64) error {
 		if j.id == id {
 			s.bg = append(s.bg[:i], s.bg[i+1:]...)
 			s.cancelQueuedLocked(j)
+			s.tryScheduleLocked()
 			return nil
 		}
 	}
 	if j, ok := s.running[id]; ok {
 		j.mu.Lock()
+		if j.state.Terminal() {
+			state := j.state
+			j.mu.Unlock()
+			return fmt.Errorf("jobs: job %d already %s", id, state)
+		}
 		j.canceled = true
 		j.closeInputLocked()
 		cancel := j.cancel
@@ -127,14 +139,17 @@ func (s *Scheduler) cancelQueuedLocked(j *Job) {
 func (s *Scheduler) Status() Status {
 	s.mu.Lock()
 	st := Status{
-		MaxParallel: s.opts.MaxParallel,
-		Running:     []JobInfo{},
-		Totals:      s.totals,
+		MaxParallel:      s.maxParallel(),
+		Running:          []JobInfo{},
+		ForegroundQueued: []JobInfo{},
+		BackgroundQueued: []JobInfo{},
+		Totals:           s.totals,
 	}
 	running := make([]*Job, 0, len(s.running))
 	for _, j := range s.running {
 		running = append(running, j)
 	}
+	sort.Slice(running, func(i, j int) bool { return running[i].id < running[j].id })
 	fg := append([]*Job(nil), s.fg...)
 	bg := append([]*Job(nil), s.bg...)
 	s.mu.Unlock()
@@ -168,6 +183,7 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	for _, j := range queued {
 		s.cancelQueuedLocked(j)
 	}
+	wait := s.waitDoneLocked()
 	s.mu.Unlock()
 	for _, j := range running {
 		j.mu.Lock()
@@ -179,17 +195,34 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 			cancel()
 		}
 	}
-	wait := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(wait)
-	}()
 	select {
 	case <-wait:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// waitDoneLocked returns a channel closed when every started job has
+// finished, creating the waiter goroutine once. s.mu must be held.
+func (s *Scheduler) waitDoneLocked() <-chan struct{} {
+	if s.allDone == nil {
+		s.allDone = make(chan struct{})
+		ch := s.allDone
+		go func() {
+			s.wg.Wait()
+			close(ch)
+		}()
+	}
+	return s.allDone
+}
+
+// maxParallel returns the effective background parallelism.
+func (s *Scheduler) maxParallel() int {
+	if s.opts.MaxParallel < 1 {
+		return 1
+	}
+	return s.opts.MaxParallel
 }
 
 // tryScheduleLocked starts as many jobs as the rules allow. The caller holds
@@ -211,7 +244,7 @@ func (s *Scheduler) tryScheduleLocked() {
 		if s.foregroundRunningLocked() {
 			return
 		}
-		if len(s.bg) == 0 || len(s.running) >= s.opts.MaxParallel {
+		if len(s.bg) == 0 || len(s.running) >= s.maxParallel() {
 			return
 		}
 		idx := -1
@@ -268,19 +301,38 @@ func (s *Scheduler) startLocked(j *Job) {
 	j.mu.Lock()
 	j.state = Running
 	j.started = time.Now()
-	j.ctx, j.cancel = context.WithCancel(context.Background())
+	parent := j.spec.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	j.ctx, j.cancel = context.WithCancel(parent)
 	ctx := j.ctx
 	j.mu.Unlock()
 	s.running[j.id] = j
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		res, err := j.spec.Run(ctx, j.in)
+		var (
+			res any
+			err error
+		)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("job %d panicked: %v", j.id, r)
+				}
+			}()
+			res, err = j.spec.Run(ctx, j.in)
+		}()
 		s.finish(j, res, err)
 	}()
 }
 
 func (s *Scheduler) finish(j *Job, res any, err error) {
+	// Lock order Scheduler.mu -> Job.mu: it serializes the final state with
+	// Cancel, so a job cannot be reported both cancelled and finished.
+	s.mu.Lock()
+	delete(s.running, j.id)
 	j.mu.Lock()
 	state := Done
 	switch {
@@ -298,13 +350,11 @@ func (s *Scheduler) finish(j *Job, res any, err error) {
 	j.finished = time.Now()
 	j.closeInputLocked()
 	close(j.done)
-	if j.cancel != nil {
-		j.cancel()
-	}
+	cancel := j.cancel
 	j.mu.Unlock()
-
-	s.mu.Lock()
-	delete(s.running, j.id)
+	if cancel != nil {
+		cancel()
+	}
 	switch state {
 	case Done:
 		s.totals.Done++

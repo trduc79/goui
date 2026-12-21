@@ -93,8 +93,11 @@ type Spec struct {
   block the scheduler.
 - Input is closed when the job finishes. A job that ignores its channel simply
   never reads it.
-- Foreground jobs accept input while running because they own the foreground;
-  background jobs accept it whenever they declared `InputSafe`.
+- Foreground jobs accept input while running when they declared `InputSafe`
+  too (mode does not bypass the input-safe check); background jobs accept it
+  whenever they declared `InputSafe`.
+- Input accepted into the mailbox may still be unread when the job finishes;
+  it is discarded then. Success means buffered, not processed.
 
 ## Resources by app
 
@@ -160,7 +163,7 @@ func New(opts Options) *Scheduler                 // Options{MaxParallel int}
 func (s *Scheduler) Submit(spec Spec) (*Job, error)
 func (s *Scheduler) Cancel(id uint64) error
 func (s *Scheduler) Status() Status               // counts + running + queued
-func (s *Scheduler) Shutdown(ctx context.Context) // cancel all, wait
+func (s *Scheduler) Shutdown(ctx context.Context) error // cancel all, wait
 
 func (j *Job) ID() uint64
 func (j *Job) State() State                       // queued|running|done|failed|canceled

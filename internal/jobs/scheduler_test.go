@@ -3,6 +3,9 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -162,11 +165,14 @@ func TestPriorityOrderWithinLane(t *testing.T) {
 	waitStarted(t, blockStarted)
 
 	var order []string
+	var orderMu sync.Mutex
 	mk := func(name string, prio int) *Job {
 		started := make(chan struct{})
 		j, _ := s.Submit(Spec{Name: name, Priority: prio, Access: Exclusive, Resources: []Resource{"app:z"},
 			Run: func(context.Context, <-chan Input) (any, error) {
+				orderMu.Lock()
 				order = append(order, name)
+				orderMu.Unlock()
 				close(started)
 				return nil, nil
 			}})
@@ -364,4 +370,185 @@ func TestStatusView(t *testing.T) {
 	_, _ = running.Wait(context.Background())
 	_, _ = queued.Wait(context.Background())
 	_, _ = fg.Wait(context.Background())
+}
+
+// Regression: cancelling a queued foreground job must reschedule the
+// background lane, not wait for some other job to finish.
+func TestCancelQueuedForegroundUnblocksLane(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 2})
+	bg1Started, bg1Release := make(chan struct{}), make(chan struct{})
+	bg1, _ := s.Submit(Spec{Name: "bg1", Access: Exclusive, Resources: []Resource{"app:x"},
+		Run: blockingRun(bg1Started, bg1Release, nil)})
+	waitStarted(t, bg1Started)
+
+	fgRelease := make(chan struct{})
+	fg, _ := s.Submit(Spec{Name: "fg", Mode: Foreground, Run: blockingRun(make(chan struct{}), fgRelease, nil)})
+
+	bg2Started, bg2Release := make(chan struct{}), make(chan struct{})
+	bg2, _ := s.Submit(Spec{Name: "bg2", Access: Exclusive, Resources: []Resource{"app:y"},
+		Run: blockingRun(bg2Started, bg2Release, nil)})
+	assertNotStarted(t, bg2Started, "bg2 while foreground is pending")
+
+	if err := s.Cancel(fg.ID()); err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, bg2Started)
+	close(bg1Release)
+	close(bg2Release)
+	if _, err := bg1.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bg2.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fg.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("foreground wait = %v", err)
+	}
+}
+
+func TestMaxParallelBound(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 2})
+	type ent struct{ started, release chan struct{} }
+	all := make([]ent, 3)
+	for i := range all {
+		all[i] = ent{make(chan struct{}), make(chan struct{})}
+		en := all[i]
+		if _, err := s.Submit(Spec{Name: fmt.Sprintf("j%d", i), Access: Exclusive,
+			Resources: []Resource{Resource(fmt.Sprintf("app:%d", i))},
+			Run:       blockingRun(en.started, en.release, nil)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitStarted(t, all[0].started)
+	waitStarted(t, all[1].started)
+	assertNotStarted(t, all[2].started, "third job beyond MaxParallel")
+	close(all[0].release)
+	waitStarted(t, all[2].started)
+	close(all[1].release)
+	close(all[2].release)
+}
+
+func TestSecondForegroundQueued(t *testing.T) {
+	s := testScheduler(t, Options{})
+	fg1Started, fg1Release := make(chan struct{}), make(chan struct{})
+	fg1, _ := s.Submit(Spec{Name: "fg1", Mode: Foreground, Run: blockingRun(fg1Started, fg1Release, nil)})
+	waitStarted(t, fg1Started)
+	fg2Started, fg2Release := make(chan struct{}), make(chan struct{})
+	fg2, _ := s.Submit(Spec{Name: "fg2", Mode: Foreground, Run: blockingRun(fg2Started, fg2Release, nil)})
+	assertNotStarted(t, fg2Started, "second foreground while first runs")
+	close(fg1Release)
+	waitStarted(t, fg2Started)
+	close(fg2Release)
+	for _, j := range []*Job{fg1, fg2} {
+		if _, err := j.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFailedJob(t *testing.T) {
+	s := testScheduler(t, Options{})
+	boom := errors.New("boom")
+	j, _ := s.Submit(Spec{Name: "f", Run: func(context.Context, <-chan Input) (any, error) {
+		return "partial", boom
+	}})
+	res, err := j.Wait(context.Background())
+	if !errors.Is(err, boom) || res != "partial" || j.State() != Failed {
+		t.Fatalf("wait = %v, %v state=%s", res, err, j.State())
+	}
+	st := s.Status()
+	if st.Totals.Failed != 1 || st.Totals.Done != 0 {
+		t.Fatalf("totals = %+v", st.Totals)
+	}
+}
+
+func TestWaitFinishedWinsOverCancelledContext(t *testing.T) {
+	s := testScheduler(t, Options{})
+	j, _ := s.Submit(Spec{Name: "q", Run: func(context.Context, <-chan Input) (any, error) {
+		return "value", nil
+	}})
+	if _, err := j.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := j.Wait(ctx)
+	if err != nil || res != "value" {
+		t.Fatalf("wait = %v, %v", res, err)
+	}
+}
+
+func TestSendInputNotInputSafeWhileRunning(t *testing.T) {
+	s := testScheduler(t, Options{})
+	started, release := make(chan struct{}), make(chan struct{})
+	j, _ := s.Submit(Spec{Name: "noinput", Run: blockingRun(started, release, nil)})
+	waitStarted(t, started)
+	if err := j.SendInput("x"); err == nil || !strings.Contains(err.Error(), "does not accept input") {
+		t.Fatalf("err = %v", err)
+	}
+	close(release)
+	if _, err := j.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShutdownCancelsAndCloses(t *testing.T) {
+	s := New(Options{MaxParallel: 1})
+	started := make(chan struct{})
+	running, _ := s.Submit(Spec{Name: "long", Run: func(ctx context.Context, _ <-chan Input) (any, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	waitStarted(t, started)
+	queued, _ := s.Submit(Spec{Name: "queued", Run: func(context.Context, <-chan Input) (any, error) {
+		return nil, nil
+	}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if queued.State() != Canceled {
+		t.Fatalf("queued state = %s", queued.State())
+	}
+	if _, err := running.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("running wait = %v", err)
+	}
+	if _, err := s.Submit(Spec{Name: "late", Run: func(context.Context, <-chan Input) (any, error) {
+		return nil, nil
+	}}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("submit after shutdown = %v", err)
+	}
+	// A second shutdown reuses the completed waiter.
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusEmptyAndOrdered(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 2})
+	st := s.Status()
+	if st.Running == nil || st.ForegroundQueued == nil || st.BackgroundQueued == nil {
+		t.Fatalf("empty status has nil slices: %+v", st)
+	}
+	var releases []chan struct{}
+	for i := 0; i < 2; i++ {
+		started, release := make(chan struct{}), make(chan struct{})
+		releases = append(releases, release)
+		if _, err := s.Submit(Spec{Name: "j", Access: Exclusive,
+			Resources: []Resource{Resource(fmt.Sprintf("app:%d", i))},
+			Run:       blockingRun(started, release, nil)}); err != nil {
+			t.Fatal(err)
+		}
+		waitStarted(t, started)
+	}
+	st = s.Status()
+	if len(st.Running) != 2 || st.Running[0].ID >= st.Running[1].ID {
+		t.Fatalf("running not ordered by id: %+v", st.Running)
+	}
+	for _, r := range releases {
+		close(r)
+	}
 }

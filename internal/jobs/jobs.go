@@ -73,8 +73,11 @@ type Spec struct {
 	InputSafe bool       // may receive extra input while running
 	// InputBuffer is the input mailbox capacity (default 16).
 	InputBuffer int
+	// Context, when set, is the job's parent context: cancelling it cancels
+	// the job. Defaults to context.Background().
+	Context context.Context
 	// Run executes the job. It receives a cancellable context and the input
-	// channel, which is closed when the job finishes.
+	// channel, which is closed when the job finishes or is cancelled.
 	Run func(ctx context.Context, in <-chan Input) (any, error)
 }
 
@@ -100,7 +103,6 @@ const defaultInputBuffer = 16
 // Job is one submitted job.
 type Job struct {
 	id   uint64
-	seq  uint64
 	spec Spec
 
 	mu       sync.Mutex
@@ -141,8 +143,14 @@ func (j *Job) Result() (any, error) {
 	return j.result, j.err
 }
 
-// Wait blocks until the job is terminal or ctx is done.
+// Wait blocks until the job is terminal or ctx is done. A finished job's
+// result wins over an already-cancelled context.
 func (j *Job) Wait(ctx context.Context) (any, error) {
+	select {
+	case <-j.done:
+		return j.Result()
+	default:
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -164,7 +172,8 @@ func (j *Job) closeInputLocked() {
 
 // SendInput delivers extra input to a running, input-safe job. It never
 // blocks: it fails when the job is not running, does not accept input, or its
-// mailbox is full.
+// mailbox is full. Success means the item was buffered, not that the job read
+// it: input still queued when the job finishes is discarded.
 func (j *Job) SendInput(data string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
