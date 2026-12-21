@@ -10,7 +10,9 @@ goui modes            # everything
 goui modes -app teams # one app
 goui modes -json
 ```
-and from MCP as `goui_input_modes` (optional `app`).
+and from MCP as `goui_input_modes` (optional `app`). To choose between the
+native and the web variant of the same app by mode, use `goui applink`
+(MCP `goui_app_link`), described in [plan-app-link.md](plan-app-link.md).
 
 Modes:
 - **background**: the app never comes to the front and takes no keyboard focus.
