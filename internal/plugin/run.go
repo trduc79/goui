@@ -223,6 +223,9 @@ func (m *Manifest) withProfile(args []string, profile string) []string {
 // Run checks args against the manifest, makes sure the hub is up, runs the
 // program and returns its output, cut to the manifest's MaxOutput.
 func (m *Manifest) Run(ctx context.Context, exe string, args []string, o RunOptions) ([]byte, error) {
+	if m.Disabled() {
+		return nil, fmt.Errorf("%s is disabled (enable it in the portal: goui dashboard)", m.Name)
+	}
 	if err := m.Check(args, o.Caps); err != nil {
 		return nil, err
 	}
@@ -275,4 +278,3 @@ func firstLine(s string) string {
 	}
 	return s
 }
-
