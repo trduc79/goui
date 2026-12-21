@@ -235,6 +235,8 @@ func recipeList() []*recipe {
 			Params: []recipeParam{sinceParam()}, run: adfFailures},
 		{Name: "map.adf", Doc: "ADF objects as compact records with a hash (with -changed, only what changed): kind, name, node, hash, calls, datasets", Needs: factoryNeeds,
 			run: mapADF},
+		{Name: "map.observed", Doc: "resolved data edges from the window's activity runs, deduplicated: since=24h", Needs: factoryNeeds,
+			Params: []recipeParam{sinceParam()}, run: mapObserved},
 	}
 }
 
