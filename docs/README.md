@@ -13,7 +13,9 @@
 | [shell.md](shell.md) | **Phase 1 (implemented):** Azure CLI (read-only allowlist), PowerShell and the saved context through the helper: usage, compact results, short ids, helper flags, limits, audit log |
 | [plan-powershell-helper.md](plan-powershell-helper.md) | Plan for the shell work: Phase 1 done, SQL, ADF recipes, jobs, MCP tools, godisktalk plugin and compliance questions still open |
 | [plan-disktalk.md](plan-disktalk.md) | Plan for the bulk data path: large job results over the RDP-redirected drive (sealed chunks, drive worker with watchdog, host collector), phases D0-D4 and compliance questions |
+| [radar-notes.md](radar-notes.md) | Radar: what is implemented in this branch (R1 core: classifier, redaction, `adf.why`, `adf.copy`, `adf.failures`, SQL/SSIS triage recipes), the concerns, and what is next |
 | [plan-radar.md](plan-radar.md) | Plan for Radar: ADF failure triage tools (root-cause walk, Databricks, SSIS, copy, leases, dependency checks), the data map (lineage to Power BI, timings, SLAs), the helper-side watch, incidents and impact, the local web dashboard and the Claude layer |
+
 
 The base project (UI Automation adapters for Slack, Teams, Windows App, mstsc,
 Storage Explorer, OneNote, plus the CLI and MCP server) is described in the

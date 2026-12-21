@@ -1,0 +1,208 @@
+{
+  "version": 1,
+  "note": "Seed rules for the Radar failure classifier (docs/plan-radar.md section 4). They are reviewed like code: a rule is data, the first match by priority wins. Message patterns are matched against the redacted error text.",
+  "rules": [
+    {
+      "id": "lease-ssis",
+      "category": "ssis.lease",
+      "priority": 95,
+      "when": {
+        "activity_types": ["ExecuteSSISPackage"],
+        "message": ["(?i)lease"]
+      },
+      "extract": ["(?i)(?P<blob>https?://[^\\s\"'<>]+)", "(?i)execution\\s*(?:id)?\\s*[:=]?\\s*(?P<execution_id>\\d{3,})"],
+      "followups": ["blob.show", "blob.leased"],
+      "runbook": "docs/runbooks/lease.md"
+    },
+    {
+      "id": "lease-message",
+      "category": "lease",
+      "priority": 92,
+      "when": {
+        "message": [
+          "(?i)there is currently a lease on the blob",
+          "(?i)lease ?id ?(is )?missing",
+          "(?i)leasealready(present|exists)",
+          "(?i)the lease (id|is) (missing|required)",
+          "(?i)blob.*(is|has a) lease"
+        ]
+      },
+      "extract": ["(?i)(?P<blob>https?://[^\\s\"'<>]+)", "(?i)(?P<state>leased|expired|breaking|broken)"],
+      "followups": ["blob.show", "blob.leased"],
+      "runbook": "docs/runbooks/lease.md"
+    },
+    {
+      "id": "lease-412",
+      "category": "lease",
+      "priority": 90,
+      "when": {
+        "message": ["(?i)\\(412\\)|HTTP 412|PreconditionFailed|LeaseIdMissing|LeaseAlreadyPresent"]
+      },
+      "extract": ["(?i)(?P<blob>https?://[^\\s\"'<>]+)"],
+      "followups": ["blob.show"],
+      "runbook": "docs/runbooks/lease.md"
+    },
+    {
+      "id": "sql-pk-violation",
+      "category": "copy.sink.dup",
+      "priority": 88,
+      "when": {
+        "message": [
+          "(?i)violation of (primary key|unique key)",
+          "(?i)cannot insert duplicate key",
+          "(?i)duplicate key",
+          "(?i)multiple source rows matched"
+        ]
+      },
+      "extract": ["(?i)constraint '(?P<constraint>[^']+)'"],
+      "followups": ["adf.copy", "sql.pk"],
+      "runbook": "docs/runbooks/copy-sink-dup.md"
+    },
+    {
+      "id": "sql-pk-code",
+      "category": "copy.sink.dup",
+      "priority": 87,
+      "when": {
+        "error_codes": ["2627", "2601"]
+      },
+      "followups": ["adf.copy", "sql.pk"],
+      "runbook": "docs/runbooks/copy-sink-dup.md"
+    },
+    {
+      "id": "delta-merge-many",
+      "category": "copy.sink.dup",
+      "priority": 86,
+      "when": {
+        "message": ["(?i)multiple source rows matched|(?i)cannot merge because of multiple source rows"]
+      },
+      "followups": ["adf.copy"],
+      "runbook": "docs/runbooks/copy-sink-dup.md"
+    },
+    {
+      "id": "ssis-activity",
+      "category": "ssis",
+      "priority": 80,
+      "when": {
+        "activity_types": ["ExecuteSSISPackage"]
+      },
+      "extract": ["(?i)execution\\s*(?:id)?\\s*[:=]?\\s*(?P<execution_id>\\d{3,})"],
+      "followups": ["ssis.errors"],
+      "runbook": "docs/runbooks/ssis.md"
+    },
+    {
+      "id": "ssis-message",
+      "category": "ssis",
+      "priority": 78,
+      "when": {
+        "message": ["(?i)\\bssis\\b|SSISDB|OnError|OnTaskFailed"]
+      },
+      "extract": ["(?i)execution\\s*(?:id)?\\s*[:=]?\\s*(?P<execution_id>\\d{3,})"],
+      "followups": ["ssis.errors"],
+      "runbook": "docs/runbooks/ssis.md"
+    },
+    {
+      "id": "auth",
+      "category": "auth",
+      "priority": 75,
+      "when": {
+        "message": [
+          "(?i)AADSTS\\d*",
+          "(?i)\\b(401|403)\\b|unauthorized|forbidden",
+          "(?i)login failed|expired|invalid_grant"
+        ]
+      },
+      "runbook": "docs/runbooks/auth.md"
+    },
+    {
+      "id": "dbx-activity",
+      "category": "dbx.activity",
+      "priority": 72,
+      "when": {
+        "activity_types": ["DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython", "DatabricksJob"]
+      },
+      "followups": ["dbx.run"],
+      "runbook": "docs/runbooks/databricks.md"
+    },
+    {
+      "id": "dbx-workflow",
+      "category": "dbx.workflow",
+      "priority": 70,
+      "when": {
+        "message": ["(?i)databricks", "(?i)result_state.*(FAILED|TIMEDOUT|INTERNAL_ERROR)|Run result state.*(FAILED|TIMED_OUT)"]
+      },
+      "followups": ["dbx.run"],
+      "runbook": "docs/runbooks/databricks.md"
+    },
+    {
+      "id": "copy-network",
+      "category": "copy.network",
+      "priority": 62,
+      "when": {
+        "message": [
+          "(?i)a transport-level error",
+          "(?i)forcibly closed|connection (was )?reset",
+          "(?i)timeout expired|connection timeout",
+          "(?i)SqlFailedToConnect",
+          "(?i)self-hosted integration runtime.*(offline|disconnected)"
+        ]
+      },
+      "followups": ["adf.ir"],
+      "runbook": "docs/runbooks/copy-network.md"
+    },
+    {
+      "id": "copy-schema",
+      "category": "copy.schema",
+      "priority": 61,
+      "when": {
+        "message": ["(?i)TypeConversionFailure", "(?i)column .* does not exist", "(?i)mapping (error|failure)"]
+      },
+      "followups": ["adf.copy"],
+      "runbook": "docs/runbooks/copy-schema.md"
+    },
+    {
+      "id": "copy-source-http",
+      "category": "copy.source",
+      "priority": 60,
+      "when": {
+        "message": [
+          "(?i)RestSourceCallFailed|UserErrorFailedToReadHttpFile|HttpRequestFailed",
+          "(?i)\\b429\\b|too many requests",
+          "(?i)http.*\\b(4\\d\\d|5\\d\\d)\\b|\\b(4\\d\\d|5\\d\\d)\\b.*http"
+        ]
+      },
+      "followups": ["adf.copy"],
+      "runbook": "docs/runbooks/copy-source.md"
+    },
+    {
+      "id": "timeout",
+      "category": "timeout",
+      "priority": 55,
+      "when": {
+        "message": ["(?i)operation on target .* timed? ?out", "(?i)activity timed out|execution timeout|timed out"]
+      },
+      "runbook": "docs/runbooks/timeout.md"
+    },
+    {
+      "id": "dependency-name",
+      "category": "dependency",
+      "priority": 52,
+      "when": {
+        "activity": ["(?i)^(chk|check|dep|dependency|wait)"],
+        "activity_types": ["Lookup", "StoredProcedure", "Validation", "Wait", "Until", "Fail"]
+      },
+      "followups": ["adf.deps"],
+      "runbook": "docs/runbooks/dependency.md"
+    },
+    {
+      "id": "dependency-fail",
+      "category": "dependency",
+      "priority": 50,
+      "when": {
+        "activity_types": ["Fail", "Validation"],
+        "message": ["(?i)fail|validation|timeout|not ready|no rows|dependency"]
+      },
+      "followups": ["adf.deps"],
+      "runbook": "docs/runbooks/dependency.md"
+    }
+  ]
+}

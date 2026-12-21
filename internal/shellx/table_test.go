@@ -254,7 +254,7 @@ func TestRedact(t *testing.T) {
 		"amex 378282246310005":               "amex ****0005",
 		"mail alice.smith@example.com now":   "mail a***@example.com now",
 		"two b@x.org and c@y.co.uk":          "two b***@x.org and c***@y.co.uk",
-		"not a card 1234567890123456":        "not a card 1234567890123456", // fails Luhn
+		"not a card 1234567890123456":        "not a card ########", // fails Luhn, but a 16-digit run is masked anyway
 		"order 2026-12-19 03:12:44 id 12345": "order 2026-12-19 03:12:44 id 12345",
 		"short":                              "short",
 	} {

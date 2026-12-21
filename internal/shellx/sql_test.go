@@ -268,7 +268,15 @@ func TestEveryRecipeSQLPassesTheGuard(t *testing.T) {
 		}
 		args := []string{}
 		for _, p := range r.Params {
-			if p.Required {
+			if !p.Required {
+				continue
+			}
+			switch p.Kind {
+			case "keys":
+				args = append(args, "id")
+			case "col":
+				args = append(args, "load_ts")
+			default:
 				args = append(args, "dbo.orders")
 			}
 		}
