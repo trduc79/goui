@@ -84,27 +84,44 @@ func (r *Recorder) write(e Event) {
 	_, _ = r.f.Write(append(b, '\n'))
 }
 
-func (r *Recorder) snapshot(force bool) {
+// snapshot writes the current metrics when they changed (or force). It
+// reports whether it wrote.
+func (r *Recorder) snapshot(force bool) bool {
 	s := Stats.Snapshot()
 	key := fmt.Sprint(s.Counts, len(s.Phases))
 	for k, v := range s.Phases {
 		key += fmt.Sprint(k, v.N)
 	}
 	if !force && key == r.last {
-		return
+		return false
 	}
 	r.last = key
 	r.write(Event{T: time.Now(), Kind: "metrics", Snap: &s})
+	return true
 }
+
+// recordTick is how often the loop looks at the metrics and heartbeatEvery is
+// how often an unchanged record is rewritten anyway, so a portal can tell a
+// running but idle side from one that stopped. Variables for tests.
+var (
+	recordTick     = time.Second
+	heartbeatEvery = time.Minute
+)
 
 func (r *Recorder) loop() {
 	defer close(r.done)
-	tk := time.NewTicker(time.Second)
+	tk := time.NewTicker(recordTick)
 	defer tk.Stop()
+	lastWrite := time.Now()
 	for {
 		select {
 		case <-tk.C:
-			r.snapshot(false)
+			if r.snapshot(false) {
+				lastWrite = time.Now()
+			} else if time.Since(lastWrite) >= heartbeatEvery {
+				r.snapshot(true)
+				lastWrite = time.Now()
+			}
 		case <-r.stop:
 			return
 		}

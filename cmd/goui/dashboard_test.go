@@ -27,6 +27,14 @@ func TestPortalAlerts(t *testing.T) {
 	if as := portalAlerts(store, dir, "hub running"); len(as) != 0 {
 		t.Fatalf("alerts = %+v", as)
 	}
+	// A portal without a job store (the one inside `goui mcp -portal`) must
+	// not panic, and the non-Windows hub note is not an alert.
+	if as := portalAlerts(nil, dir, "hub running"); len(as) != 0 {
+		t.Fatalf("nil store alerts = %+v", as)
+	}
+	if as := portalAlerts(nil, dir, "hub is only available on Windows"); len(as) != 0 {
+		t.Fatalf("non-Windows hub alerts = %+v", as)
+	}
 
 	// A failed job from the last few minutes is an error.
 	if err := store.Append(jobstore.Record{ID: 4, Name: "slack read", State: jobs.Failed, Error: "window not found", Finished: time.Now()}); err != nil {
@@ -35,6 +43,19 @@ func TestPortalAlerts(t *testing.T) {
 	as := portalAlerts(store, dir, "hub running")
 	if len(as) != 1 || as[0].Level != "error" || !strings.Contains(as[0].Text, "window not found") {
 		t.Fatalf("alerts = %+v", as)
+	}
+
+	// The newest failure is chosen by finish time, not by append order.
+	mixed := jobstore.New(filepath.Join(home, "mixed"))
+	if err := mixed.Append(jobstore.Record{ID: 2, Name: "newer", State: jobs.Failed, Error: "new", Finished: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mixed.Append(jobstore.Record{ID: 1, Name: "older", State: jobs.Failed, Error: "old", Finished: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	as = portalAlerts(mixed, t.TempDir(), "hub running")
+	if len(as) != 1 || !strings.Contains(as[0].Text, "#2 newer") {
+		t.Fatalf("mixed alerts = %+v", as)
 	}
 
 	// An old failure is not worth a banner any more.
@@ -46,8 +67,8 @@ func TestPortalAlerts(t *testing.T) {
 		t.Fatalf("old failure alerts = %+v", as)
 	}
 
-	// A hub that is not running is a warning.
-	if as := portalAlerts(old, dir, "hub not running"); len(as) != 1 || as[0].Level != "warn" {
+	// A hub that is not running is only a note: it starts on demand.
+	if as := portalAlerts(old, dir, "hub not running"); len(as) != 1 || as[0].Level != "info" {
 		t.Fatalf("hub alerts = %+v", as)
 	}
 
