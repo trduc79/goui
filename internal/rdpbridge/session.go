@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,8 +48,20 @@ type Executor struct {
 
 	working     atomic.Int32 // commands executing now (not counting sending their results)
 	onWork      func(working bool)
+	workMu      sync.Mutex
 	taskTimeout time.Duration
 	maxParallel atomic.Int32
+}
+
+// notifyWork reports the current busy level to the work hook. Calls are
+// serialized and level-driven, so a late goroutine cannot report "idle" while
+// another command is running.
+func (e *Executor) notifyWork() {
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	if e.onWork != nil {
+		e.onWork(e.working.Load() > 0)
+	}
 }
 
 // SetMaxParallel bounds how many commands the helper runs at once. 1 is the
@@ -102,13 +115,11 @@ func (e *Executor) Register(op uint8, fn ExecFunc) {
 
 func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error) {
 	e.running.Add(1)
-	if e.working.Add(1) == 1 && e.onWork != nil {
-		e.onWork(true)
-	}
+	e.working.Add(1)
+	e.notifyWork()
 	defer func() {
-		if e.working.Add(-1) == 0 && e.onWork != nil {
-			e.onWork(false)
-		}
+		e.working.Add(-1)
+		e.notifyWork()
 		e.lastEnd.Store(time.Now().UnixNano())
 		e.running.Add(-1)
 	}()
@@ -130,6 +141,12 @@ func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error
 
 // --- helper side ---
 
+// execWait is one in-flight command that duplicate exec ids can wait on.
+type execWait struct {
+	done   chan struct{}
+	result []byte
+}
+
 // helperState dispatches execs idempotently and caches recent results.
 type helperState struct {
 	exec *Executor
@@ -137,34 +154,53 @@ type helperState struct {
 	mu       sync.Mutex
 	cache    map[uint32][]byte // exec id -> packed Result message
 	order    []uint32          // insertion order, for bounded eviction
-	inflight map[uint32]chan struct{}
+	inflight map[uint32]*execWait
 	cap      int
 }
 
 func newHelperState(exec *Executor) *helperState {
-	return &helperState{exec: exec, cache: map[uint32][]byte{}, inflight: map[uint32]chan struct{}{}, cap: 64}
+	return &helperState{exec: exec, cache: map[uint32][]byte{}, inflight: map[uint32]*execWait{}, cap: 64}
 }
 
 // handle runs an exec (or returns the cached result for a repeated id) and
 // returns the packed Result message to send back. Concurrent duplicates wait
-// for the first run instead of executing twice.
-func (h *helperState) handle(ctx context.Context, e Exec) []byte {
+// for the first run instead of executing twice, and a panic becomes an error
+// result rather than killing the helper.
+func (h *helperState) handle(ctx context.Context, e Exec) (packed []byte) {
 	h.mu.Lock()
 	if cached, ok := h.cache[e.ID]; ok {
 		h.mu.Unlock()
 		return cached
 	}
-	if wait, ok := h.inflight[e.ID]; ok {
+	if ew, ok := h.inflight[e.ID]; ok {
 		h.mu.Unlock()
-		<-wait
-		h.mu.Lock()
-		cached := h.cache[e.ID]
-		h.mu.Unlock()
-		return cached
+		select {
+		case <-ew.done:
+			return ew.result
+		case <-ctx.Done():
+			return Pack(Result{ID: e.ID, Data: []byte(ctx.Err().Error())}.Encode())
+		}
 	}
-	wait := make(chan struct{})
-	h.inflight[e.ID] = wait
+	ew := &execWait{done: make(chan struct{})}
+	h.inflight[e.ID] = ew
 	h.mu.Unlock()
+
+	defer func() {
+		if r := recover(); r != nil {
+			packed = Pack(Result{ID: e.ID, Data: []byte(fmt.Sprintf("panic: %v", r))}.Encode())
+		}
+		ew.result = packed
+		close(ew.done)
+		h.mu.Lock()
+		delete(h.inflight, e.ID)
+		h.cache[e.ID] = packed
+		h.order = append(h.order, e.ID)
+		for len(h.order) > h.cap {
+			delete(h.cache, h.order[0])
+			h.order = h.order[1:]
+		}
+		h.mu.Unlock()
+	}()
 
 	data, err := h.exec.run(ctx, e.Op, e.Arg)
 	res := Result{ID: e.ID, OK: err == nil}
@@ -173,19 +209,7 @@ func (h *helperState) handle(ctx context.Context, e Exec) []byte {
 	} else {
 		res.Data = data
 	}
-	packed := Pack(res.Encode())
-
-	h.mu.Lock()
-	delete(h.inflight, e.ID)
-	h.cache[e.ID] = packed
-	h.order = append(h.order, e.ID)
-	for len(h.order) > h.cap {
-		delete(h.cache, h.order[0])
-		h.order = h.order[1:]
-	}
-	close(wait)
-	h.mu.Unlock()
-	return packed
+	return Pack(res.Encode())
 }
 
 // HelperHandshake sends the opening Hello (assigning a random Token if info has
@@ -221,19 +245,95 @@ func HelperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (sid st
 // resultSendLimit bounds how long the helper keeps trying to deliver one result.
 const resultSendLimit = 60 * time.Second
 
+// execQueue is an unbounded FIFO between the read loop and the workers. It
+// keeps arrival order and never blocks the reader, so the loop can always hear
+// the host's goodbye.
+type execQueue struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	items  []Exec
+	closed bool
+}
+
+func newExecQueue() *execQueue {
+	q := &execQueue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *execQueue) push(e Exec) {
+	q.mu.Lock()
+	if !q.closed {
+		q.items = append(q.items, e)
+	}
+	q.mu.Unlock()
+	q.cond.Signal()
+}
+
+func (q *execQueue) pop() (Exec, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.items) == 0 && !q.closed {
+		q.cond.Wait()
+	}
+	if q.closed || len(q.items) == 0 {
+		return Exec{}, false
+	}
+	e := q.items[0]
+	q.items = q.items[1:]
+	return e, true
+}
+
+// close drops pending commands and wakes every worker.
+func (q *execQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.items = nil
+	q.mu.Unlock()
+	q.cond.Broadcast()
+}
+
 // HelperServe runs the command loop until ctx is done or the pipe fails,
-// dispatching each exec through the Executor and replying with a Result. Up to
-// Executor.MaxParallel commands run at once, and every result is sent from its
-// own goroutine, so this loop keeps reading - and can always hear the host's
-// goodbye - while commands run or results are on their way.
+// dispatching each exec through the Executor and replying with a Result.
+// Exactly Executor.MaxParallel workers drain an ordered queue, so commands run
+// concurrently but in arrival order per worker, and the read loop stays free to
+// hear the host's goodbye while commands run or results are on their way.
 func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 	h := newHelperState(exec)
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()
-	sem := make(chan struct{}, exec.MaxParallel())
+	queue := newExecQueue()
+	for i := 0; i < exec.MaxParallel(); i++ {
+		go func() {
+			for {
+				e, ok := queue.pop()
+				if !ok {
+					return
+				}
+				if execCtx.Err() != nil {
+					return // never start a command after bye/cancel
+				}
+				reply := h.handle(execCtx, e)
+				// Delivering the result can take seconds over the optical link.
+				// The idle time runs from when the host has received it, so the
+				// session counts as busy while it is sent, but only for a bounded
+				// time.
+				exec.running.Add(1)
+				sctx, cancel := context.WithTimeout(execCtx, resultSendLimit)
+				err := pipe.SendMessage(sctx, reply)
+				cancel()
+				exec.lastEnd.Store(time.Now().UnixNano())
+				exec.running.Add(-1)
+				if err != nil {
+					Logf("helper: result delivery failed: %v", err)
+				}
+			}
+		}()
+	}
 	for {
 		raw, err := pipe.ReceiveMessage(ctx)
 		if err != nil {
+			queue.close()
 			return err
 		}
 		msg, err := Unpack(raw)
@@ -242,6 +342,7 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		}
 		op, _ := OpcodeOf(msg)
 		if op == OpBye {
+			queue.close()
 			cancelExec() // the host has what it needs: stop running and sending
 			return ErrSessionBye
 		}
@@ -252,27 +353,7 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		if err != nil {
 			continue
 		}
-		go func(e Exec) {
-			select {
-			case sem <- struct{}{}:
-			case <-execCtx.Done():
-				return
-			}
-			defer func() { <-sem }()
-			reply := h.handle(execCtx, e)
-			// Delivering the result can take seconds over the optical link. The
-			// idle time runs from when the host has received it, so the session
-			// counts as busy while it is sent, but only for a bounded time.
-			exec.running.Add(1)
-			defer exec.running.Add(-1)
-			sctx, cancel := context.WithTimeout(execCtx, resultSendLimit)
-			defer cancel()
-			err := pipe.SendMessage(sctx, reply)
-			exec.lastEnd.Store(time.Now().UnixNano())
-			if err != nil {
-				Logf("helper: result delivery failed: %v", err)
-			}
-		}(e)
+		queue.push(e)
 	}
 }
 

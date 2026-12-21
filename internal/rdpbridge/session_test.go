@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,8 +241,8 @@ func TestHelperServeRunsCommandsInParallel(t *testing.T) {
 		}
 	}
 	close(release)
-	ids := map[uint32]bool{}
-	for len(ids) < 2 {
+	got := map[uint32]string{}
+	for len(got) < 2 {
 		raw, err := hostPipe.ReceiveMessage(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -254,7 +255,10 @@ func TestHelperServeRunsCommandsInParallel(t *testing.T) {
 		if !r.OK {
 			t.Fatalf("result %d not ok: %s", r.ID, r.Data)
 		}
-		ids[r.ID] = true
+		got[r.ID] = string(r.Data)
+	}
+	if got[1] != "done:a" || got[2] != "done:b" {
+		t.Fatalf("results = %v (a result was delivered for the wrong id)", got)
 	}
 	cancel()
 	<-done
@@ -316,6 +320,9 @@ func TestHelperIdempotentDispatchConcurrent(t *testing.T) {
 		}(i)
 	}
 	time.Sleep(100 * time.Millisecond) // let both callers reach handle
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("handler ran %d times while the first was still blocked, want 1", got)
+	}
 	close(block)
 	wg.Wait()
 	if got := atomic.LoadInt32(&calls); got != 1 {
@@ -323,5 +330,94 @@ func TestHelperIdempotentDispatchConcurrent(t *testing.T) {
 	}
 	if !bytes.Equal(outs[0], outs[1]) {
 		t.Fatal("duplicate callers got different results")
+	}
+}
+
+func TestHelperServePreservesArrivalOrder(t *testing.T) {
+	hostPipe, helperPipe := helperPipePair(t)
+	exec := NewExecutor() // sequential: order must be exactly arrival order
+	var mu sync.Mutex
+	var order []string
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) {
+		return nil, nil
+	})
+	exec.Register(ExecType, func(_ context.Context, arg string) ([]byte, error) {
+		mu.Lock()
+		order = append(order, arg)
+		mu.Unlock()
+		time.Sleep(time.Millisecond) // encourage reordering in a broken dispatcher
+		return nil, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HelperServe(ctx, helperPipe, exec) }()
+
+	const n = 50
+	for i := 0; i < n; i++ {
+		if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: uint32(i + 1), Op: ExecType, Arg: fmt.Sprint(i)}.Encode())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < n; i++ {
+		if _, err := hostPipe.ReceiveMessage(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	if len(got) != n {
+		t.Fatalf("ran %d commands, want %d", len(got), n)
+	}
+	for i, v := range got {
+		if v != fmt.Sprint(i) {
+			t.Fatalf("execution %d was command %q: arrival order not preserved (first reorder at %d)", i, v, i)
+		}
+	}
+	cancel()
+	<-done
+}
+
+func TestHelperServeNoRunAfterBye(t *testing.T) {
+	hostPipe, helperPipe := helperPipePair(t)
+	exec := NewExecutor()
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) {
+		started <- struct{}{}
+		<-release
+		return nil, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HelperServe(ctx, helperPipe, exec) }()
+
+	if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: 1, Op: ExecReadFile}.Encode())); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	for id := uint32(2); id <= 3; id++ {
+		if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: id, Op: ExecReadFile}.Encode())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := hostPipe.SendMessage(ctx, Pack([]byte{OpBye})); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrSessionBye) {
+			t.Fatalf("HelperServe returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("HelperServe did not return on goodbye")
+	}
+	close(release)
+	select {
+	case <-started:
+		t.Fatal("a queued command started after the goodbye")
+	case <-time.After(300 * time.Millisecond):
 	}
 }
