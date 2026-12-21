@@ -15,6 +15,7 @@ at the end.
 | `adf.why`: failure chain through Execute Pipeline, ForEach (grouped), IfCondition/Switch/Until, Fail dependency; skipped/cancelled never roots; depth limit; resource extraction | `internal/shellx/why.go` | `why_test.go` |
 | `adf.copy`: read/written rows, durations, IR, source/sink types and stores, mapping count, pre-copy script presence | `internal/shellx/copy.go` | `copy_test.go` |
 | `adf.failures`: top-level failures only, root cause, recovered runs, capped why walks | `internal/shellx/adf_failures.go` | `adf_failures_test.go` |
+| `adf.deps`: static check activities, what they read, dependsOn order, `waitOnCompletion`; with a run, the Lookup row/columns and the Fail message | `internal/shellx/deps.go` | `deps_test.go` |
 | SQL triage: `sql.pk`, `sql.dups`, `sql.refs`, `sql.fresh`, `ssis.errors`, `ssis.recent` | `internal/shellx/sql_recipes.go` | `sql_recipes_test.go` |
 
 Everything is read-only and goes through the existing families, allowlists,
@@ -53,6 +54,10 @@ guards and byte budgets. No new dependency was added.
 8. **`adf.failures` recovery** is "a later run of the same pipeline succeeded and
    is latest". The plan also distinguishes a rerun by `runGroupId`; the field is
    read but the check is the simpler one.
+9. **`adf.deps` stops at the checked thing.** It says what a check reads and
+   what the run saw, but mapping a control-table row or file path to the upstream
+   pipeline (and that pipeline's status today) needs the Map (R3). The Fail
+   dependency heuristic of `adf.why` applies here too.
 9. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
    `rules.json`: the recipes use the compiled-in defaults. The plan wants the
    file next to `goui.exe` (or a flag), which belongs with the helper flags in
@@ -68,4 +73,4 @@ guards and byte budgets. No new dependency was added.
 1. R0: collect the real shapes and messages; turn 20-30 real failures into rules
    and fixtures.
 2. Wire `rules.json` into the helper flags; add the `dbx` and `blob` families.
-3. `adf.deps`, then the map (R3), the watch (R4), the dashboard (R5).
+3. The map (R3), the watch (R4), the dashboard (R5).
