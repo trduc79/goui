@@ -88,5 +88,119 @@ func radarTools() []tool {
 				return runRemoteShell("adf", nil, []string{"why", id}, shellSecs(a))
 			},
 		},
+		{
+			Name:        "radar_today",
+			Description: "Today's Radar incidents from the Radar folder: open, acknowledged, recovered and resolved, worst impact first. Read-only. Commitment states come with the hub API.",
+			InputSchema: schema(map[string]any{
+				"day": desc(pStr, "Optional day, YYYY-MM-DD (default: every day in the log)."),
+			}),
+			run: func(a args) (any, error) {
+				dir := os.Getenv("GOUI_RADAR_DIR")
+				if dir == "" {
+					return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+				}
+				st, err := radar.OpenRead(dir)
+				if err != nil {
+					return nil, err
+				}
+				inc, err := radar.LoadIncidents(st)
+				if err != nil {
+					return nil, err
+				}
+				return inc.List(a.str("day")), nil
+			},
+		},
+		{
+			Name:        "radar_impact",
+			Description: "What a node affects: everything downstream of it in the map, plus the commitments that name one of those datasets.",
+			InputSchema: schema(map[string]any{
+				"node": desc(pStr, "A node key from radar_find."),
+			}, "node"),
+			run: func(a args) (any, error) {
+				s, err := radarSession()
+				if err != nil {
+					return nil, err
+				}
+				node := a.str("node")
+				down := append([]string{node}, s.Lineage(node, false, 0)...)
+				in := map[string]bool{}
+				for _, k := range down {
+					in[k] = true
+				}
+				var commits []radar.Commit
+				for _, c := range s.Commitments {
+					if in[c.DS] {
+						commits = append(commits, c)
+					}
+				}
+				return map[string]any{"downstream": down, "commitments": commits}, nil
+			},
+		},
+		{
+			Name:        "radar_ack",
+			Description: "Acknowledge an incident (a person is on it). Writes to the Radar folder; refused while the hub holds it.",
+			InputSchema: radarChangeSchema("incident", "text"),
+			run:         radarChange("ack"),
+		},
+		{
+			Name:        "radar_note",
+			Description: "Add a note to an incident. Writes to the Radar folder; refused while the hub holds it.",
+			InputSchema: radarChangeSchema("incident", "text"),
+			run:         radarChange("note"),
+		},
+		{
+			Name:        "radar_resolve",
+			Description: "Resolve an incident, with a note and an optional Jira key. Writes to the Radar folder; refused while the hub holds it.",
+			InputSchema: radarChangeSchema("incident", "text", "jira"),
+			run:         radarChange("resolve"),
+		},
+	}
+}
+
+// radarChangeSchema is the input of the incident write tools.
+func radarChangeSchema(required ...string) map[string]any {
+	return schema(map[string]any{
+		"incident": desc(pStr, "The incident id."),
+		"text":     desc(pStr, "What you did or found."),
+		"jira":     desc(pStr, "Optional Jira key (resolve)."),
+	}, required...)
+}
+
+// radarChange applies one operation through the hub lock, then the log.
+func radarChange(op string) func(a args) (any, error) {
+	return func(a args) (any, error) {
+		id := a.str("incident")
+		if id == "" {
+			return nil, fmt.Errorf("incident: give the id")
+		}
+		dir := os.Getenv("GOUI_RADAR_DIR")
+		if dir == "" {
+			return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+		}
+		st, err := radar.Open(dir) // the hub lock: never a write behind the hub's back
+		if err != nil {
+			return nil, fmt.Errorf("radar: %w", err)
+		}
+		defer st.Close()
+		in, err := radar.LoadIncidents(st)
+		if err != nil {
+			return nil, err
+		}
+		cur, ok := in.Get(id)
+		if !ok {
+			return nil, fmt.Errorf("no incident %q", id)
+		}
+		who := os.Getenv("USERNAME")
+		if who == "" {
+			who = "unknown"
+		}
+		next, err := radar.Transition(cur, op, who, a.str("text"), a.str("jira"), time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if _, err := radar.SaveIncident(st, time.Now(), next); err != nil {
+			return nil, err
+		}
+		return next, nil
 	}
 }
