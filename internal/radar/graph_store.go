@@ -165,6 +165,48 @@ func LoadGraph(s *Store) (*Graph, error) {
 	return g, nil
 }
 
+// SaveColumns appends the column nodes and typed edges to the map's column
+// logs, next to the dataset graph.
+func SaveColumns(s *Store, cg *ColumnGraph, at time.Time) error {
+	for _, c := range cg.Columns("") {
+		if _, err := s.Append("map-columns", at, c); err != nil {
+			return err
+		}
+	}
+	for _, e := range cg.Edges() {
+		if _, err := s.Append("map-column-edges", at, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LoadColumns rebuilds the column graph from its logs.
+func LoadColumns(s *Store) (*ColumnGraph, error) {
+	cg := NewColumnGraph()
+	if err := s.Replay("map-columns", func(line []byte) error {
+		var c Column
+		if err := json.Unmarshal(line, &c); err != nil {
+			return err
+		}
+		cg.AddColumn(c)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.Replay("map-column-edges", func(line []byte) error {
+		var e ColEdge
+		if err := json.Unmarshal(line, &e); err != nil {
+			return err
+		}
+		cg.AddEdge(e)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return cg, nil
+}
+
 // ScopeAt is a group's slice at a past time: the same rules as Scope, over the
 // edges that existed at t.
 func (g *Graph) ScopeAt(members []string, downstream bool, at time.Time) []string {

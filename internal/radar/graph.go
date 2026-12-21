@@ -136,6 +136,11 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 			old.Conf = n.Conf
 		}
 		for k, v := range n.Meta {
+			if n.Src == "pbi" {
+				// A refresh value must not go stale: replace the whole set.
+				old.Meta = n.Meta
+				break
+			}
 			if old.Meta == nil {
 				old.Meta = map[string]string{}
 			}

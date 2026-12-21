@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestColumnCopyMappings(t *testing.T) {
@@ -38,6 +39,26 @@ func TestDAXRefs(t *testing.T) {
 	}
 	if got := DAXRefs("now()"); len(got) != 0 {
 		t.Errorf("no refs expected: %v", got)
+	}
+}
+
+func TestColumnGraphPersists(t *testing.T) {
+	s, _ := openTemp(t)
+	cg := NewColumnGraph()
+	cg.CopyMappings("raw", "stg", []ColumnMapping{{Source: "a", Sink: "A"}}, "def", "high")
+	cg.AddMeasure("m", "Rev", "SUM(T[X])")
+	if err := SaveColumns(s, cg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	back, err := LoadColumns(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Columns("")) != len(cg.Columns("")) || len(back.Edges()) != len(cg.Edges()) {
+		t.Errorf("round trip: %d/%d columns, %d/%d edges", len(back.Columns("")), len(cg.Columns("")), len(back.Edges()), len(cg.Edges()))
+	}
+	if up := back.Upstream("stg:A", 0); fmt.Sprint(up) != "[raw:a]" {
+		t.Errorf("upstream = %v", up)
 	}
 }
 

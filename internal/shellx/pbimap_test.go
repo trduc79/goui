@@ -21,7 +21,7 @@ func TestMapPBI(t *testing.T) {
 			"/v1.0/myorg/groups/w1/datasets/d1/refreshSchedule": `{"enabled":true,"days":["Monday"],"times":["05:00"]}`,
 			"/v1.0/myorg/groups/w1/datasets/d1/refreshes":       `{"value":[{"endTime":"2026-12-21T05:12:00Z","status":"Completed"}]}`,
 			"/v1.0/myorg/groups/w1/reports":                     `{"value":[{"name":"Sales Daily","datasetId":"d1"}]}`,
-			"/v1.0/myorg/groups/w1/dashboards":                  `{"value":[{"displayName":"Exec KPIs"}]}`,
+			"/v1.0/myorg/groups/w1/dashboards":                  `{"value":[{"id":"db1","displayName":"Exec KPIs"}]}`,
 		}
 		if a, ok := answers[r.URL.Path]; ok {
 			w.Write([]byte(a))
@@ -58,7 +58,7 @@ func TestMapPBI(t *testing.T) {
 					t.Errorf("model meta lacks %q: %s", want, meta)
 				}
 			}
-		case "pbi:dashboard:Finance/Exec KPIs":
+		case "pbi:dashboard:Finance/db1":
 			dashboard = true
 		}
 	}

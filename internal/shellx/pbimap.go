@@ -208,9 +208,16 @@ func mapPBI(ctx context.Context, c *recipeCall) (*Table, error) {
 				if capMore(c, j, capItems) {
 					break
 				}
-				if n := str(d.vals["displayName"]); n != "" {
-					node("pbi:dashboard:"+wname+"/"+n, n, "dashboard", nil)
+				name, id := str(d.vals["displayName"]), str(d.vals["id"])
+				if name == "" {
+					continue
 				}
+				key := "pbi:dashboard:" + wname + "/" + id
+				if id == "" {
+					key = "pbi:dashboard:" + wname + "/" + name
+				}
+				node(key, name, "dashboard", nil)
+				edge("pbi:ws:"+wname, key, "serves") // so the dashboard is reachable in the graph
 			}
 		}
 	}

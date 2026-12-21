@@ -53,4 +53,10 @@ func TestIngest(t *testing.T) {
 	if n, ok := g.Node("pbi:model:x/Y"); !ok || n.Name != "Y" || n.Kind != "model" || n.Src != "pbi" || n.Meta["refresh_status"] != "Completed" {
 		t.Errorf("node = %+v", n)
 	}
+	// A PBI node's metadata is replaced, so a refresh value that is gone from
+	// the newest row cannot survive.
+	IngestObserved(g, []MapRow{{"from": "pbi:model:x/Y", "kind": "node", "name": "Y", "type": "model", "src": "pbi", "conf": "high", "meta": `{"schedule":"Monday"}`}}, at)
+	if n, _ := g.Node("pbi:model:x/Y"); n.Meta["refresh_status"] != "" || n.Meta["schedule"] != "Monday" {
+		t.Errorf("meta = %v", n.Meta)
+	}
 }
