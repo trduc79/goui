@@ -223,13 +223,12 @@ func cmdDisk(args []string) error {
 		fs.BoolVar(&force, "force", false, "allow -o inside a OneDrive, Dropbox or Google Drive folder")
 	}
 	var mb int64
-	var tries, block int
+	var tries int
 	var streams string
 	var through, keep bool
 	if sub == "bench" {
 		fs.Int64Var(&mb, "mb", 64, "megabytes written per throughput run")
 		fs.IntVar(&tries, "tries", 20, "tries per latency measurement")
-		fs.IntVar(&block, "block", 1<<20, "bytes per WriteFile for the one-file throughput")
 		fs.StringVar(&streams, "streams", "1,2,4", "files written at once, comma separated")
 		fs.BoolVar(&through, "through", true, "also measure FILE_FLAG_WRITE_THROUGH")
 		fs.BoolVar(&keep, "keep", false, "keep the test folder on the share")
@@ -249,10 +248,10 @@ func cmdDisk(args []string) error {
 			}
 			ns = append(ns, n)
 		}
-		if mb < 1 {
-			return errors.New("-mb must be at least 1")
+		if mb < 1 || tries < 1 {
+			return errors.New("-mb and -tries must be at least 1")
 		}
-		rep, err := disktalk.RunBench(disktalk.BenchConfig{Dir: dir, Size: mb << 20, Tries: tries, Block: block,
+		rep, err := disktalk.RunBench(disktalk.BenchConfig{Dir: dir, Size: mb << 20, Tries: tries,
 			Streams: ns, Through: through, Keep: keep})
 		if err != nil {
 			return err
