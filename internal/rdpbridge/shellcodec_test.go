@@ -441,6 +441,8 @@ func TestDiskCompactRoundTrip(t *testing.T) {
 		{shellreq.DiskReq{Op: shellreq.DiskExport, ID: 65535, Fmt: "text"}, 0},
 		{shellreq.DiskReq{Op: shellreq.DiskResend, ID: 7, Chunks: "18,20-22"}, 0},
 		{shellreq.DiskReq{Op: shellreq.DiskResend, ID: 7, Chunks: "0"}, 0},
+		{shellreq.DiskReq{Op: shellreq.DiskAck, ID: 7}, 3},
+		{shellreq.DiskReq{Op: shellreq.DiskAck, ID: 7, Upto: 12}, 3},
 		{shellreq.DiskReq{Op: shellreq.DiskCancel, ID: 7}, 2},
 		{shellreq.DiskReq{Op: shellreq.DiskResume, ID: 7}, 0},
 	}
@@ -501,6 +503,7 @@ func TestDiskExpandRejectsGarbage(t *testing.T) {
 		{3, 7, 9},       // unknown fmt code
 		{4, 7, 1, 5},    // a range promises a length
 		{4, 7, 1, 5, 0}, // a zero length range
+		{7, 7},         // ack promises an upto
 		{2, 0},                          // probe has no fields
 		{1, 0x80, 0x80, 0x80, 0x80, 0x10}, // a job number that would wrap
 	} {

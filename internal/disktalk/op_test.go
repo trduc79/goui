@@ -71,6 +71,15 @@ func TestHandlerExportStatusAndControl(t *testing.T) {
 	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskResend, ID: 5, Chunks: "99"}); err == nil {
 		t.Error("resend of a missing chunk")
 	}
+	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskAck, ID: 5, Upto: 0}); err != nil {
+		t.Errorf("ack: %v", err)
+	}
+	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskAck, ID: 99, Upto: 0}); err == nil {
+		t.Error("ack of a missing transfer")
+	}
+	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskAck, ID: 5, Upto: -1}); err == nil {
+		t.Error("a negative ack accepted")
+	}
 	if m, err = call(shellreq.DiskReq{Op: shellreq.DiskCancel, ID: 5}); err != nil || m["xs"] != "cancel" {
 		t.Errorf("cancel: %v %v", m, err)
 	}

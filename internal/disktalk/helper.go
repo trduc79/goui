@@ -533,6 +533,38 @@ func (h *Helper) Resend(job int, idx []int) error {
 	return nil
 }
 
+// AckUpto applies an ack that came over the screen link instead of the ack file:
+// every chunk of the job's transfer up to upto (inclusive) is on the host. It
+// moves the sending window without waiting for the host's ack file.
+func (h *Helper) AckUpto(job, upto int) error {
+	if upto < 0 {
+		return fmt.Errorf("disk ack: %d is not a chunk index", upto)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.newestLocked(job)
+	if t == nil {
+		return fmt.Errorf("disk: job %d has no transfer", job)
+	}
+	if t.State == XCancel || t.State == XExpired {
+		return fmt.Errorf("disk: the transfer is %s", t.State)
+	}
+	now := h.cfg.Now()
+	h.lastAck = now
+	changed := false
+	for i := 0; i <= upto && i < len(t.Chunks); i++ {
+		if t.Chunks[i].State != CAcked {
+			t.Chunks[i].State, changed = CAcked, true
+		}
+	}
+	t.Progress = now
+	if changed {
+		h.save(t)
+	}
+	h.wake()
+	return nil
+}
+
 // Cancel stops a transfer and removes its staging.
 func (h *Helper) Cancel(job int) error {
 	h.mu.Lock()

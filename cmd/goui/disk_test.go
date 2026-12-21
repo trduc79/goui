@@ -20,6 +20,8 @@ func TestPlanDiskCalls(t *testing.T) {
 		{[]string{"export", "#7"}, `{"op":"export","id":7}`},
 		{[]string{"resend", "7", "18,20-22"}, `{"op":"resend","id":7,"chunks":"18,20-22"}`},
 		{[]string{"cancel", "7"}, `{"op":"cancel","id":7}`},
+		{[]string{"ack", "7", "12"}, `{"op":"ack","id":7,"upto":12}`},
+		{[]string{"ack", "7", "0"}, `{"op":"ack","id":7}`}, // upto 0 is the JSON default
 		{[]string{"probe"}, `{"op":"probe"}`},
 	}
 	for _, c := range cases {
@@ -32,7 +34,7 @@ func TestPlanDiskCalls(t *testing.T) {
 	if err != nil || call.arg != `{"op":"export","id":7,"fmt":"jsonl"}` {
 		t.Errorf("fmt: %q %v", call.arg, err)
 	}
-	for _, bad := range [][]string{nil, {"bogus"}, {"export"}, {"export", "x"}, {"resend", "7"}, {"status", "1", "2"}, {"probe", "1"}} {
+	for _, bad := range [][]string{nil, {"bogus"}, {"export"}, {"export", "x"}, {"resend", "7"}, {"ack", "7"}, {"ack", "7", "x"}, {"ack", "7", "-1"}, {"status", "1", "2"}, {"probe", "1"}} {
 		if _, err := planDiskCall(bad, shellCLI{}); err == nil {
 			t.Errorf("%v accepted", bad)
 		}

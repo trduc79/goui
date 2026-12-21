@@ -171,6 +171,7 @@ const (
 	DiskResend = "resend"
 	DiskCancel = "cancel"
 	DiskResume = "resume"
+	DiskAck    = "ack"
 )
 
 // DiskReq is one disk operation. ID is the job number.
@@ -179,4 +180,5 @@ type DiskReq struct {
 	ID     int    `json:"id,omitempty"`
 	Chunks string `json:"chunks,omitempty"` // resend: "18,20-22"
 	Fmt    string `json:"fmt,omitempty"`    // export: csv, jsonl or text
+	Upto   int    `json:"upto,omitempty"`   // ack: every chunk up to this index arrived
 }

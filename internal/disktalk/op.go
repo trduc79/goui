@@ -26,7 +26,7 @@ type JobData struct {
 // JobReader gives the disk path the stored results of jobs.
 type JobReader func(id int) (JobData, error)
 
-// Handler is the helper's op 0x2C: status, probe, export, resend, cancel, resume.
+// Handler is the helper's op 0x2C: status, probe, export, resend, cancel, resume, ack.
 func (h *Helper) Handler(jobs JobReader) func(ctx context.Context, arg string) ([]byte, error) {
 	return func(ctx context.Context, arg string) ([]byte, error) {
 		var req shellreq.DiskReq
@@ -105,6 +105,13 @@ func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 		if err := h.Resend(req.ID, idx); err != nil {
 			return nil, err
 		}
+	case shellreq.DiskAck:
+		if req.ID < 1 {
+			return nil, errors.New("disk ack: give the job number (goui remote disk ack <job> <upto>)")
+		}
+		if err := h.AckUpto(req.ID, req.Upto); err != nil {
+			return nil, err
+		}
 	case shellreq.DiskCancel:
 		if err := h.Cancel(req.ID); err != nil {
 			return nil, err
@@ -114,7 +121,7 @@ func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("disk: unknown operation %q (status, probe, export, resend, cancel, resume)", req.Op)
+		return nil, fmt.Errorf("disk: unknown operation %q (status, probe, export, resend, cancel, resume, ack)", req.Op)
 	}
 	st, _ := h.Get(req.ID)
 	return marshalJSON(st)

@@ -29,6 +29,7 @@ goui remote job export 7 [-fmt csv|jsonl|text]   send the stored result of job 7
 goui remote disk status [7]                      drive health and transfers (rate, ETA)
 goui remote disk resend 7 18,20-22               write chunks again (a new attempt)
 goui remote disk cancel 7 | resume 7
+goui remote disk ack 7 12                        tell the helper chunks 0..12 arrived (frees its window now)
 goui disk ls                                     what the host has received
 goui disk get 7 -o pay.csv                       copy the result (a name ending .gz stays compressed)
 goui disk drop 7
@@ -125,7 +126,7 @@ the middle of a stream (no process left behind).
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
 ## MCP tools
-`goui_remote_disk` (status, probe, export of a finished job, resend, cancel, resume) and
+`goui_remote_disk` (status, probe, export of a finished job, resend, cancel, resume, ack) and
 `goui_disk_received` (list, get, drop on this machine) run the same `goui remote disk` and
 `goui disk` commands. They never return the data: `get` names the local gzip file and the model
 opens it with its own tools. The export tool needs `-disk` on the helper.
@@ -135,6 +136,6 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
   defaults above are estimates from the plan.
 - **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
   output); `-disk-raw`.
-- **D3** several streams, `-disk-yield`, `disk ack` over the screen link, the dashboard, the long run
+- **D3** several streams, `-disk-yield`, the dashboard, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).
