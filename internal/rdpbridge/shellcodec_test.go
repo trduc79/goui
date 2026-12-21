@@ -366,17 +366,146 @@ func TestChangedFlagCompactRoundTrip(t *testing.T) {
 	}
 }
 
-// The disk form of a query has options the compact block cannot hold; the call must
-// then travel in its JSON form and arrive unchanged.
-func TestSQLToDiskTravelsAsJSON(t *testing.T) {
+// The disk form of a query rides in the extended options byte: the as byte that
+// carries the extension flag and the extension itself, two bytes in all.
+func TestSQLToDiskCompact(t *testing.T) {
+	base := mustJSON(t, shellreq.SQLReq{Host: "rpt", Query: "SELECT 1"})
 	req := shellreq.SQLReq{Host: "rpt", Query: "SELECT 1", Opts: shellreq.Opts{To: shellreq.ToDisk, Fmt: "jsonl"}}
 	arg := mustJSON(t, req)
-	if _, ok := encodeSQL(arg); ok {
-		t.Fatal("the compact form dropped the disk options")
+	b0, ok0 := encodeSQL(base)
+	b, ok := encodeSQL(arg)
+	if !ok0 || !ok {
+		t.Fatal("not compact")
+	}
+	if len(b) != len(b0)+2 {
+		t.Errorf("the disk options cost %d bytes, want 2", len(b)-len(b0))
+	}
+	back, err := decodeSQL(b)
+	if err != nil || !sameShellArg(ExecSQL, arg, back) {
+		t.Errorf("round trip: %s -> %s (%v)", arg, back, err)
 	}
 	ex := Exec{ID: 9, Op: ExecSQL, Arg: arg}
 	got, err := DecodeExec(ex.Encode())
 	if err != nil || !sameShellArg(ExecSQL, got.Arg, arg) {
-		t.Errorf("round trip: %+v %v", got, err)
+		t.Errorf("exec round trip: %+v %v", got, err)
+	}
+}
+
+func TestExtendedOptionsRoundTrip(t *testing.T) {
+	opts := []shellreq.Opts{
+		{To: shellreq.ToDisk},
+		{To: shellreq.ToDisk, Fmt: "csv"},
+		{To: shellreq.ToDisk, Fmt: "jsonl"},
+		{To: shellreq.ToDisk, Fmt: "text"},
+		{Fmt: "jsonl"},
+		{To: shellreq.ToDisk, Fmt: "jsonl", Changed: true, As: shellreq.AsTable, Wait: 20, MaxRows: 5},
+	}
+	for _, o := range opts {
+		for _, tc := range []struct {
+			op  uint8
+			arg string
+		}{
+			{ExecSQL, mustJSON(t, shellreq.SQLReq{Host: "rpt", Query: "SELECT 1", Opts: o})},
+			{ExecAz, mustJSON(t, shellreq.AzReq{Args: []string{"group", "list"}, Opts: o})},
+			{ExecRecipe, mustJSON(t, shellreq.RecipeReq{Name: "adf.runs", Args: []string{"since=1h"}, Opts: o})},
+			{ExecJob, mustJSON(t, shellreq.JobReq{Op: shellreq.JobGet, ID: 7, Opts: o})},
+		} {
+			back, err := expandArg(tc.op, mustCompact(t, tc.op, tc.arg))
+			if err != nil || !sameArg(tc.op, back, tc.arg) {
+				t.Errorf("op %#x, options %+v: %s -> %s (%v)", tc.op, o, tc.arg, back, err)
+			}
+		}
+	}
+}
+
+// mustCompact is compactArg with the "it must be shorter" check.
+func mustCompact(t *testing.T, op uint8, arg string) []byte {
+	t.Helper()
+	b, ok := compactArg(op, arg)
+	if !ok {
+		t.Fatalf("op %#x: no compact form for %s", op, arg)
+	}
+	return b
+}
+
+func TestDiskCompactRoundTrip(t *testing.T) {
+	cases := []struct {
+		req shellreq.DiskReq
+		max int // wanted compact size, 0 = only "shorter than JSON"
+	}{
+		{shellreq.DiskReq{Op: shellreq.DiskStatus}, 2},
+		{shellreq.DiskReq{Op: shellreq.DiskStatus, ID: 7}, 2},
+		{shellreq.DiskReq{Op: shellreq.DiskProbe}, 1},
+		{shellreq.DiskReq{Op: shellreq.DiskExport, ID: 7}, 3},
+		{shellreq.DiskReq{Op: shellreq.DiskExport, ID: 7, Fmt: "jsonl"}, 3},
+		{shellreq.DiskReq{Op: shellreq.DiskExport, ID: 65535, Fmt: "text"}, 0},
+		{shellreq.DiskReq{Op: shellreq.DiskResend, ID: 7, Chunks: "18,20-22"}, 0},
+		{shellreq.DiskReq{Op: shellreq.DiskResend, ID: 7, Chunks: "0"}, 0},
+		{shellreq.DiskReq{Op: shellreq.DiskCancel, ID: 7}, 2},
+		{shellreq.DiskReq{Op: shellreq.DiskResume, ID: 7}, 0},
+	}
+	for _, tc := range cases {
+		arg := mustJSON(t, tc.req)
+		b, ok := compactArg(ExecDisk, arg)
+		if !ok {
+			t.Errorf("no compact form for %s", arg)
+			continue
+		}
+		back, err := expandArg(ExecDisk, b)
+		if err != nil || !sameArg(ExecDisk, back, arg) {
+			t.Errorf("round trip of %s gave %s, %v", arg, back, err)
+		}
+		if len(b) >= len(arg) {
+			t.Errorf("compact form (%d) is not shorter than the JSON (%d): %s", len(b), len(arg), arg)
+		}
+		if tc.max > 0 && len(b) > tc.max {
+			t.Errorf("%s is %d bytes, want at most %d", arg, len(b), tc.max)
+		}
+		ex := Exec{ID: 3, Op: ExecDisk, Arg: arg}
+		got, err := DecodeExec(ex.Encode())
+		if err != nil || got.Op != ExecDisk || !sameShellArg(ExecDisk, got.Arg, arg) {
+			t.Errorf("exec round trip: %+v %v", got, err)
+		}
+		t.Logf("%3d -> %2d bytes  %s", len(arg), len(b), arg)
+	}
+}
+
+func TestDiskCompactFallsBack(t *testing.T) {
+	for _, arg := range []string{
+		`{"op":"drop"}`,
+		`{"op":"status","fmt":"csv"}`,
+		`{"op":"probe","id":1}`,
+		`{"op":"export","chunks":"1"}`,
+		`{"op":"export","fmt":"xml"}`,
+		`{"op":"resend","id":7,"chunks":"018"}`, // not canonical
+		`{"op":"resend","id":7,"chunks":"18, 20"}`,
+		`{"op":"resend","id":7,"chunks":"22-20"}`,
+		`{"op":"cancel"}`,
+		`{"op":"status","surprise":1}`,
+	} {
+		if _, ok := compactArg(ExecDisk, arg); ok {
+			t.Errorf("unexpected compact form for %s", arg)
+		}
+	}
+}
+
+func TestDiskExpandRejectsGarbage(t *testing.T) {
+	for _, b := range [][]byte{
+		nil,
+		{0},
+		{byte(len(diskSubs))},
+		{1},             // status promises an id
+		{3, 7},          // export promises a fmt byte
+		{3, 7, 9},       // unknown fmt code
+		{4, 7, 1, 5},    // a range promises a length
+		{4, 7, 1, 5, 0}, // a zero length range
+		{2, 0},          // probe has no fields
+	} {
+		if _, err := expandArg(ExecDisk, b); err == nil {
+			t.Errorf("expandArg accepted % x", b)
+		}
+	}
+	if !IsDiskOp(ExecDisk) {
+		t.Error("ExecDisk is not a disk op")
 	}
 }
