@@ -98,7 +98,7 @@ func radarMux(api *radar.API, token string) http.Handler {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Write(radarJS)
 	})
-	mux.Handle("GET /", radarPage(token))
+	mux.Handle("GET /{$}", radarPage(token))
 	return mux
 }
 

@@ -4,7 +4,42 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"goui/internal/radar"
 )
+
+// The hub's mux serves the page at the root and the API under /api/radar/
+// without a pattern conflict.
+func TestRadarMuxRoutes(t *testing.T) {
+	api, err := radar.NewAPI(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	mux := radarMux(api, "tok")
+	cases := []struct {
+		path  string
+		token bool
+		code  int
+	}{
+		{"/", false, 200},
+		{"/radar.js", false, 200},
+		{"/api/radar/health", true, 200},
+		{"/api/radar/health", false, 403},
+		{"/nope", false, 404},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest("GET", c.path, nil)
+		if c.token {
+			req.Header.Set("X-Radar-Token", "tok")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != c.code {
+			t.Errorf("%s (token %v) = %d, want %d", c.path, c.token, rec.Code, c.code)
+		}
+	}
+}
 
 func TestRadarPage(t *testing.T) {
 	h := radarPage("abc123")
