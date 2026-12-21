@@ -38,36 +38,62 @@ const (
 	EdgeTrigger = "trigger" // trigger -> container
 )
 
-// Edge is one link between two nodes.
+// Edge is one link between two nodes. Removed is a tombstone kept in the log:
+// a manual override says an inferred edge is wrong, and the replay must know.
 type Edge struct {
-	From  string    `json:"from"`
-	To    string    `json:"to"`
-	Kind  string    `json:"kind"`
-	Src   string    `json:"src,omitempty"`
-	Conf  string    `json:"conf,omitempty"`
-	First time.Time `json:"first_seen"`
-	Last  time.Time `json:"last_seen"`
+	From    string    `json:"from"`
+	To      string    `json:"to"`
+	Kind    string    `json:"kind"`
+	Src     string    `json:"src,omitempty"`
+	Conf    string    `json:"conf,omitempty"`
+	First   time.Time `json:"first_seen"`
+	Last    time.Time `json:"last_seen"`
+	Removed bool      `json:"removed,omitempty"`
 }
 
-// Graph holds the map in memory, indexed both ways.
+// Graph holds the map in memory, indexed both ways. It is not safe for
+// concurrent use: the hub is the one owner and serializes access (the dashboard,
+// CLI and MCP tools go through it). NewGraph is the normal constructor, but the
+// zero value works too.
 type Graph struct {
-	nodes map[string]*Node
-	edges map[string]*Edge
-	out   map[string]map[string]bool // node -> edge ids leaving it
-	in    map[string]map[string]bool // node -> edge ids entering it
+	nodes   map[string]*Node
+	edges   map[string]*Edge
+	out     map[string]map[string]bool // node -> edge ids leaving it
+	in      map[string]map[string]bool // node -> edge ids entering it
+	removed map[string]Edge            // tombstones by edge id
 }
 
 // NewGraph makes an empty graph.
 func NewGraph() *Graph {
 	return &Graph{
-		nodes: map[string]*Node{},
-		edges: map[string]*Edge{},
-		out:   map[string]map[string]bool{},
-		in:    map[string]map[string]bool{},
+		nodes:   map[string]*Node{},
+		edges:   map[string]*Edge{},
+		out:     map[string]map[string]bool{},
+		in:      map[string]map[string]bool{},
+		removed: map[string]Edge{},
 	}
 }
 
 func edgeID(from, kind, to string) string { return from + "\x00" + kind + "\x00" + to }
+
+// ensure makes the zero Graph usable.
+func (g *Graph) ensure() {
+	if g.nodes == nil {
+		g.nodes = map[string]*Node{}
+	}
+	if g.edges == nil {
+		g.edges = map[string]*Edge{}
+	}
+	if g.out == nil {
+		g.out = map[string]map[string]bool{}
+	}
+	if g.in == nil {
+		g.in = map[string]map[string]bool{}
+	}
+	if g.removed == nil {
+		g.removed = map[string]Edge{}
+	}
+}
 
 // UpsertNode adds a node or updates it: fields that are set replace the old
 // ones, first_seen stays, last_seen moves to at.
@@ -75,6 +101,7 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 	if n.Key == "" {
 		return
 	}
+	g.ensure()
 	if old, ok := g.nodes[n.Key]; ok {
 		if n.Name != "" {
 			old.Name = n.Name
@@ -97,7 +124,9 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 		if n.Conf != "" {
 			old.Conf = n.Conf
 		}
-		old.Last = at
+		if at.After(old.Last) {
+			old.Last = at // a replayed older record never moves last_seen back
+		}
 		return
 	}
 	n.First, n.Last = at, at
@@ -106,11 +135,14 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 }
 
 // AddEdge adds an edge or moves its last_seen. The same from/kind/to is one edge.
+// It does not create the endpoint nodes: the harvester owns node creation.
 func (g *Graph) AddEdge(e Edge, at time.Time) {
 	if e.From == "" || e.To == "" || e.Kind == "" {
 		return
 	}
+	g.ensure()
 	id := edgeID(e.From, e.Kind, e.To)
+	delete(g.removed, id) // an explicit re-add wins over an older tombstone
 	if old, ok := g.edges[id]; ok {
 		if e.Src != "" {
 			old.Src = e.Src
@@ -118,7 +150,9 @@ func (g *Graph) AddEdge(e Edge, at time.Time) {
 		if e.Conf != "" {
 			old.Conf = e.Conf
 		}
-		old.Last = at
+		if at.After(old.Last) {
+			old.Last = at
+		}
 		return
 	}
 	e.First, e.Last = at, at
@@ -135,16 +169,60 @@ func (g *Graph) AddEdge(e Edge, at time.Time) {
 }
 
 // RemoveEdge deletes one edge (a manual override that says an inferred edge is
-// wrong). It reports whether the edge was there.
-func (g *Graph) RemoveEdge(from, kind, to string) bool {
+// wrong) and keeps a tombstone so the removal survives a restart. The optional
+// time is when it was removed (default: the edge's last_seen). It reports
+// whether the edge was there.
+func (g *Graph) RemoveEdge(from, kind, to string, at ...time.Time) bool {
 	id := edgeID(from, kind, to)
-	if _, ok := g.edges[id]; !ok {
+	e, ok := g.edges[id]
+	if !ok {
 		return false
 	}
-	delete(g.edges, id)
-	delete(g.out[from], id)
-	delete(g.in[to], id)
+	when := e.Last
+	if len(at) > 0 {
+		when = at[0]
+	}
+	tomb := *e
+	tomb.Removed, tomb.Last = true, when
+	g.putTombstone(tomb)
 	return true
+}
+
+// putTombstone records a removed edge, whether or not it is still live. The
+// replay of a log uses it directly: a tombstone is saved even when the edge it
+// removes was already gone.
+func (g *Graph) putTombstone(e Edge) {
+	g.ensure()
+	id := edgeID(e.From, e.Kind, e.To)
+	e.Removed = true
+	g.removed[id] = e
+	delete(g.edges, id)
+	delete(g.out[e.From], id)
+	delete(g.in[e.To], id)
+	if len(g.out[e.From]) == 0 {
+		delete(g.out, e.From)
+	}
+	if len(g.in[e.To]) == 0 {
+		delete(g.in, e.To)
+	}
+}
+
+// Tombstones lists the removed edges, sorted, so they can be saved.
+func (g *Graph) Tombstones() []Edge {
+	out := make([]Edge, 0, len(g.removed))
+	for _, e := range g.removed {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].From != out[j].From {
+			return out[i].From < out[j].From
+		}
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].To < out[j].To
+	})
+	return out
 }
 
 // Node returns a copy of one node.
@@ -185,22 +263,50 @@ func (g *Graph) Edges() []Edge {
 }
 
 // Upstream is everything that feeds key, back to the sources (depth 0 = all).
-func (g *Graph) Upstream(key string, depth int) []string { return g.walk(key, g.in, true, depth) }
+func (g *Graph) Upstream(key string, depth int) []string { return g.walk(key, g.in, true, depth, nil) }
 
 // Downstream is everything key feeds (depth 0 = all).
-func (g *Graph) Downstream(key string, depth int) []string { return g.walk(key, g.out, false, depth) }
+func (g *Graph) Downstream(key string, depth int) []string {
+	return g.walk(key, g.out, false, depth, nil)
+}
 
-// walk goes breadth first over one direction, without the start node.
-func (g *Graph) walk(start string, idx map[string]map[string]bool, back bool, depth int) []string {
+// UpstreamAt and DownstreamAt use the map as it was at t: an edge that was
+// first seen after t does not count.
+func (g *Graph) UpstreamAt(key string, depth int, at time.Time) []string {
+	return g.walk(key, g.in, true, depth, seenBy(at))
+}
+
+// DownstreamAt is Downstream at a past time.
+func (g *Graph) DownstreamAt(key string, depth int, at time.Time) []string {
+	return g.walk(key, g.out, false, depth, seenBy(at))
+}
+
+func seenBy(at time.Time) func(*Edge) bool {
+	return func(e *Edge) bool {
+		if !e.First.IsZero() && e.First.After(at) {
+			return false
+		}
+		// last_seen is the last time the edge was confirmed: after it, the map
+		// may no longer have it. A zero time means unknown.
+		if !e.Last.IsZero() && e.Last.Before(at) {
+			return false
+		}
+		return true
+	}
+}
+
+// walk goes breadth first over one direction, without the start node. A depth
+// of 0 or less means no limit. keep, when set, filters the edges.
+func (g *Graph) walk(start string, idx map[string]map[string]bool, back bool, depth int, keep func(*Edge) bool) []string {
 	seen := map[string]bool{start: true}
 	var out []string
 	level := []string{start}
-	for d := 1; depth == 0 || d <= depth; d++ {
+	for d := 1; depth <= 0 || d <= depth; d++ {
 		var next []string
 		for _, k := range level {
 			for id := range idx[k] {
 				e := g.edges[id]
-				if e == nil {
+				if e == nil || (keep != nil && !keep(e)) {
 					continue
 				}
 				n := e.To
@@ -231,17 +337,14 @@ func (g *Graph) Scope(members []string, downstream bool) []string {
 	for _, m := range members {
 		seen[m] = true
 	}
-	work := append([]string(nil), members...)
 	if downstream {
 		for _, m := range members {
 			for _, d := range g.Downstream(m, 0) {
-				if !seen[d] {
-					seen[d], work = true, append(work, d)
-				}
+				seen[d] = true
 			}
 		}
 	}
-	for _, u := range g.allUpstream(work) {
+	for _, u := range g.allUpstream(members) {
 		seen[u] = true
 	}
 	out := make([]string, 0, len(seen))

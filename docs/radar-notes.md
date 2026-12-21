@@ -62,10 +62,16 @@ guards and byte budgets. No new dependency was added.
    what the run saw, but mapping a control-table row or file path to the upstream
    pipeline (and that pipeline's status today) needs the Map (R3). The Fail
    dependency heuristic of `adf.why` applies here too.
-10. **The host store and cadence inference are in place.** The graph store,
-    timing model, state engine and commitments (R3) are not on top of them yet.
-    The hub lock is `LockFileEx` on Windows (released by the system on a crash)
-    and `flock` elsewhere.
+10. **The host store, cadence inference, state at T and the graph store are in
+    place.** The timing model, commitments and the hub API on top of them (R3)
+    are not. The hub lock is `LockFileEx` on Windows (released by the system on a
+    crash) and `flock` elsewhere. The map's logs use the store's monthly
+    `map-nodes`/`map-edges` kinds instead of the plan's flat `map\nodes.jsonl`:
+    every save appends the whole graph, so a snapshot and delta appends are
+    needed before the logs grow (a review finding), and a crash between the two
+    kinds' appends can leave the snapshot positions inconsistent. A manually
+    removed edge is a tombstone that survives a restart, but time travel treats
+    it as gone at every T (it is not drawn before its removal).
 11. **Holidays are not in the business-day count yet.** `bday` counts Mon-Fri;
     the holiday calendar (`holidays.json`) is a later step. The state engine
     also has no `running` state (that needs the run history) and no "as known
