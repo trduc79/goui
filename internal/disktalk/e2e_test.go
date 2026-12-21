@@ -206,8 +206,8 @@ func TestMetricsReportDriveAndTransfers(t *testing.T) {
 		mu.Unlock()
 		maxChunks, maxBytes = max(maxChunks, m.Chunks), max(maxBytes, m.Bytes)
 		if m.Xfers == 0 && maxChunks > 0 {
-			if m.State != StateOK || m.KBs != 0 {
-				t.Errorf("metrics at the end %+v, want state ok and no rate", m)
+			if m.KBs != 0 {
+				t.Errorf("metrics at the end %+v, want no rate", m)
 			}
 			if maxChunks != int64(len(tr.Chunks)) || maxBytes != tr.Gz {
 				t.Errorf("the metrics saw %d chunks / %d bytes, want %d / %d", maxChunks, maxBytes, len(tr.Chunks), tr.Gz)

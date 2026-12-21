@@ -125,6 +125,9 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	default:
 		return nil, fmt.Errorf("ps: -as must be text, table or json, not %q", as)
 	}
+	if req.To != "" && req.To != shellreq.ToDisk {
+		return nil, fmt.Errorf("ps: -to must be %q, not %q", shellreq.ToDisk, shorten(req.To, 12))
+	}
 	ent.ScriptSHA = sha(req.Script)
 	if req.Keep && s.cfg.ScriptCache > 0 {
 		s.scripts.put(shellreq.ScriptHash(req.Script), req.Script, s.cfg.ScriptCache)
@@ -152,6 +155,11 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	exe, err := findPS(s.cfg.PSExe, s.cfg.UsePwsh)
 	if err != nil {
 		return nil, err
+	}
+	// A table or text result for the disk path is streamed as it is printed; the
+	// JSON form is captured first (it is one document, not lines).
+	if req.To != "" && as != shellreq.AsJSON {
+		return s.psToDisk(ctx, req, as, exe, env, ent, t0)
 	}
 	content := buildPS(req.Script, as, s.cfg.PSCLM)
 	res, err := s.runPS(ctx, exe, content, env)
@@ -181,9 +189,6 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	var out any
 	switch as {
 	case shellreq.AsText:
-		if req.To != "" {
-			return nil, errors.New("ps: a result sent to the disk must be a table (as=table or as=json)")
-		}
 		out = buildTextReply(string(res.Stdout), cfg)
 		if res.Truncated {
 			tr := out.(textReply)
