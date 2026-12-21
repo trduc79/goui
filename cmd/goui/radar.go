@@ -2,19 +2,29 @@ package main
 
 import (
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"html"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"goui/internal/radar"
 )
+
+//go:embed radar.html
+var radarHTML []byte
+
+//go:embed radar.js
+var radarJS []byte
 
 // cmdRadar: the Radar hub. `serve` runs the one-writer JSON API the dashboard,
 // the CLI and the MCP tools use.
@@ -47,7 +57,7 @@ func cmdRadar(args []string) error {
 		return err
 	}
 	defer api.Close()
-	srv := &http.Server{Addr: *addr, Handler: api.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token), ReadHeaderTimeout: 5 * time.Second}
 	fmt.Printf("radar: serving %s on http://%s (token %s)\n", *dir, *addr, *token)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -64,4 +74,28 @@ func randomToken() string {
 	b := make([]byte, 16)
 	rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// radarMux serves the API and the dashboard page on one localhost origin.
+func radarMux(api *radar.API, token string) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/api/radar/", api.Handler())
+	mux.HandleFunc("GET /radar.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(radarJS)
+	})
+	mux.Handle("GET /", radarPage(token))
+	return mux
+}
+
+// radarPage is the dashboard HTML with the token for the API calls, under a
+// strict CSP (this origin only).
+func radarPage(token string) http.Handler {
+	page := strings.Replace(string(radarHTML), "__TOKEN__", html.EscapeString(token), 1)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
+		io.WriteString(w, page)
+	})
 }
