@@ -1,0 +1,154 @@
+package radar
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The triage loop (docs/plan-radar.md 7.3, 7.5): a watch tick finds a failure,
+// the helper walks it (adf.why), and this turns the packet into an incident and,
+// through the commitments, into alerts. One cause is one incident and one alert,
+// never one per affected dataset.
+//
+// The loop is deterministic and testable: Apply takes a packet and a time, and
+// the caller appends the incident and the alerts to the store.
+
+// TriagePacket is what one failure walk found (the compact part of adf.why).
+type TriagePacket struct {
+	Run      string    `json:"run"`
+	Pipeline string    `json:"pipeline,omitempty"`
+	At       time.Time `json:"at"`
+	Category string    `json:"cat,omitempty"`
+	Sig      string    `json:"sig,omitempty"`
+	Root     string    `json:"root,omitempty"`
+	Dataset  string    `json:"dataset,omitempty"` // the failed leaf's output store
+	Message  string    `json:"msg,omitempty"`
+}
+
+// Alert is one raised alert. Key is (commitment, period, kind): the same key
+// never fires twice.
+type Alert struct {
+	Key      string    `json:"key"`
+	Kind     string    `json:"kind"` // at-risk, missed, landed, blind
+	Commit   string    `json:"commitment"`
+	Period   string    `json:"period,omitempty"`
+	Tier     string    `json:"tier,omitempty"`
+	Incident string    `json:"incident,omitempty"`
+	Text     string    `json:"text"`
+	At       time.Time `json:"at"`
+}
+
+// Triage is the loop's state: the incidents, the commitments, the map (to know
+// what a failure affects) and the alert keys already raised in this process.
+type Triage struct {
+	Incidents   *Incidents
+	Commitments []Commit
+	Graph       *Graph
+	raised      map[string]bool
+}
+
+// NewTriage makes a loop over an incident set.
+func NewTriage(inc *Incidents, commits []Commit, g *Graph) *Triage {
+	return &Triage{Incidents: inc, Commitments: commits, Graph: g, raised: map[string]bool{}}
+}
+
+// Raised reports whether an alert key was already fired in this process.
+func (t *Triage) Raised(key string) bool { return t.raised[key] }
+
+func tierWeight(tier string) float64 {
+	switch tier {
+	case "critical":
+		return 3
+	case "important":
+		return 2
+	}
+	return 1
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Apply folds one packet into its incident and returns the new alerts. It does
+// not write to the store: the caller saves the incident and the alerts.
+func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incident, []Alert) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	at := p.At
+	if at.IsZero() {
+		at = now
+	}
+	day := at.In(loc).Format("2006-01-02")
+	id := p.Sig + "-" + day
+	if p.Sig == "" {
+		id = "run-" + p.Run
+	}
+	inc, ok := t.Incidents.Get(id)
+	if !ok {
+		inc = Incident{ID: id, Day: day, State: IncOpen, First: at}
+	}
+	inc.Last = now
+	if p.Sig != "" {
+		inc.Sig = p.Sig
+	}
+	if p.Category != "" {
+		inc.Category = p.Category
+	}
+	if p.Root != "" {
+		inc.Root = p.Root
+	}
+	if p.Run != "" && !contains(inc.Members, p.Run) {
+		inc.Members = append(inc.Members, p.Run)
+	}
+
+	affected := map[string]bool{p.Dataset: true}
+	if p.Dataset != "" && t.Graph != nil {
+		for _, d := range t.Graph.Downstream(p.Dataset, 0) {
+			affected[d] = true
+		}
+	}
+	impact := 0.0
+	var alerts []Alert
+	for _, c := range t.Commitments {
+		if !affected[c.DS] {
+			continue
+		}
+		impact += tierWeight(c.Tier)
+		kind := "at-risk"
+		grace := time.Duration(0)
+		if c.Grace != "" {
+			grace, _ = time.ParseDuration(c.Grace)
+		}
+		if due, ok := c.DueOn(now, loc); ok && !now.Before(due.Add(grace)) {
+			kind = "missed"
+		}
+		period := c.requiredPeriod(now, loc)
+		key := c.ID + "|" + period + "|" + kind
+		if t.raised[key] {
+			continue
+		}
+		t.raised[key] = true
+		text := fmt.Sprintf("%s · %s due %s · cause: %s failure (#%s)", strings.ToUpper(kind), c.DS, c.By, p.Category, inc.ID)
+		alerts = append(alerts, Alert{Key: key, Kind: kind, Commit: c.ID, Period: period, Tier: c.Tier, Incident: inc.ID, Text: text, At: now})
+	}
+	inc.Impact = impact
+	t.Incidents.Put(inc)
+	return inc, alerts
+}
+
+// SaveAlerts appends the alerts to the store's alert log.
+func SaveAlerts(s *Store, at time.Time, alerts []Alert) error {
+	for _, a := range alerts {
+		if _, err := s.Append("alerts", at, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
