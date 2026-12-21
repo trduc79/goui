@@ -55,6 +55,34 @@ async function load(tab) {
       tb.appendChild(tr);
     }
   }
+  if (tab === "review") {
+    const list = await api("/api/radar/suggestions?pending=1");
+    const box = $("#suggestions");
+    box.innerHTML = list.length
+      ? list
+          .map(
+            (s) => `<article class="card">
+        <h3>${esc(s.kind)} ${esc(s.id)} <small>${esc(s.conf || "")}</small></h3>
+        <p>${s.edge ? esc(s.edge.from + " → " + s.edge.to + " (" + s.edge.kind + ")") : ""}</p>
+        <p class="note">${esc(s.why)}</p>
+        <p><button data-decide="${esc(s.id)}:accept">Accept</button> <button data-decide="${esc(s.id)}:reject">Reject</button></p>
+      </article>`,
+          )
+          .join("")
+      : "<p>Nothing to review.</p>";
+    box.querySelectorAll("[data-decide]").forEach((b) => {
+      b.onclick = async () => {
+        const [id, op] = b.dataset.decide.split(":");
+        const reason = prompt(`Why ${op} ${id}?`) || "";
+        try {
+          await api("/api/radar/suggestions/" + encodeURIComponent(id) + "/" + op, { method: "POST", body: JSON.stringify({ reason }) });
+          load("review");
+        } catch (e) {
+          $("#status").textContent = e.message;
+        }
+      };
+    });
+  }
 }
 
 document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));

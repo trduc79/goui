@@ -29,6 +29,10 @@ func TestAPI(t *testing.T) {
 	if err := SaveGraph(st, g, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := SaveSuggestion(st, now, Suggestion{ID: "s1", Kind: "edge", Edge: &Edge{From: "a", To: "b", Kind: EdgeReads},
+		Why: "test", Src: "ai", Conf: "low", State: SugPending, At: now}); err != nil {
+		t.Fatal(err)
+	}
 	st.Close()
 
 	api, err := NewAPI(dir, "tok")
@@ -147,6 +151,24 @@ func TestAPI(t *testing.T) {
 		}
 	}
 
+	// A suggested edge is reviewed: accept puts it in the map and the audit.
+	if _, body := req("GET", "/api/radar/suggestions?pending=1", ""); !strings.Contains(body, `"id":"s1"`) {
+		t.Errorf("suggestions = %s", body)
+	}
+	if code, body := req("POST", "/api/radar/suggestions/s1/accept", `{"reason":"looks right","who":"me"}`); code != 200 || !strings.Contains(body, `"state":"accepted"`) {
+		t.Errorf("accept = %d %s", code, body)
+	}
+	if code, _ := req("POST", "/api/radar/suggestions/s1/accept", `{}`); code != 400 {
+		t.Errorf("accept twice = %d", code)
+	}
+	if code, _ := req("POST", "/api/radar/suggestions/nope/reject", `{}`); code != 404 {
+		t.Errorf("unknown suggestion = %d", code)
+	}
+	changes2, _ := os.ReadFile(filepath.Join(dir, "config", "changes.jsonl"))
+	if !strings.Contains(string(changes2), `"file":"suggestions.json"`) {
+		t.Errorf("the suggestion decision is not audited: %s", changes2)
+	}
+
 	// The incident changes are in the log, not only in memory.
 	api.Close()
 	st2, err := Open(dir)
@@ -161,5 +183,17 @@ func TestAPI(t *testing.T) {
 	got, ok := in.Get("12")
 	if !ok || got.State != IncAcked || len(got.Notes) != 10 {
 		t.Errorf("reloaded = %+v", got)
+	}
+	st3, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g3, err := LoadGraph(st3)
+	st3.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g3.edges[edgeID("a", EdgeReads, "b")]; !ok {
+		t.Error("the accepted edge is not in the map")
 	}
 }

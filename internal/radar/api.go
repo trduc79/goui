@@ -64,6 +64,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
+	mux.HandleFunc("GET /api/radar/suggestions", a.listSuggestions)
+	mux.HandleFunc("POST /api/radar/suggestions/{id}/{op}", a.changeSuggestion)
 	return a.guard(mux)
 }
 
@@ -264,6 +266,92 @@ func (a *API) putConfig(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Radar-Audit-Error", err.Error())
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+func (a *API) listSuggestions(w http.ResponseWriter, r *http.Request) {
+	list, err := LoadSuggestions(a.store)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	if r.URL.Query().Get("pending") == "1" {
+		kept := list[:0]
+		for _, sug := range list {
+			if sug.State == SugPending {
+				kept = append(kept, sug)
+			}
+		}
+		list = kept
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// changeSuggestion is POST /suggestions/{id}/{accept|reject}: a person decides,
+// and an accepted edge becomes part of the map (audited like a config change).
+func (a *API) changeSuggestion(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Reason string `json:"reason"`
+		Who    string `json:"who"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	id, op := r.PathValue("id"), r.PathValue("op")
+	if op != "accept" && op != "reject" {
+		fail(w, http.StatusBadRequest, "op is accept or reject, not %q", op)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	list, err := LoadSuggestions(a.store)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	var cur *Suggestion
+	for i := range list {
+		if list[i].ID == id {
+			cur = &list[i]
+			break
+		}
+	}
+	if cur == nil {
+		fail(w, http.StatusNotFound, "no suggestion %q", id)
+		return
+	}
+	if cur.State != SugPending {
+		fail(w, http.StatusBadRequest, "%s is already %s", id, cur.State)
+		return
+	}
+	old := *cur
+	now := time.Now()
+	if op == "accept" && cur.Edge != nil {
+		sess, err := OpenSession(a.store.Dir())
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "%v", err)
+			return
+		}
+		sess.Graph.AddEdge(*cur.Edge, now)
+		if err := SaveGraph(a.store, sess.Graph, now); err != nil {
+			fail(w, http.StatusInternalServerError, "saving the map: %v", err)
+			return
+		}
+	}
+	if op == "accept" {
+		cur.State = SugAccepted
+	} else {
+		cur.State = SugRejected
+	}
+	cur.At, cur.By, cur.Reason = now, userName(), body.Reason
+	if _, err := SaveSuggestion(a.store, now, *cur); err != nil {
+		fail(w, http.StatusInternalServerError, "saving the suggestion: %v", err)
+		return
+	}
+	if err := appendConfigChange(a.store.Dir(), userName(), "suggestions", body.Reason, body.Who, old, *cur); err != nil {
+		w.Header().Set("X-Radar-Audit-Error", err.Error())
+	}
+	writeJSON(w, http.StatusOK, *cur)
 }
 
 // validateConfigValue checks the typed value, not only that it is JSON.

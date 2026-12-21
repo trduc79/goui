@@ -28,7 +28,8 @@ import (
 type Store struct {
 	dir      string
 	lock     *fileLock
-	readOnly bool // a reader never truncates a torn line: the hub owns recovery
+	readOnly bool  // a reader never truncates a torn line: the hub owns recovery
+	skipped  int64 // bytes of an unterminated tail a reader skipped (reported, never cut)
 	mu       sync.Mutex
 }
 
@@ -197,6 +198,10 @@ func (s *Store) ReplayFrom(kind string, p Pos, fn func(line []byte) error) error
 	return nil
 }
 
+// SkippedTail is how many bytes of an unterminated tail a read-only replay
+// skipped. The hub recovers the torn line; a reader only reports it.
+func (s *Store) SkippedTail() int64 { return s.skipped }
+
 // LastPos is where the next append of a kind will go (the end of its last file).
 func (s *Store) LastPos(kind string) (Pos, error) {
 	files, err := s.Files(kind)
@@ -240,7 +245,9 @@ func (s *Store) replayFile(rel string, off int64, last bool, fn func([]byte) err
 				return fmt.Errorf("%s: a partial line at %d in a file that is not the last", rel, pos)
 			}
 			if s.readOnly {
-				// The hub is probably writing it right now: skip it, never cut it.
+				// The hub is probably writing it right now: skip it, count it,
+				// and never cut it.
+				s.skipped += int64(len(line))
 				return nil
 			}
 			return s.cutTorn(rel, pos, int64(len(line)))
