@@ -52,36 +52,52 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 
 func TestHubInputEarlyThenDelivered(t *testing.T) {
 	h := &hubServer{}
-	// Before a command runs, input is buffered.
-	if rep := h.handleInput(hubRequest{Data: "early"}); !rep.OK {
+	// Before a call runs, input is buffered per call token.
+	if rep := h.handleInput(hubRequest{Call: "t1", Data: "early1"}); !rep.OK {
 		t.Fatalf("early input: %+v", rep)
 	}
-	inCh := h.beginInput()
+	if rep := h.handleInput(hubRequest{Call: "t2", Data: "early2"}); !rep.OK {
+		t.Fatalf("early input: %+v", rep)
+	}
+	inCh := h.beginInput("t1")
 	select {
 	case item := <-inCh:
-		if item.data != "early" || item.eof {
+		if item.data != "early1" || item.eof {
 			t.Fatalf("flushed item = %+v", item)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("early input was not flushed")
 	}
-	// While it runs, input goes straight through.
-	if rep := h.handleInput(hubRequest{Data: "live"}); !rep.OK {
+	select {
+	case item := <-inCh:
+		t.Fatalf("another call's early input leaked in: %+v", item)
+	default:
+	}
+	// While t1 runs, input for t2 is refused rather than closing t1's stdin.
+	if rep := h.handleInput(hubRequest{Call: "t2", Data: "x"}); rep.OK {
+		t.Fatalf("input for another call accepted: %+v", rep)
+	}
+	if rep := h.handleInput(hubRequest{Call: "t1", Data: "live"}); !rep.OK {
 		t.Fatalf("live input: %+v", rep)
 	}
 	if item := <-inCh; item.data != "live" {
 		t.Fatalf("live item = %+v", item)
 	}
-	if rep := h.handleInput(hubRequest{EOF: true}); !rep.OK {
+	if rep := h.handleInput(hubRequest{Call: "t1", EOF: true}); !rep.OK {
 		t.Fatalf("eof: %+v", rep)
 	}
 	if item := <-inCh; !item.eof {
 		t.Fatalf("eof item = %+v", item)
 	}
-	h.endInput(inCh)
+	h.endInput("t1", inCh)
 	if _, ok := <-inCh; ok {
 		t.Fatal("input channel not closed")
 	}
+	inCh2 := h.beginInput("t2")
+	if item := <-inCh2; item.data != "early2" {
+		t.Fatalf("t2 early item = %+v", item)
+	}
+	h.endInput("t2", inCh2)
 }
 
 func TestHubInputPumpBuffersUntilID(t *testing.T) {
@@ -122,11 +138,11 @@ func TestHubInputPumpBuffersUntilID(t *testing.T) {
 func TestHubInputBufferFull(t *testing.T) {
 	h := &hubServer{}
 	for i := 0; i < inputQueueSize; i++ {
-		if rep := h.handleInput(hubRequest{Data: "x"}); !rep.OK {
+		if rep := h.handleInput(hubRequest{Call: "t1", Data: "x"}); !rep.OK {
 			t.Fatalf("input %d: %+v", i, rep)
 		}
 	}
-	if rep := h.handleInput(hubRequest{Data: "overflow"}); rep.OK {
+	if rep := h.handleInput(hubRequest{Call: "t1", Data: "overflow"}); rep.OK {
 		t.Fatal("overflow accepted")
 	}
 }

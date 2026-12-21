@@ -104,7 +104,9 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 	var inMu sync.Mutex
 	hasher := sha256.New()
 	lines := 0
+	writerDone := make(chan struct{})
 	go func() {
+		defer close(writerDone)
 		defer pw.Close()
 		for {
 			select {
@@ -125,6 +127,12 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 		}
 	}()
 	rep, err := s.ps(ctx, arg, &ent, t0, pr)
+	// Let the writer finish (or give up) so the audit counts every line.
+	_ = pr.Close()
+	select {
+	case <-writerDone:
+	case <-time.After(2 * time.Second):
+	}
 	inMu.Lock()
 	ent.StdinLines = lines
 	if lines > 0 {

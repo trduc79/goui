@@ -243,7 +243,14 @@ func registerShellOps(exec *rdpbridge.Executor) {
 		// ([Console]::In.ReadLine()). It has its own opcode so the jobbed path
 		// above stays the default for every normal ps call.
 		exec.RegisterStream(rdpbridge.ExecPSStream, func(ctx context.Context, arg string, stdin <-chan string) ([]byte, error) {
-			return shellSvc.PSStream(ctx, arg, stdin)
+			rdpbridge.Logf("op ps-stream: started")
+			res, err := shellSvc.PSStream(ctx, arg, stdin)
+			if err != nil {
+				rdpbridge.Logf("op ps-stream: failed")
+			} else {
+				rdpbridge.Logf("op ps-stream: ok, %d bytes", len(res))
+			}
+			return res, err
 		})
 	}
 	if cfg.Has("sql") {

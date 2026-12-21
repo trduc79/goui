@@ -588,6 +588,9 @@ func queueTools(q *queueState) []tool {
 					return nil, err
 				}
 				if a.boolean("eof") {
+					if a.has("input") {
+						return nil, errors.New("give input or eof, not both")
+					}
 					if err := j.CloseInput(); err != nil {
 						return nil, err
 					}

@@ -285,6 +285,12 @@ goui remote ps -stream -c "<script>"   # stdin lines readable with [Console]::In
 ```
 `-as text` (default) returns what a console would print; `table` returns objects
 as columns (the helper runs `ConvertTo-Csv`); `json` uses `ConvertTo-Json`.
+`-stream` serves stdin lines to the script (`[Console]::In.ReadLine()`); it
+needs the hub (it forwards stdin) and is rejected with `-direct`. Piped stdin is
+forwarded; with no piped stdin the remote stdin gets EOF at once, so a
+`ReadLine()` never blocks. The audit entry for a stream call records the stdin
+line count and a SHA-256 of the lines (`stdin_lines`, `stdin_sha256`) and uses
+the `script-stdin` verb.
 Parameters reach the script as `$P.name` through an environment variable, **never
 pasted into the script text**, so a value cannot inject code. Names are
 lower-case letters, digits and `_`. The script is run from a private temp file

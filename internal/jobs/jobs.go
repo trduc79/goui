@@ -200,8 +200,14 @@ func (j *Job) SendInput(data string) error {
 func (j *Job) CloseInput() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.state != Running || j.inClosed {
-		return fmt.Errorf("job %d is %s, not running with open input", j.id, j.state)
+	if j.state != Running {
+		return fmt.Errorf("job %d is %s, not running", j.id, j.state)
+	}
+	if !j.spec.InputSafe {
+		return fmt.Errorf("job %d does not accept input", j.id)
+	}
+	if j.inClosed {
+		return fmt.Errorf("job %d input is already closed", j.id)
 	}
 	j.closeInputLocked()
 	return nil

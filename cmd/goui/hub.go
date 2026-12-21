@@ -32,6 +32,7 @@ import (
 type hubRequest struct {
 	Cmd         string  `json:"cmd"` // call | status | stop | input
 	Auth        string  `json:"auth"`
+	Call        string  `json:"call,omitempty"` // per-call token: routes input to its command
 	Op          uint8   `json:"op,omitempty"`
 	Arg         string  `json:"arg,omitempty"`
 	Data        string  `json:"data,omitempty"` // input: stdin line
@@ -90,7 +91,8 @@ type hubServer struct {
 	// goroutines that carry input requests
 	inMu  sync.Mutex
 	inCh  chan execInput
-	early []execInput
+	call  string // token of the running call
+	early map[string][]execInput
 
 	// owned by the worker goroutine
 	scripts  scriptsSent
@@ -117,13 +119,16 @@ type inputSender interface {
 	SendInputEOF(ctx context.Context, id uint32) error
 }
 
-// handleInput routes a stdin line to the running command, or buffers it until
-// one starts. It never touches the session itself: only the pump does.
+// handleInput routes a stdin line to the call that owns it, or buffers it until
+// that call starts. It never touches the session itself: only the pump does.
 func (h *hubServer) handleInput(req hubRequest) hubReply {
 	item := execInput{data: req.Data, eof: req.EOF}
 	h.inMu.Lock()
 	defer h.inMu.Unlock()
 	if h.inCh != nil {
+		if req.Call == "" || req.Call != h.call {
+			return hubReply{Err: "no running command for this call id"}
+		}
 		select {
 		case h.inCh <- item:
 			return hubReply{OK: true}
@@ -131,31 +136,44 @@ func (h *hubServer) handleInput(req hubRequest) hubReply {
 			return hubReply{Err: "input buffer full"}
 		}
 	}
-	if len(h.early) >= inputQueueSize {
+	if h.early == nil {
+		h.early = map[string][]execInput{}
+	}
+	if len(h.early) > 64 { // drop stale buffers from failed calls
+		for k := range h.early {
+			if k != req.Call {
+				delete(h.early, k)
+			}
+		}
+	}
+	if len(h.early[req.Call]) >= inputQueueSize {
 		return hubReply{Err: "input buffer full"}
 	}
-	h.early = append(h.early, item)
+	h.early[req.Call] = append(h.early[req.Call], item)
 	return hubReply{OK: true}
 }
 
-// beginInput installs the stdin channel for a running call and flushes lines
-// that arrived early.
-func (h *hubServer) beginInput() chan execInput {
+// beginInput installs the stdin channel for the call identified by token and
+// flushes only that call's early lines.
+func (h *hubServer) beginInput(token string) chan execInput {
 	inCh := make(chan execInput, inputQueueSize)
 	h.inMu.Lock()
-	for _, item := range h.early {
+	for _, item := range h.early[token] {
 		inCh <- item
 	}
-	h.early = nil
-	h.inCh = inCh
+	delete(h.early, token)
+	h.inCh, h.call = inCh, token
 	h.inMu.Unlock()
 	return inCh
 }
 
 // endInput stops accepting input for the call and closes the pump's channel.
-func (h *hubServer) endInput(inCh chan execInput) {
+func (h *hubServer) endInput(token string, inCh chan execInput) {
 	h.inMu.Lock()
-	h.inCh = nil
+	if h.call == token {
+		h.inCh, h.call = nil, ""
+	}
+	delete(h.early, token)
 	h.inMu.Unlock()
 	close(inCh)
 }
@@ -306,7 +324,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 		}
 		t0 := time.Now()
 		var res rdpbridge.Result
-		inCh := h.beginInput()
+		inCh := h.beginInput(req.Call)
 		idCh := make(chan uint32, 4)
 		pumpDone := make(chan struct{})
 		go inputPump(ctx, sess, inCh, idCh, pumpDone)
@@ -322,7 +340,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			}
 			return res.Data, res.OK, nil
 		})
-		h.endInput(inCh)
+		h.endInput(req.Call, inCh)
 		select {
 		case <-pumpDone:
 		case <-time.After(3 * time.Second):
@@ -332,7 +350,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 		h.lastDone = time.Now()
 		if err != nil {
 			var ns *rdpbridge.NotSentError
-			if reused && errors.As(err, &ns) && attempt == 0 {
+			if reused && errors.As(err, &ns) && attempt == 0 && !rdpbridge.IsStreamOp(req.Op) { // a stream cannot replay its stdin
 				// The helper dropped the session while the hub kept it open: start
 				// over with a fresh one and send the command again.
 				rdpbridge.Logf("hub: the open session is gone (%v), reconnecting", err)
@@ -599,16 +617,26 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 		return err
 	}
 	req.Cmd, req.Auth, req.Op, req.Arg = "call", rdpbridge.LinkAuth(key), call.op, call.arg
+	// A per-call token routes input requests to this call only, so one client's
+	// EOF can never close another call's stdin.
+	req.Call = inputToken()
 	// Input requests for a stream op: piped stdin is forwarded line by line
 	// and EOF is sent when it closes; with no piped stdin EOF is sent at once
 	// so a script reading stdin never blocks. The hub buffers requests that
 	// arrive before the command starts. Non-stream ops get no input at all.
-	sendInput := func(ctx context.Context, auth, line string, eof bool) error {
+	sendInput := func(ctx context.Context, auth, callID, line string, eof bool) error {
 		var err error
 		for attempt := 0; attempt < 50; attempt++ {
-			_, err = hubExchange(hubRequest{Cmd: "input", Auth: auth, Data: line, EOF: eof}, 10*time.Second)
-			if err == nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var rep hubReply
+			rep, err = hubExchange(hubRequest{Cmd: "input", Auth: auth, Call: callID, Data: line, EOF: eof}, 10*time.Second)
+			if err == nil && rep.Err == "" {
 				return nil
+			}
+			if err == nil {
+				err = errors.New(rep.Err)
 			}
 			select {
 			case <-ctx.Done():
@@ -621,13 +649,13 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 	inCtx, inCancel := context.WithCancel(context.Background())
 	defer inCancel()
 	if rdpbridge.IsStreamOp(call.op) {
-		auth := req.Auth
+		auth, callID := req.Auth, req.Call
 		if stdinIsPiped(os.Stdin) {
 			go forwardInput(inCtx, stdinLines(os.Stdin), func(line string, eof bool) error {
-				return sendInput(inCtx, auth, line, eof)
+				return sendInput(inCtx, auth, callID, line, eof)
 			})
 		} else {
-			go func() { _ = sendInput(inCtx, auth, "", true) }()
+			go func() { _ = sendInput(inCtx, auth, callID, "", true) }()
 		}
 	}
 	wait := time.Duration(req.TimeoutMs)*time.Millisecond + 30*time.Second

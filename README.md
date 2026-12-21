@@ -674,7 +674,8 @@ different windows too:
 With `stream: true` the tool runs once and the input lines go to its stdin
 instead of being substituted into an argument (mutually exclusive with
 `batch_argument`). `goui_remote_ps` supports it: the PowerShell script reads
-the lines with `[Console]::In.ReadLine()`.
+the lines with `[Console]::In.ReadLine()`. Sending `eof: true` with
+`goui_queue_input` closes the stream so the script sees end-of-input.
 
 ## Layout
 
