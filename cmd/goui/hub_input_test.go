@@ -306,3 +306,79 @@ func TestHubFinishedPruning(t *testing.T) {
 		t.Fatal("finished token not recorded")
 	}
 }
+
+func TestSendHubInput(t *testing.T) {
+	ctx := context.Background()
+	// Transient replies are retried until one succeeds.
+	tries := 0
+	err := sendHubInput(ctx, func(hubRequest) (hubReply, error) {
+		tries++
+		if tries < 3 {
+			return hubReply{Err: hubInputFull}, nil
+		}
+		return hubReply{OK: true}, nil
+	}, hubRequest{Cmd: "input"})
+	if err != nil || tries != 3 {
+		t.Fatalf("err=%v tries=%d", err, tries)
+	}
+	// A permanent error stops at once.
+	tries = 0
+	err = sendHubInput(ctx, func(hubRequest) (hubReply, error) {
+		tries++
+		return hubReply{Err: "this hub was started with a different link key"}, nil
+	}, hubRequest{})
+	if err == nil || tries != 1 {
+		t.Fatalf("err=%v tries=%d", err, tries)
+	}
+	// Cancellation stops the retry loop.
+	cctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- sendHubInput(cctx, func(hubRequest) (hubReply, error) {
+			return hubReply{Err: hubInputFull}, nil
+		}, hubRequest{})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sendHubInput ignored cancellation")
+	}
+}
+
+func TestHubInputLifecycleConcurrent(t *testing.T) {
+	h := &hubServer{}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			token := fmt.Sprintf("t%d", i)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				h.handleInput(hubRequest{Call: token, Data: "x"})
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			token := fmt.Sprintf("t%d", i%4)
+			inCh := h.beginInput(token)
+			h.endInput(token, inCh)
+			h.abandonInput(token)
+		}
+		close(stop)
+	}()
+	wg.Wait()
+}

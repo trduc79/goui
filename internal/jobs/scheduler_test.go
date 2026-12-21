@@ -585,3 +585,31 @@ func TestCloseInput(t *testing.T) {
 		t.Fatal("close after finish accepted")
 	}
 }
+
+// TestCloseInputRace runs CloseInput against job completion: j.mu must make
+// the mailbox close happen exactly once whatever the order.
+func TestCloseInputRace(t *testing.T) {
+	s := testScheduler(t, Options{})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	j, err := s.Submit(Spec{Name: "race", InputSafe: true, Run: func(_ context.Context, in <-chan Input) (any, error) {
+		close(started)
+		<-release
+		for range in {
+		}
+		return nil, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, started)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = j.CloseInput() }()
+	go func() { defer wg.Done(); close(release) }()
+	wg.Wait()
+	_ = j.CloseInput() // in case the release won the race
+	if _, err := j.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

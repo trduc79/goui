@@ -137,7 +137,7 @@ func (h *hubServer) handleInput(req hubRequest) hubReply {
 		case h.inCh <- item:
 			return hubReply{OK: true}
 		default:
-			return hubReply{Err: "input buffer full"}
+			return hubReply{Err: hubInputFull}
 		}
 	}
 	// Buffered for a call that is queued (or has not started yet).
@@ -145,16 +145,49 @@ func (h *hubServer) handleInput(req hubRequest) hubReply {
 		h.early = map[string][]execInput{}
 	}
 	if len(h.early[req.Call]) >= inputQueueSize {
-		return hubReply{Err: "input buffer full"}
+		return hubReply{Err: hubInputFull}
 	}
 	h.early[req.Call] = append(h.early[req.Call], item)
 	return hubReply{OK: true}
 }
 
+// hubInputFull is the hub's reply when a call's input mailbox is full; it is
+// the one input error worth retrying.
+const hubInputFull = "input buffer full"
+
 // retryableHubInputErr reports whether an input reply error is transient: the
 // hub is up but the call's mailbox is momentarily full.
 func retryableHubInputErr(msg string) bool {
-	return strings.Contains(msg, "input buffer full")
+	return strings.Contains(msg, hubInputFull)
+}
+
+// sendHubInput delivers one input item to the running call through exchange,
+// retrying transient replies (mailbox full) with capped backoff until ctx ends.
+func sendHubInput(ctx context.Context, exchange func(hubRequest) (hubReply, error), req hubRequest) error {
+	delay := 200 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rep, err := exchange(req)
+		if err == nil && rep.Err == "" {
+			return nil
+		}
+		if err == nil && !retryableHubInputErr(rep.Err) {
+			return errors.New(rep.Err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		if delay < 2*time.Second {
+			delay *= 2
+			if delay > 2*time.Second {
+				delay = 2 * time.Second
+			}
+		}
+	}
 }
 
 // beginInput installs the stdin channel for the call identified by token and
@@ -163,6 +196,8 @@ func (h *hubServer) beginInput(token string) chan execInput {
 	inCh := make(chan execInput, inputQueueSize)
 	h.inMu.Lock()
 	delete(h.finished, token) // a retried call reuses its token
+	// Invariant: handleInput caps early[token] at inputQueueSize, the channel
+	// capacity, so this flush cannot block while holding inMu.
 	for _, item := range h.early[token] {
 		inCh <- item
 	}
@@ -170,6 +205,15 @@ func (h *hubServer) beginInput(token string) chan execInput {
 	h.inCh, h.call = inCh, token
 	h.inMu.Unlock()
 	return inCh
+}
+
+// pruneFinishedLocked forgets calls that ended long ago. h.inMu must be held.
+func (h *hubServer) pruneFinishedLocked() {
+	for k, at := range h.finished {
+		if time.Since(at) > time.Minute {
+			delete(h.finished, k)
+		}
+	}
 }
 
 // abandonInput drops buffered input for a call that will never begin (failed
@@ -184,6 +228,7 @@ func (h *hubServer) abandonInput(token string) {
 		h.finished = map[string]time.Time{}
 	}
 	h.finished[token] = time.Now()
+	h.pruneFinishedLocked()
 	h.inMu.Unlock()
 }
 
@@ -198,11 +243,7 @@ func (h *hubServer) endInput(token string, inCh chan execInput) {
 		h.finished = map[string]time.Time{}
 	}
 	h.finished[token] = time.Now()
-	for k, at := range h.finished { // late senders stop after a few seconds
-		if time.Since(at) > time.Minute {
-			delete(h.finished, k)
-		}
-	}
+	h.pruneFinishedLocked() // late senders stop after a few seconds
 	h.inMu.Unlock()
 	close(inCh)
 }
@@ -664,31 +705,9 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 	// so a script reading stdin never blocks. The hub buffers requests that
 	// arrive before the command starts. Non-stream ops get no input at all.
 	sendInput := func(ctx context.Context, auth, callID, line string, eof bool) error {
-		// Delivery is at-least-once: a transport error after the hub accepted a
-		// line can resend it. A transient "input buffer full" is retried until
-		// the call ends (ctx), applying backpressure instead of dropping lines.
-		var err error
-		for {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			var rep hubReply
-			rep, err = hubExchange(hubRequest{Cmd: "input", Auth: auth, Call: callID, Data: line, EOF: eof}, 10*time.Second)
-			if err == nil && rep.Err == "" {
-				return nil
-			}
-			if err == nil {
-				if !retryableHubInputErr(rep.Err) {
-					return errors.New(rep.Err)
-				}
-				err = errors.New(rep.Err)
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
+		return sendHubInput(ctx, func(r hubRequest) (hubReply, error) {
+			return hubExchange(r, 10*time.Second)
+		}, hubRequest{Cmd: "input", Auth: auth, Call: callID, Data: line, EOF: eof})
 	}
 	inCtx, inCancel := context.WithCancel(context.Background())
 	defer inCancel()

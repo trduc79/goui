@@ -4,6 +4,8 @@ package shellx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -304,7 +306,8 @@ func TestPSStreamStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"stdin_lines":2`, `"stdin_sha256"`, `"script-stdin"`} {
+	sum := sha256.Sum256([]byte("alpha\r\nbeta\r\n"))
+	for _, want := range []string{`"stdin_lines":2`, `"stdin_sha256":"` + hex.EncodeToString(sum[:]) + `"`, `"verb":"script-stdin"`} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("audit %s lacks %s", b, want)
 		}
@@ -363,5 +366,24 @@ func TestPSStreamEmptyStdin(t *testing.T) {
 	rep := decodeReply(t, out)
 	if rep["text"] != "eof" {
 		t.Errorf("text = %q (%s)", rep["text"], out)
+	}
+}
+
+func TestPSStreamUnreadStdinReturns(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	in := make(chan string, 8)
+	for i := 0; i < 8; i++ {
+		in <- strings.Repeat("x", 32<<10) // big lines the script never reads
+	}
+	out, err := s.PSStream(ctx, psArg(t, shellreq.PSReq{Script: `Write-Output "no input"`}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := decodeReply(t, out)
+	if rep["text"] != "no input" {
+		t.Errorf("text = %q", rep["text"])
 	}
 }

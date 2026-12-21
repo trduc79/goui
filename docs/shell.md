@@ -291,11 +291,12 @@ forwarded; with no piped stdin the remote stdin gets EOF at once, so a
 `ReadLine()` never blocks. The audit entry for a stream call records the stdin
 line count and a SHA-256 over each line plus CRLF (`stdin_lines`,
 `stdin_sha256`; both omitted when no line was sent) and uses the
-`script-stdin` verb. Stream calls never use the script cache to shorten the
-script, and the `-EncodedCommand` retry does not apply to `-stream` (it would
-consume stdin twice). Input delivery is at-least-once: a transport error after
-the hub accepted a line can deliver it again, so scripts that act on lines must
-tolerate a repeated line.
+`script-stdin` verb (`script-stdin#` only for a custom client that sends a
+cached script hash, which the CLI never does). Stream calls never use the
+script cache to shorten the script, and the `-EncodedCommand` retry does not
+apply to `-stream` (it would consume stdin twice). A line may be delivered more
+than once (a retried request after a lost reply), and queued lines can be
+dropped when the call ends or is refused, so scripts must tolerate both.
 Parameters reach the script as `$P.name` through an environment variable, **never
 pasted into the script text**, so a value cannot inject code. Names are
 lower-case letters, digits and `_`. The script is run from a private temp file
