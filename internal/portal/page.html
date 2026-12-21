@@ -54,8 +54,8 @@
   .cap b { min-width:110px; }
   .cap span { color:var(--dim); }
   .controls { display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
-  select, button, label { font:inherit; }
-  select { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:5px 8px; }
+  select, button, label, input { font:inherit; }
+  select, input { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:5px 8px; }
   button { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:5px 12px; cursor:pointer; }
   button:hover { border-color:var(--a); }
   button.danger:hover { border-color:var(--bad); color:var(--bad); }
@@ -85,13 +85,30 @@
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const api = async path => { const r = await fetch(path, {cache:"no-store"}); if (!r.ok) throw new Error((await r.json().catch(()=>({error:r.statusText}))).error || r.statusText); return r.json(); };
+const post = async (path, body) => { const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}); const d = await r.json().catch(()=>({})); if (!r.ok) throw new Error(d.error || r.statusText); return d; };
 const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (ms/1000).toFixed(1)+" s" : Math.round(ms)+" ms";
 const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
-const ago = iso => { if (!iso) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
+const ago = iso => { if (!iso || iso.startsWith("0001-01-01")) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
 const uptime = sec => { const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.round(sec%60)}s`; };
 const statePill = s => `<span class="state ${esc(s)}">${esc(s)}</span>`;
 const when = j => j.started ? ago(j.started) : j.enqueued ? "queued " + ago(j.enqueued) : "";
 const dur = j => j.started && j.finished ? fmtDur(new Date(j.finished) - new Date(j.started)) : "";
+
+// mounted is the endpoint list from /api: the same page runs in the dashboard
+// and in the agent, which mount different sources.
+const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", metrics: "/api/metrics", logs: "/api/logs" };
+let mounted = new Set(), controlMsg = "";
+async function loadEndpoints() {
+  try { mounted = new Set((await api("/api")).endpoints); } catch (e) { mounted = new Set(); }
+  document.querySelectorAll("#tabs button").forEach(b => {
+    const need = NEED[b.dataset.tab];
+    b.style.display = need && !mounted.has(need) ? "none" : "";
+  });
+  if (NEED[tab] && !mounted.has(NEED[tab])) {
+    tab = "overview";
+    document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x.dataset.tab === "overview"));
+  }
+}
 
 function table(cols, rows, empty) {
   if (!rows.length) return `<div class="empty">${esc(empty || "Nothing here yet.")}</div>`;
@@ -125,15 +142,45 @@ async function overview() {
   </div>`;
   h += `<h2 style="font-size:15px;margin:18px 0 8px">Running now</h2>` + table(["#","job","state","mode","resources","since"], jobs.map(jobRow), "No queued or running jobs.");
   h += `<h2 style="font-size:15px;margin:18px 0 8px">Recent</h2>` + table(["#","job","state","took","when","error"], hist.slice().reverse().map(histRow), "No finished jobs recorded yet.");
+  if (mounted.has("/api/control")) {
+    h += `<div class="controls" style="margin-top:16px">
+      <button data-action="hub-status">Hub status</button>
+      <button data-action="hub-start">Start hub</button>
+      <button data-action="hub-stop" class="danger">Stop hub</button>
+      <button data-action="hub-restart" class="danger">Restart hub</button>
+      <span class="msg">${esc(controlMsg)}</span></div>`;
+  }
   return h;
 }
 
 async function jobsView() {
   const jobs = await api("/api/jobs");
-  return table(["#","job","state","mode","resources","since"], jobs.map(jobRow), "No queued or running jobs.");
+  const canCancel = mounted.has("POST /api/jobs/{id}/cancel");
+  const canSubmit = mounted.has("POST /api/jobs");
+  let h = "";
+  if (canSubmit) {
+    h += `<div class="controls">
+      <input id="sub-tool" value="${esc(subTool)}" placeholder="tool, e.g. goui_slack_search" style="min-width:240px">
+      <input id="sub-args" value="${esc(subArgs)}" placeholder='arguments JSON, e.g. {"query":"invoice"}' style="min-width:280px">
+      <select id="sub-mode"><option value="background" ${subMode === "background" ? "selected" : ""}>background</option><option value="foreground" ${subMode === "foreground" ? "selected" : ""}>foreground</option></select>
+      <button data-action="job-submit">Submit job</button>
+    </div>`;
+  }
+  if (controlMsg && (canSubmit || canCancel)) h += `<div class="msg">${esc(controlMsg)}</div>`;
+  const rows = jobs.map(j => `<tr>
+    <td class="num">${esc(j.id)}</td>
+    <td>${esc(j.name)}</td>
+    <td>${statePill(j.state)}</td>
+    <td>${esc(j.mode)} / ${esc(j.access)}</td>
+    <td>${esc((j.resources || []).join(", "))}</td>
+    <td>${esc(when(j))}</td>
+    <td>${canCancel ? `<button class="danger" data-cancel="${esc(j.id)}">cancel</button>` : ""}</td>
+  </tr>`);
+  return h + table(["#","job","state","mode","resources","since",""], rows, "No queued or running jobs.");
 }
 
 let histLimit = "50", histState = "";
+let subTool = "", subArgs = "", subMode = "background";
 async function historyView() {
   const hist = await api("/api/history?limit=" + encodeURIComponent(histLimit));
   const rows = hist.filter(j => !histState || j.state === histState).slice().reverse().map(histRow);
@@ -200,7 +247,7 @@ function metricCard(s) {
   return h + `<details><summary>log (last ${Math.min(60,(s.logs||[]).length)} lines)</summary><pre>${logs}</pre></details></section>`;
 }
 async function metricsView() {
-  const d = await api("/api/state");
+  const d = await api("/api/metrics");
   if (!d.sources.length) return `<div class="empty">No records in ${esc(d.dir)} yet. Start the host or helper and refresh.</div>`;
   return `<div class="cards">` + d.sources.map(metricCard).join("") + `</div>`;
 }
@@ -223,6 +270,8 @@ const views = { overview, jobs: jobsView, history: historyView, plugins: plugins
 let tab = "overview", renderedTab = "", generation = 0;
 
 async function refresh() {
+  const focused = document.activeElement;
+  if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
   const gen = ++generation, myTab = tab;
   // Keep the log box where the reader left it when the same tab re-renders.
   const oldPre = document.querySelector("#view pre");
@@ -255,6 +304,11 @@ document.getElementById("tabs").addEventListener("click", e => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
   refresh();
 });
+document.addEventListener("input", e => {
+  const t = e.target;
+  if (t.id === "sub-tool") subTool = t.value;
+  else if (t.id === "sub-args") subArgs = t.value;
+});
 document.addEventListener("change", e => {
   const t = e.target;
   if (t.id === "log-source") logSource = t.value;
@@ -262,10 +316,36 @@ document.addEventListener("change", e => {
   else if (t.id === "log-pause") logPaused = t.checked;
   else if (t.id === "hist-limit") histLimit = t.value;
   else if (t.id === "hist-state") histState = t.value;
+  else if (t.id === "sub-mode") subMode = t.value;
   else return;
   refresh();
 });
-refresh(); setInterval(refresh, 2000);
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b || (!b.dataset.action && !b.dataset.cancel)) return;
+  controlMsg = "";
+  try {
+    if (b.dataset.cancel) {
+      if (!confirm(`Cancel job ${b.dataset.cancel}?`)) return;
+      await post(`/api/jobs/${encodeURIComponent(b.dataset.cancel)}/cancel`, {});
+    } else if (b.dataset.action === "job-submit") {
+      const raw = subArgs.trim();
+      const out = await post("/api/jobs", {tool: subTool.trim(), arguments: raw ? JSON.parse(raw) : {}, mode: subMode});
+      subTool = subArgs = "";
+      controlMsg = `job ${out.job_id} ${out.state}`;
+    } else if (b.dataset.action && b.dataset.action.startsWith("hub-")) {
+      const action = b.dataset.action;
+      if ((action === "hub-stop" || action === "hub-restart") && !confirm(`Really ${action === "hub-stop" ? "stop" : "restart"} the hub?`)) return;
+      b.disabled = true;
+      const out = await post("/api/control", {action});
+      controlMsg = `${action}: ${JSON.stringify(out.result)}`;
+    }
+  } catch (err) {
+    controlMsg = err.message;
+  }
+  refresh();
+});
+loadEndpoints().then(refresh); setInterval(refresh, 2000);
 </script>
 </body>
 </html>

@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,9 +20,6 @@ import (
 	"goui/internal/portal"
 	"goui/internal/rdpbridge"
 )
-
-//go:embed dashboard.html
-var dashboardHTML []byte
 
 // dashSource is one side's run record as the page shows it.
 type dashSource struct {
@@ -194,7 +190,34 @@ func portalPlugins() []portal.Plugin {
 	return out
 }
 
-// cmdDashboard serves the goui web hub: the agent's status, running jobs and
+// portalSources builds the portal data shared by the dashboard and the MCP
+// server's own portal: status, plugins, logs, hub control and metrics. store
+// may be nil when the caller supplies its own job views.
+func portalSources(started time.Time, dir string, store *jobstore.Store) portal.Sources {
+	s := portal.Sources{
+		Status: func() portal.Status {
+			return portal.Status{
+				Version:   version,
+				Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+				Started:   started.Format(time.RFC3339),
+				UptimeSec: time.Since(started).Seconds(),
+				Hub:       hubState(),
+				Note:      "run records: " + dir,
+			}
+		},
+		Plugins: portalPlugins,
+		Logs:    portalLogs(dir),
+		Control: portalControl,
+		Metrics: func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
+	}
+	if store != nil {
+		s.Jobs = func() []jobstore.Record { rs, _ := store.Active(); return rs }
+		s.History = func(limit int) []jobstore.Record { rs, _ := store.History(limit); return rs }
+	}
+	return s
+}
+
+// cmdDashboard serves the goui web portal: the agent's status, running jobs and
 // history, the loaded plugins, the hub's log, and controls for the hub, plus
 // the performance records both sides write under ~/goui/metrics. It only reads
 // files and talks to the hub socket, so it can be started at any time, before
@@ -207,43 +230,17 @@ func cmdDashboard(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	store := jobstore.New(jobstore.DefaultDir())
-	started := time.Now()
-	state := func() map[string]any {
-		return map[string]any{"dir": dir, "sources": dashState(dir)}
+	if !portal.Loopback(addr) {
+		fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", addr)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(dashboardHTML)
-	})
+	started := time.Now()
+	store := jobstore.New(jobstore.DefaultDir())
+	mux := portal.New(portalSources(started, dir, store))
+	// The metrics page also has this shortcut for the raw record state.
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(state())
-	})
-	portal.Register(mux, portal.Sources{
-		Status: func() portal.Status {
-			return portal.Status{
-				Version:   version,
-				Platform:  runtime.GOOS + "/" + runtime.GOARCH,
-				Started:   started.Format(time.RFC3339),
-				UptimeSec: time.Since(started).Seconds(),
-				Hub:       hubState(),
-				Note:      "run records: " + dir,
-			}
-		},
-		Jobs:    func() []jobstore.Record { rs, _ := store.Active(); return rs },
-		History: func(limit int) []jobstore.Record { rs, _ := store.History(limit); return rs },
-		Plugins: portalPlugins,
-		Logs:    portalLogs(dir),
-		Control: portalControl,
-		Metrics: func() any { return state() },
+		_ = json.NewEncoder(w).Encode(map[string]any{"dir": dir, "sources": dashState(dir)})
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

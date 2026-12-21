@@ -20,6 +20,7 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/jobstore"
+	"goui/internal/portal"
 )
 
 const protocolVersion = "2025-06-18"
@@ -365,8 +366,24 @@ func jsonText(v any) string {
 	return strings.TrimRight(buf.String(), "\n")
 }
 
+// ServeOptions configures ServeWith.
+type ServeOptions struct {
+	// PortalAddr, when set, serves the web portal on this address while the
+	// MCP server runs (for example "localhost:8788").
+	PortalAddr string
+	// PortalSources are extra portal data the caller provides (hub state,
+	// plugins, logs). The job endpoints always come from the live queue.
+	PortalSources portal.Sources
+}
+
 // Serve runs the MCP server until stdin closes.
 func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
+	return ServeWith(e, in, out, ServeOptions{})
+}
+
+// ServeWith runs the MCP server until stdin closes, optionally serving the web
+// portal beside it.
+func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOptions) error {
 	ts := tools(e)
 	byName := map[string]tool{}
 	for _, t := range ts {
@@ -377,6 +394,17 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 	ts = append(ts, qt...)
 	for _, t := range qt {
 		byName[t.Name] = t
+	}
+	// Start the portal only after the registry is complete: its submit handler
+	// reads byName from HTTP goroutines.
+	stopPortal := func() {}
+	if opts.PortalAddr != "" {
+		stop, err := q.servePortal(opts)
+		if err != nil {
+			return err
+		}
+		stopPortal = stop
+		defer stopPortal()
 	}
 	var wmu sync.Mutex
 	send := func(id json.RawMessage, result any, rpcErr map[string]any) {
@@ -490,6 +518,7 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 		}
 	}
 	wg.Wait()
+	stopPortal() // stop taking requests before the queue drains
 	q.shutdown()
 	return sc.Err()
 }

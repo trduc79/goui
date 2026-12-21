@@ -516,6 +516,11 @@ the MCP server is the intended long-lived home; standalone CLI `pin` blocks and
 `goui mcp` speaks MCP (JSON-RPC 2.0, newline-delimited) on stdin/stdout; logs
 and errors go to stderr, stdout is protocol-only.
 
+`goui mcp -portal localhost:8788` (or `GOUI_PORTAL_ADDR`) also serves the web
+portal beside the agent: the live job queue (watch, submit, cancel), status,
+plugins, logs and hub control. `goui dashboard` serves the same page as a
+standalone process. See [docs/portal.md](docs/portal.md).
+
 ### OpenCode (configured in this repo)
 
 This repo ships `.opencode/opencode.json`, which registers a project-local
