@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/jobs"
 	"goui/internal/jobstore"
 	"goui/internal/portal"
 )
@@ -144,6 +145,21 @@ type tool struct {
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	run         func(a args) (any, error)
+	// runInput, when set, also receives the job's input channel. Such a tool
+	// is submitted as input-safe, so goui_queue_input (and the portal) can feed
+	// it while it runs; run is still used for direct calls.
+	runInput func(a args, in <-chan jobs.Input) (any, error)
+}
+
+// call runs the tool once outside a job. An input-taking tool gets a closed
+// input channel, so it sees end of input instead of a nil function panic.
+func (t tool) call(a args) (any, error) {
+	if t.run != nil {
+		return t.run(a)
+	}
+	in := make(chan jobs.Input)
+	close(in)
+	return t.runInput(a, in)
 }
 
 // ImageResult is returned by screenshot-like tools: a text metadata block plus
@@ -512,7 +528,7 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 						send(id, toResult(nil, fmt.Errorf("internal error in %s: %v", t.Name, r)), nil)
 					}
 				}()
-				res, err := t.run(a)
+				res, err := t.call(a)
 				send(id, toResult(res, err), nil)
 			}(m.ID, t, p.Arguments)
 		default:

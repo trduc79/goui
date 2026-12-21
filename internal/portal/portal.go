@@ -90,6 +90,8 @@ type Sources struct {
 	Submit func(args map[string]any) (any, error)
 	// Cancel stops one job.
 	Cancel func(id uint64) (any, error)
+	// Input delivers extra input to a running, input-safe job.
+	Input func(id uint64, data string) (any, error)
 	// Audit receives one entry for every mutation, after it is attempted.
 	Audit func(audit.Entry)
 	// AuditLog reports the newest recorded entries, oldest first.
@@ -176,6 +178,9 @@ func Register(mux *http.ServeMux, s Sources) {
 	}
 	if s.Cancel != nil {
 		mux.HandleFunc("POST /api/jobs/{id}/cancel", h.guarded(h.cancel))
+	}
+	if s.Input != nil {
+		mux.HandleFunc("POST /api/jobs/{id}/input", h.guarded(h.input))
 	}
 	if s.AuditLog != nil {
 		mux.HandleFunc("/api/audit", h.get(h.auditLog))
@@ -273,6 +278,7 @@ func (h handler) routes(w http.ResponseWriter, r *http.Request) {
 	add(h.s.Metrics != nil, "/api/metrics")
 	add(h.s.Submit != nil, "POST /api/jobs")
 	add(h.s.Cancel != nil, "POST /api/jobs/{id}/cancel")
+	add(h.s.Input != nil, "POST /api/jobs/{id}/input")
 	add(h.s.AuditLog != nil, "/api/audit")
 	if out == nil {
 		out = []string{}
@@ -454,6 +460,32 @@ func (h handler) cancel(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.s.Cancel(id)
 	h.record(r, "job.cancel", strconv.FormatUint(id, 10), err)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+func (h handler) input(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		h.reject(w, r, "job.input", r.PathValue("id"), err)
+		return
+	}
+	var body struct {
+		Input *string `json:"input"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		h.reject(w, r, "job.input", strconv.FormatUint(id, 10), fmt.Errorf("body must be JSON: %w", err))
+		return
+	}
+	if body.Input == nil {
+		h.reject(w, r, "job.input", strconv.FormatUint(id, 10), errors.New("input is required"))
+		return
+	}
+	out, err := h.s.Input(id, *body.Input)
+	h.record(r, "job.input", strconv.FormatUint(id, 10), err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
