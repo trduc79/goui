@@ -138,6 +138,8 @@ the middle of a stream (no process left behind).
 | `-disk-job-max`, `-disk-spool-max` | 2GB, 5GB | per transfer, all staging |
 | `-disk-keep`, `-disk-give-up` | 72h, 6h | staging retention; no-progress limit |
 | `-disk-raw` | off | do not redact card numbers and e-mail addresses in disk exports (helper side only; the host cannot ask for it) |
+| `-disk-streams` | 1 | chunks written to the drive at once (more only if the bench shows a gain) |
+| `-disk-yield` | off | pause disk writes while a screen request runs, and 2 s after |
 
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
@@ -151,6 +153,6 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
 - **D0** measurements on the real drive: `goui disk bench` is built, but it has not run on the real
   remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
   the plan. Antivirus and disconnect behaviour still need a person.
-- **D3** several streams, `-disk-yield`, the long run
+- **D3** the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).

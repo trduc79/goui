@@ -80,6 +80,19 @@ func TestDiskMetricsWiring(t *testing.T) {
 	}
 }
 
+// The D3 flags reach the helper config.
+func TestDiskStreamsAndYieldFlags(t *testing.T) {
+	var d diskFlags
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	d.register(fs)
+	if err := fs.Parse([]string{"-disk-streams", "2", "-disk-yield"}); err != nil {
+		t.Fatal(err)
+	}
+	if d.streams != 2 || !d.yield {
+		t.Errorf("streams %d, yield %v", d.streams, d.yield)
+	}
+}
+
 func TestSizeFlag(t *testing.T) {
 	for in, want := range map[string]int64{"256KB": 256 << 10, "16MB": 16 << 20, "2gb": 2 << 30, "32KB/s": 32 << 10, "100": 100} {
 		var s sizeFlag

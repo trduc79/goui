@@ -221,6 +221,24 @@ func TestMetricsReportDriveAndTransfers(t *testing.T) {
 	}
 }
 
+// -disk-yield: the sender gives way while a screen request runs, and a little
+// after it.
+func TestYieldWaitsWhileBusy(t *testing.T) {
+	busy := true
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Yield = func() bool { return busy }
+		c.YieldHold = 10 * time.Millisecond
+	})
+	if d := e.h.yieldWait(); d <= 0 {
+		t.Error("no wait while a screen request runs")
+	}
+	time.Sleep(20 * time.Millisecond)
+	busy = false
+	if d := e.h.yieldWait(); d != 0 {
+		t.Errorf("still waiting %v after the hold", d)
+	}
+}
+
 func TestSmallExportOvertakesABigOneBetweenChunks(t *testing.T) {
 	e := newE2E(t, OSFS{}, func(c *Config) { c.Sizing = Sizing{Target: time.Second, Min: 4 << 10, Max: 4 << 10} })
 	// Cut both before the sender starts, so the order is decided by class, not by timing.

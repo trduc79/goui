@@ -42,6 +42,8 @@ type diskFlags struct {
 	spoolMax                          sizeFlag
 	ackEvery, ackWait, keep, giveUp   time.Duration
 	raw                               bool
+	streams                           int
+	yield                             bool
 }
 
 // sizeFlag is an int64 that reads 256KB, 16MB, 2GB.
@@ -101,6 +103,8 @@ func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&d.keep, "disk-keep", 72*time.Hour, "staged chunks are kept this long after a transfer ends")
 	fs.DurationVar(&d.giveUp, "disk-give-up", 6*time.Hour, "no progress for this long: the transfer fails (the chunks are kept, disk resume tries again)")
 	fs.BoolVar(&d.raw, "disk-raw", false, "do not redact card numbers and e-mail addresses in disk exports (the host cannot ask for this; off is the safe default)")
+	fs.IntVar(&d.streams, "disk-streams", 1, "chunks written to the drive at once (1; more only if D0 shows a gain)")
+	fs.BoolVar(&d.yield, "disk-yield", false, "pause disk writes while a screen request runs, and for 2 s after (only if D0 shows the transfers slow the screen link)")
 }
 
 func goHome() string {
@@ -108,8 +112,10 @@ func goHome() string {
 	return h
 }
 
-// setupDisk starts the helper's disk sender when -disk is given.
-func setupDisk(d diskFlags, key []byte) error {
+// setupDisk starts the disk sender when -disk is given. busy reports whether a
+// screen request is running (for -disk-yield); it may be nil before the executor
+// exists.
+func setupDisk(d diskFlags, key []byte, busy func() bool) error {
 	if d.path == "" {
 		return nil
 	}
@@ -130,7 +136,10 @@ func setupDisk(d diskFlags, key []byte) error {
 		Sizing: disktalk.Sizing{Target: d.chunkTarget, Min: int(d.chunkMin.or(256 << 10)), Max: int(d.chunkMax.or(16 << 20))},
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
 		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
-		Metrics: diskMetrics,
+		Metrics: diskMetrics, Streams: d.streams,
+	}
+	if d.yield && busy != nil {
+		cfg.Yield = busy
 	}
 	h, err := disktalk.NewHelper(cfg)
 	if err != nil {

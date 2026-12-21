@@ -471,7 +471,10 @@ func cmdHelper(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := setupDisk(diskCfg, key); err != nil {
+	// The executor is made after the disk helper (it registers the disk op), so
+	// -disk-yield asks through a closure.
+	var exec *rdpbridge.Executor
+	if err := setupDisk(diskCfg, key, func() bool { return exec != nil && exec.Busy() }); err != nil {
 		return err
 	}
 	bb, err := rdpbridge.NewBillboard("goui helper", x, y, w, h+rdpbridge.ButtonBarHeight)
@@ -537,7 +540,7 @@ func cmdHelper(args []string) error {
 	}
 	// The code turns yellow while a task runs, so the host does not type into a
 	// busy helper; it turns itself back after the task limit.
-	exec := helperExecutor()
+	exec = helperExecutor()
 	exec.SetTaskTimeout(taskTimeout)
 	bb.SetBusyLimit(taskTimeout)
 	exec.SetWorkHook(bb.SetBusy)
