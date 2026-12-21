@@ -22,13 +22,13 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/dotenv"
 	"goui/internal/mcp"
 	"goui/internal/onenote"
+	"goui/internal/remotedesktop"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
-	"goui/internal/dotenv"
-	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -133,9 +133,10 @@ AI / MCP:
   slack <subcommand>           Slack Desktop UIA actions: status, channels,
                                open, read, threads, open-thread, scroll-thread,
                                read-thread, open-thread-window,
-                               open-message-window, search, open-result, clear-search
+                               open-message-window, search, open-result, clear-search,
+                               windows
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
-                               open, read, scroll, snapshot (read-only UI
+                               open, read, scroll, windows, snapshot (read-only UI
                                tree to a JSON file; run inside a remote session)
   windowsapp <subcommand>      Windows App (Windows 365/AVD) actions: status,
                                devices, open, connect
@@ -509,7 +510,7 @@ func cmdOneNote(args []string) error {
 
 func cmdSlack(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui slack <status|channels|open|read|threads|open-thread|scroll-thread|search|open-result|clear-search> [options]")
+		return errors.New("usage: goui slack <status|channels|open|read|threads|open-thread|scroll-thread|search|open-result|clear-search|windows> [options]")
 	}
 	var hwnd uint64
 	sub := args[0]
@@ -531,6 +532,9 @@ func cmdSlack(args []string) error {
 	fs.StringVar(&messageTS, "message-ts", "", "individual message timestamp")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
+	}
+	if sub == "windows" {
+		return printJSON(slack.Windows())
 	}
 	client, err := slack.New(uintptr(hwnd))
 	if err != nil {
@@ -632,7 +636,7 @@ func cmdTeams(args []string) error { return runTeams(args, os.Stdout) }
 
 func runTeams(args []string, w io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui teams <status|chats|open|read|scroll|search|clear-search|snapshot> [options]")
+		return errors.New("usage: goui teams <status|chats|open|read|scroll|search|clear-search|snapshot|windows> [options]")
 	}
 	var hwnd uint64
 	sub := args[0]
@@ -677,6 +681,9 @@ func runTeams(args []string, w io.Writer) error {
 			"truncated":     snap.Truncated,
 			"window":        snap.Title,
 		})
+	}
+	if sub == "windows" {
+		return printJSONTo(w, teams.Windows())
 	}
 	client, err := teams.New(uintptr(hwnd))
 	if err != nil {

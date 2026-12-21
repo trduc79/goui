@@ -162,6 +162,7 @@ goui slack scroll-thread --direction up --steps 3
 goui slack search --query "lakehouse-flow#741" --channel data-incidents
 goui slack open-result --index 1
 goui slack clear-search
+goui slack windows                    # all Slack top-level windows with hwnd/title
 goui slack open-thread-window --channel C0... --root-ts 1234567890.123456
 goui slack open-message-window --channel C0... --message-ts 1234567890.123456
 ```
@@ -201,10 +202,15 @@ goui teams chats
 goui teams open --chat "Ha Noi Office"
 goui teams read [--chat "..."] [--limit 50]
 goui teams scroll --direction up --steps 3
+goui teams windows                    # all Teams windows (main, accounts, popouts)
 ```
 
 `teams chats` lists chats, group/meeting chats, teams, channels and communities
 from the left rail with unread, pinned, presence and selected state.
+`teams windows` lists every Teams top-level window (main window, other
+signed-in accounts, popped-out chats) with hwnd/title/visibility: each hwnd is a
+separate target, so parallel jobs can drive separate windows (the same applies
+to `slack windows`).
 `teams open` selects a row with the UIA SelectionItem pattern, reads the
 conversation and then restores the previously open conversation. `teams read`
 without `--chat` reads the open conversation. `teams scroll` moves the
@@ -596,6 +602,8 @@ Tools (all prefixed `goui_`):
 | `goui_slack_open_thread_window` | Open a Slack thread permalink in a browser window |
 | `goui_slack_open_message_window` | Open an individual Slack message permalink in a browser window |
 | `goui_teams_status` | Current Teams view/conversation/search/compose state |
+| `goui_teams_windows` | Teams top-level windows (main, accounts, popouts) for parallel targets |
+| `goui_slack_windows` | Slack top-level windows for parallel targets |
 | `goui_teams_chats` | Teams left-rail chats, teams, channels, communities and state |
 | `goui_teams_open_chat` / `goui_teams_read_chat` | Navigate to or read a Teams conversation |
 | `goui_teams_scroll_messages` | Scroll the Teams message list with UIA ScrollIntoView |

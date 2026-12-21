@@ -47,6 +47,17 @@ func TestLiveMinimizedSnapshot(t *testing.T) {
 	t.Logf("snapshot while app is in its current window state: %d elements, err=%v", len(snap.Elements), err)
 }
 
+func TestLiveWindows(t *testing.T) {
+	if os.Getenv("GOUITEAMS_LIVE") == "" {
+		t.Skip("set GOUITEAMS_LIVE=1 to run live read-only Teams tests")
+	}
+	wins := Windows()
+	if len(wins) == 0 {
+		t.Fatal("no Teams windows found")
+	}
+	logJSON(t, "windows", wins)
+}
+
 func TestLiveStatus(t *testing.T) {
 	c := liveClient(t)
 	st, err := c.Status()

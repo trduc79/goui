@@ -38,6 +38,13 @@ func FindWindow(hwnd uintptr) (uintptr, error) {
 	return appwin.Resolve(hwnd, mainWindow)
 }
 
+// Windows lists every Slack Desktop top-level window (main window, other
+// workspaces and popped-out conversations), best candidate first. Each hwnd is
+// a separate target, so parallel jobs can drive separate windows.
+func Windows() []appwin.Window {
+	return appwin.List(mainWindow)
+}
+
 func New(hwnd uintptr) (*Client, error) {
 	h, err := FindWindow(hwnd)
 	if err != nil {

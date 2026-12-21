@@ -9,10 +9,10 @@ import (
 	"goui/internal/automation"
 	"goui/internal/inputmode"
 	"goui/internal/onenote"
+	"goui/internal/remotedesktop"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
-	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -501,7 +501,7 @@ func tools(e *automation.Engine) []tool {
 			},
 		},
 		{
-			Name: "goui_input_modes",
+			Name:        "goui_input_modes",
 			Description: "List, for every supported app (teams, slack, onenote, storageexplorer, windowsapp, remotedesktop, act, edge, the remote host), which commands stay in the background, which only activate the app briefly (UI Automation on a Chromium window; the previous window is restored) and which need the app in the foreground with real input. Each entry says whether it was measured on a live app or read from the code. Read-only; takes no action.",
 			InputSchema: schema(map[string]any{"app": desc(pStr, "Optional app name filter, e.g. teams.")}),
 			run: func(a args) (any, error) {
@@ -801,6 +801,22 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.Tree(a.str("path"), int(a.num("depth", -1)), int(a.num("limit", 500)))
+			},
+		},
+		{
+			Name:        "goui_slack_windows",
+			Description: "List every Slack Desktop top-level window (main, other workspaces, popped-out conversations) with hwnd, title, visibility and foreground state, best candidate first. Pass a hwnd to the other slack tools to run parallel jobs on separate windows.",
+			InputSchema: schema(nil),
+			run: func(a args) (any, error) {
+				return slack.Windows(), nil
+			},
+		},
+		{
+			Name:        "goui_teams_windows",
+			Description: "List every Microsoft Teams top-level window (main, other accounts, popped-out chats) with hwnd, title, visibility and foreground state, best candidate first. Pass a hwnd to the other teams tools to run parallel jobs on separate windows.",
+			InputSchema: schema(nil),
+			run: func(a args) (any, error) {
+				return teams.Windows(), nil
 			},
 		},
 		{
