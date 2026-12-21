@@ -305,6 +305,56 @@ func pidFromActive(path string) int {
 	return pid
 }
 
+// Recent returns the newest limit finished jobs, oldest first, reading only
+// the end of the history file: for a live view that polls, the whole file is
+// too much.
+func (s *Store) Recent(limit int) ([]Record, error) {
+	if limit <= 0 {
+		return s.History(0)
+	}
+	f, err := openShared(s.HistoryPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	const tail = 256 << 10
+	cut := false
+	if st.Size() > tail {
+		if _, err := f.Seek(st.Size()-tail, io.SeekStart); err != nil {
+			return nil, err
+		}
+		cut = true
+	}
+	rd := bufio.NewReader(f)
+	var rs []Record
+	for {
+		line, err := rd.ReadBytes('\n')
+		if len(line) > 0 {
+			var r Record
+			if json.Unmarshal(line, &r) == nil {
+				rs = append(rs, r)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if cut && len(rs) > 0 {
+		rs = rs[1:] // the first line starts mid-record
+	}
+	if len(rs) > limit {
+		rs = rs[len(rs)-limit:]
+	}
+	return rs, nil
+}
+
 // History returns the newest limit finished jobs, oldest first. limit <= 0
 // returns everything. Damaged lines (a write cut short) are skipped, including
 // one longer than a scanner could hold.

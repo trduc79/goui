@@ -36,6 +36,7 @@ provides them from the job store, plugin registry, hub and run records.
 | `GET /api/audit?limit=` | the newest recorded actions (time, remote, action, target, outcome) |
 | `GET /api/sessions` | the hub's state and the remote desktop session windows |
 | `GET /api/disk` | results received over the disk path (job, id, progress, rows, bytes) |
+| `GET /api/alerts` | banners worth showing: a recent failed job, no hub, a stale record |
 
 `GET /` serves the page (`internal/portal/page.html`); it hides the tabs whose
 endpoints are not mounted, so the same page works in both places.
@@ -168,6 +169,6 @@ refuse a foreign `Origin`.
    and restarting a plugin's hub from the page are not.
 6. Radar, disk collector and session views: the hub/session and disk
    received views are done; the Radar map is not.
-7. Auth and audit: an optional action token and an audit log of every
-   mutation (in `audit.jsonl`, shown in the Audit tab) are done; per-user
-   accounts and alerts are not.
+7. Auth and audit: an optional action token, an audit log of every mutation
+   (in `audit.jsonl`, shown in the Audit tab) and banner alerts are done;
+   per-user accounts are not.

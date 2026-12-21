@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"goui/internal/audit"
+	"goui/internal/jobs"
 	"goui/internal/jobstore"
 	"goui/internal/plugin"
 	"goui/internal/portal"
@@ -256,6 +257,54 @@ func portalDisk() portal.Disk {
 	return d
 }
 
+// portalAlerts flags what an operator should look at now: failed jobs from
+// the last few minutes, metrics records that stopped updating, and - as a
+// note - a hub that is not running, which is normal since it starts on demand.
+func portalAlerts(store *jobstore.Store, dir, hub string) []portal.Alert {
+	out := []portal.Alert{}
+	if hub == "hub not running" {
+		out = append(out, portal.Alert{Level: "info", Text: "no hub is running; remote commands start one on demand"})
+	}
+	if store != nil {
+		cutoff := time.Now().Add(-10 * time.Minute)
+		hist, _ := store.Recent(200)
+		failed := 0
+		var newest jobstore.Record
+		for _, j := range hist {
+			if j.State != jobs.Failed || j.Finished.IsZero() || j.Finished.Before(cutoff) {
+				continue
+			}
+			failed++
+			if j.Finished.After(newest.Finished) {
+				newest = j
+			}
+		}
+		if failed > 0 {
+			msg := newest.Error
+			if len(msg) > 300 {
+				msg = msg[:300] + "..."
+			}
+			what := fmt.Sprintf("%d jobs failed", failed)
+			if failed == 1 {
+				what = "1 job failed"
+			}
+			out = append(out, portal.Alert{Level: "error", Text: fmt.Sprintf("%s in the last 10 minutes; newest: #%d %s: %s", what, newest.ID, newest.Name, msg)})
+		}
+	}
+	// Only the file's age matters here, so do not parse the records.
+	files, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	sort.Strings(files)
+	for _, p := range files {
+		st, err := os.Stat(p)
+		if err != nil || time.Since(st.ModTime()) < 3*time.Minute {
+			continue
+		}
+		out = append(out, portal.Alert{Level: "warn", Text: fmt.Sprintf("%s metrics are %v old (has it stopped?)",
+			strings.TrimSuffix(filepath.Base(p), ".jsonl"), time.Since(st.ModTime()).Round(time.Second))})
+	}
+	return out
+}
+
 // portalSources builds the portal data shared by the dashboard and the MCP
 // server's own portal: status, plugins, logs, hub control and metrics. store
 // may be nil when the caller supplies its own job views.
@@ -280,6 +329,7 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 		Metrics:     func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
 		Sessions:    portalSessions,
 		Disk:        portalDisk,
+		Alerts:      func() []portal.Alert { return portalAlerts(store, dir, hubState()) },
 		Audit: func(e audit.Entry) {
 			if err := al.Append(e); err != nil {
 				fmt.Fprintf(os.Stderr, "goui: audit: %v\n", err)

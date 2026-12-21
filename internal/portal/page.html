@@ -64,6 +64,9 @@
   .e { color:var(--bad); } .w { color:var(--warn); }
   .empty { color:var(--dim); padding:30px 20px; text-align:center; }
   .msg { color:var(--dim); margin-top:8px; font-size:12px; }
+  .alert { margin:0 0 12px; padding:9px 12px; border-radius:8px; border:1px solid var(--warn); background:#2a2314; color:#f1d9a0; }
+  .alert.error { border-color:var(--bad); background:#2a1616; color:#ffb4b4; }
+  .alert.info { border-color:var(--line); background:#151a20; color:var(--dim); }
 </style>
 </head>
 <body>
@@ -335,6 +338,17 @@ async function logsView() {
 const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, sessions: sessionsView, metrics: metricsView, logs: logsView };
 let tab = "overview", renderedTab = "", generation = 0;
 
+// alertBanner is the top-of-page warning strip: failed jobs, no hub, stale records.
+async function alertBanner() {
+  if (!mounted.has("/api/alerts")) return "";
+  try {
+    const as = await api("/api/alerts");
+    return as.map(a => `<div class="alert ${esc(a.level)}">${esc(a.text)}</div>`).join("");
+  } catch (e) {
+    return "";
+  }
+}
+
 async function refresh(auto) {
   const focused = document.activeElement;
   if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
@@ -347,9 +361,9 @@ async function refresh(auto) {
     atBottom: oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 6
   } : null;
   try {
-    const html = await views[myTab]();
+    const [html, banner] = await Promise.all([views[myTab](), alertBanner()]);
     if (gen !== generation || myTab !== tab) return; // a newer render won
-    $("#view").innerHTML = html;
+    $("#view").innerHTML = banner + html;
     const pre = document.querySelector("#view pre");
     if (keep && pre) pre.scrollTop = keep.atBottom ? pre.scrollHeight : keep.top;
     renderedTab = myTab;

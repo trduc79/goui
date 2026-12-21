@@ -268,6 +268,21 @@ func TestHistoryTrimKeepsNewest(t *testing.T) {
 	}
 }
 
+func TestRecentReadsTheTail(t *testing.T) {
+	s := New(t.TempDir())
+	for i := uint64(1); i <= 12; i++ {
+		r := rec(i, jobs.Done)
+		r.Name = strings.Repeat("n", 40<<10) // force the file past the tail window
+		if err := s.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := s.Recent(3)
+	if err != nil || len(rs) != 3 || rs[2].ID != 12 || rs[0].ID != 10 {
+		t.Fatalf("recent = %+v, %v", rs, err)
+	}
+}
+
 func TestDefaultDirEnv(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("GOUI_JOBS_DIR", d)
