@@ -286,7 +286,10 @@ Teams, Slack, OneNote, Storage Explorer and other UIA apps inside a Remote
 Desktop session can be driven from the local PC over screen (optical codes)
 and keyboard (typed base32), with encrypted, compact frames. Run
 `goui helper serve` in the session and `goui remote <cmd>` locally; a hub
-process reuses one session and `goui dashboard` shows performance.
+process reuses one session and `goui dashboard` (the web portal) shows the
+agent's status, running jobs and history, loaded plugins, hub logs and
+performance, and can start, stop or restart the hub. See
+[docs/portal.md](docs/portal.md).
 `goui remote edge <command>` (and `goui remote plugin <name> ...`) drives Microsoft Edge through the edgeai
 hub in the session (found, or started, by the helper). See
 [docs/](docs/README.md): remote-link, protocol, input-modes, operations,

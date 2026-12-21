@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/jobstore"
 )
 
 const protocolVersion = "2025-06-18"
@@ -371,7 +372,7 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
-	q := newQueueState(byName, 4)
+	q := newQueueStateWithStore(byName, 4, jobstore.New(jobstore.DefaultDir()))
 	qt := queueTools(q)
 	ts = append(ts, qt...)
 	for _, t := range qt {

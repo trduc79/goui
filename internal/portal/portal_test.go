@@ -1,0 +1,213 @@
+package portal
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"goui/internal/jobs"
+	"goui/internal/jobstore"
+)
+
+func do(h http.Handler, method, target string, body io.Reader) *httptest.ResponseRecorder {
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(method, target, body))
+	return rr
+}
+
+func decode(t *testing.T, rr *httptest.ResponseRecorder, out any) {
+	t.Helper()
+	if err := json.Unmarshal(rr.Body.Bytes(), out); err != nil {
+		t.Fatalf("decode %q: %v", rr.Body.String(), err)
+	}
+}
+
+func TestRoutesListOnlyProvidedSources(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{Status: func() Status { return Status{UptimeSec: 12.5} }})
+
+	rr := do(mux, "GET", "/api", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d", rr.Code)
+	}
+	var got struct {
+		Endpoints []string `json:"endpoints"`
+	}
+	decode(t, rr, &got)
+	if len(got.Endpoints) != 1 || got.Endpoints[0] != "/api/status" {
+		t.Fatalf("endpoints = %v", got.Endpoints)
+	}
+	if rr := do(mux, "GET", "/api/jobs", nil); rr.Code != http.StatusNotFound {
+		t.Fatalf("unmounted route code = %d, want 404", rr.Code)
+	}
+	if rr := do(mux, "GET", "/api/nope", nil); rr.Code != http.StatusNotFound {
+		t.Fatalf("api subpath code = %d, want 404", rr.Code)
+	}
+}
+
+func TestStatusAndMethodCheck(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{Status: func() Status {
+		return Status{Version: "1.2.3", Platform: "windows/amd64", Hub: "running", UptimeSec: 61}
+	}})
+	rr := do(mux, "GET", "/api/status", nil)
+	var st Status
+	decode(t, rr, &st)
+	if st.Version != "1.2.3" || st.Hub != "running" || st.UptimeSec != 61 {
+		t.Fatalf("status = %+v", st)
+	}
+	if rr := do(mux, "POST", "/api/status", nil); rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("post = %d allow %q", rr.Code, rr.Header().Get("Allow"))
+	}
+}
+
+func TestJobsAreNeverNull(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{Jobs: func() []jobstore.Record { return nil }})
+	rr := do(mux, "GET", "/api/jobs", nil)
+	if strings.TrimSpace(rr.Body.String()) != "[]" {
+		t.Fatalf("empty jobs = %q, want []", rr.Body.String())
+	}
+}
+
+func TestHistoryLimitIsClamped(t *testing.T) {
+	var got int
+	mux := http.NewServeMux()
+	Register(mux, Sources{History: func(n int) []jobstore.Record {
+		got = n
+		return []jobstore.Record{{ID: 9, State: jobs.Done}}
+	}})
+	cases := []struct {
+		query string
+		want  int
+	}{
+		{"", defaultLimit},
+		{"?limit=10", 10},
+		{"?limit=99999", maxLimit},
+		{"?limit=0", 1},
+		{"?limit=abc", defaultLimit},
+	}
+	for _, c := range cases {
+		do(mux, "GET", "/api/history"+c.query, nil)
+		if got != c.want {
+			t.Errorf("%q: limit = %d, want %d", c.query, got, c.want)
+		}
+	}
+}
+
+func TestLogs(t *testing.T) {
+	var gotSource string
+	var gotLines int
+	mux := http.NewServeMux()
+	Register(mux, Sources{Logs: func(source string, lines int) ([]string, error) {
+		gotSource, gotLines = source, lines
+		if source == "bad" {
+			return nil, errors.New(`unknown log source "bad"`)
+		}
+		return []string{"one", "two"}, nil
+	}})
+	rr := do(mux, "GET", "/api/logs", nil)
+	if gotSource != "hub" || gotLines != defaultLines {
+		t.Fatalf("defaults = %q, %d", gotSource, gotLines)
+	}
+	var out struct {
+		Source string   `json:"source"`
+		Lines  []string `json:"lines"`
+	}
+	decode(t, rr, &out)
+	if out.Source != "hub" || len(out.Lines) != 2 {
+		t.Fatalf("logs = %+v", out)
+	}
+	do(mux, "GET", "/api/logs?source=host&lines=5", nil)
+	if gotSource != "host" || gotLines != 5 {
+		t.Fatalf("query = %q, %d", gotSource, gotLines)
+	}
+	if rr := do(mux, "GET", "/api/logs?source=bad", nil); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad source code = %d", rr.Code)
+	}
+}
+
+func postControl(h http.Handler, body string, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/api/control", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestControl(t *testing.T) {
+	var action string
+	mux := http.NewServeMux()
+	Register(mux, Sources{Control: func(a string) (any, error) {
+		action = a
+		if a == "explode" {
+			return nil, errors.New("hub is not running")
+		}
+		return "stopped", nil
+	}})
+	rr := postControl(mux, `{"action":"hub-stop"}`, nil)
+	if rr.Code != http.StatusOK || action != "hub-stop" {
+		t.Fatalf("control = %d, action %q", rr.Code, action)
+	}
+	var out struct {
+		Action string `json:"action"`
+		Result any    `json:"result"`
+	}
+	decode(t, rr, &out)
+	if out.Action != "hub-stop" || out.Result != "stopped" {
+		t.Fatalf("reply = %+v", out)
+	}
+	if rr := do(mux, "GET", "/api/control", nil); rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("get code = %d", rr.Code)
+	}
+	// A browser form can post text/plain cross-origin: refuse it, and refuse a
+	// foreign Origin, but accept the page's own origin.
+	if rr := postControl(mux, `{"action":"hub-stop"}`, map[string]string{"Content-Type": "text/plain"}); rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `{"action":"hub-stop"}`, map[string]string{"Origin": "http://evil.example"}); rr.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `{"action":"hub-stop"}`, map[string]string{"Origin": "http://example.com"}); rr.Code != http.StatusOK {
+		t.Fatalf("same origin code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `not json`, nil); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad json code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `{}`, nil); rr.Code != http.StatusBadRequest {
+		t.Fatalf("missing action code = %d", rr.Code)
+	}
+	rr = postControl(mux, `{"action":"explode"}`, nil)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "hub is not running") {
+		t.Fatalf("failed action = %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+func TestPluginsAndMetrics(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Plugins: func() []Plugin {
+			return []Plugin{{Name: "edge", Commands: []string{"nav"}, Capabilities: []Capability{{Name: "tabs", Risk: "low"}}}}
+		},
+		Metrics: func() any { return map[string]any{"sources": []int{1, 2}} },
+	})
+	rr := do(mux, "GET", "/api/plugins", nil)
+	var ps []Plugin
+	decode(t, rr, &ps)
+	if len(ps) != 1 || ps[0].Name != "edge" || ps[0].Capabilities[0].Name != "tabs" {
+		t.Fatalf("plugins = %+v", ps)
+	}
+	rr = do(mux, "GET", "/api/metrics", nil)
+	var m map[string]any
+	decode(t, rr, &m)
+	if len(m["sources"].([]any)) != 2 {
+		t.Fatalf("metrics = %+v", m)
+	}
+}

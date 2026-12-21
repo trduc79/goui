@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"goui/internal/jobs"
+	"goui/internal/jobstore"
 )
 
 // queueState owns the MCP server's job scheduler and the jobs submitted to it.
@@ -21,15 +23,71 @@ type queueState struct {
 	mu   sync.Mutex
 	byID map[uint64]*jobs.Job
 
-	reg map[string]tool // the server's tool registry (filled before calls)
+	reg map[string]tool
+
+	// store, when set, keeps the active snapshot and the history on disk for
+	// the portal. active is owned by the scheduler's event goroutine.
+	store  *jobstore.Store
+	active map[uint64]jobstore.Record
 }
 
 func newQueueState(reg map[string]tool, maxParallel int) *queueState {
-	return &queueState{
-		sched: jobs.New(jobs.Options{MaxParallel: maxParallel}),
+	return newQueueStateWithStore(reg, maxParallel, nil)
+}
+
+func newQueueStateWithStore(reg map[string]tool, maxParallel int, store *jobstore.Store) *queueState {
+	q := &queueState{
 		byID:  map[uint64]*jobs.Job{},
 		reg:   reg,
+		store: store,
 	}
+	opts := jobs.Options{MaxParallel: maxParallel}
+	if store != nil {
+		q.active = map[uint64]jobstore.Record{}
+		opts.OnEvent = q.record
+	}
+	q.sched = jobs.New(opts)
+	return q
+}
+
+// record persists one scheduler event: finished jobs go to the history, and
+// the active snapshot always mirrors the queued and running ones. It runs on
+// the scheduler's single event goroutine.
+func (q *queueState) record(i jobs.JobInfo) {
+	r := recordFromInfo(i)
+	if i.State.Terminal() {
+		delete(q.active, i.ID)
+		_ = q.store.Append(r)
+	} else {
+		q.active[i.ID] = r
+	}
+	rs := make([]jobstore.Record, 0, len(q.active))
+	for _, a := range q.active {
+		rs = append(rs, a)
+	}
+	sort.Slice(rs, func(a, b int) bool { return rs[a].ID < rs[b].ID })
+	_ = q.store.SaveActive(rs)
+}
+
+func recordFromInfo(i jobs.JobInfo) jobstore.Record {
+	return jobstore.Record{
+		ID:        i.ID,
+		Name:      i.Name,
+		Mode:      i.Mode,
+		Access:    i.Access,
+		Resources: i.Resources,
+		Priority:  i.Priority,
+		State:     i.State,
+		Enqueued:  parseRecordTime(i.Enqueued),
+		Started:   parseRecordTime(i.Started),
+		Finished:  parseRecordTime(i.Finished),
+		Error:     i.Error,
+	}
+}
+
+func parseRecordTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, s)
+	return t
 }
 
 // submitArgs builds a scheduler spec from the submit tool arguments.
