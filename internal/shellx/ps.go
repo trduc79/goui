@@ -153,6 +153,11 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	if err != nil {
 		return nil, err
 	}
+	// A table or text result for the disk path is streamed as it is printed; the
+	// JSON form is captured first (it is one document, not lines).
+	if req.To != "" && as != shellreq.AsJSON {
+		return s.psToDisk(ctx, req, as, exe, env, ent, t0)
+	}
 	content := buildPS(req.Script, as, s.cfg.PSCLM)
 	res, err := s.runPS(ctx, exe, content, env)
 	if err != nil {
@@ -181,9 +186,6 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 	var out any
 	switch as {
 	case shellreq.AsText:
-		if req.To != "" {
-			return nil, errors.New("ps: a result sent to the disk must be a table (as=table or as=json)")
-		}
 		out = buildTextReply(string(res.Stdout), cfg)
 		if res.Truncated {
 			tr := out.(textReply)

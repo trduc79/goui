@@ -142,6 +142,54 @@ func TestPSRedactsOutput(t *testing.T) {
 	}
 }
 
+// -to disk streams the script's output: a table as CSV records, text as lines,
+// and the capture limit no longer applies.
+func TestPSStreamsToDisk(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", func(c *Config) { c.CaptureMax = 512 })
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `1..200 | ForEach-Object { [pscustomobject]@{ n = $_ } }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if len(fe.rows) != 200 || fe.req.Format != "csv" || len(fe.req.Cols) != 1 || fe.req.Cols[0] != "n" {
+		t.Fatalf("%d rows, req %+v", len(fe.rows), fe.req)
+	}
+	if fe.rows[199][0] != "200" {
+		t.Errorf("last row = %v", fe.rows[199])
+	}
+}
+
+func TestPSTextToDisk(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `"line one"; "line two"`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsText}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if fe.req.Format != "text" || strings.Join(fe.lines, "|") != "line one|line two" {
+		t.Fatalf("lines %q, req %+v", fe.lines, fe.req)
+	}
+}
+
+// A script that fails after some output must fail the transfer, not finish it.
+func TestPSStreamFailureIsNotComplete(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ n = 1 }; throw "boom"`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestPSTTL(t *testing.T) {
 	needPowerShell(t)
 	s, _ := newTestService(t, "ps", func(c *Config) { c.PSTTL = time.Hour })

@@ -54,9 +54,12 @@ number is the transfer's number for `disk status`, `disk ls` and `disk get`.
   connection with a rolled-back transaction and the SELECT guard. The output carries an end marker:
   a query that dies half way (or a helper that stops reading) makes the transfer **fail**, never
   look complete. `-cols` does not apply (choose the columns in the SELECT).
-- **az, adf and the other recipes, ps (as=table or json)** export the whole table the command
-  produced (all REST pages are followed). They are not streamed: the helper holds the table first.
-  `-changed`, write actions and text output refuse `-to disk`.
+- **az, adf and the other recipes, ps as=json** export the whole table the command produced (all
+  REST pages are followed). They are not streamed: the helper holds the table first. `-changed`
+  and write actions refuse `-to disk`.
+- **ps as=table or text** is streamed: CSV records (or text lines) go to the cutter as PowerShell
+  prints them, so the capture limit does not apply. The script ends with a marker, and a script
+  that dies half way makes the transfer **fail**, never look complete.
 - **Redaction** is applied to every cell exactly as a reply would (card numbers masked) unless the
   operator turned it off.
 - **Speed.** The rows are formatted by a small compiled class (`Add-Type`): 120,000 rows of ten
@@ -138,8 +141,6 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
 ## Not built yet
 - **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
   defaults above are estimates from the plan.
-- **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
-  output).
 - **D3** several streams, `-disk-yield`, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).
