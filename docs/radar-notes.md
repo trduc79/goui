@@ -17,6 +17,7 @@ at the end.
 | `adf.failures`: top-level failures only, root cause, recovered runs, capped why walks | `internal/shellx/adf_failures.go` | `adf_failures_test.go` |
 | `adf.deps`: static check activities, what they read, dependsOn order, `waitOnCompletion`; with a run, the Lookup row/columns and the Fail message | `internal/shellx/deps.go` | `deps_test.go` |
 | SQL triage: `sql.pk`, `sql.dups`, `sql.refs`, `sql.fresh`, `ssis.errors`, `ssis.recent` | `internal/shellx/sql_recipes.go` | `sql_recipes_test.go` |
+| Host storage: append-only monthly JSONL with torn-line recovery, gob snapshots + log tail, atomic JSON config with line-numbered errors and last-good fallback, one-writer hub lock | `internal/radar/store.go`, `snapshot.go`, `config.go`, `lock_windows.go` | `internal/radar/store_test.go` |
 
 Everything is read-only and goes through the existing families, allowlists,
 guards and byte budgets. No new dependency was added.
@@ -58,15 +59,16 @@ guards and byte budgets. No new dependency was added.
    what the run saw, but mapping a control-table row or file path to the upstream
    pipeline (and that pipeline's status today) needs the Map (R3). The Fail
    dependency heuristic of `adf.why` applies here too.
-9. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
-   `rules.json`: the recipes use the compiled-in defaults. The plan wants the
-   file next to `goui.exe` (or a flag), which belongs with the helper flags in
-   `cmd/goui/remote.go`.
-10. **Power BI, Databricks, blob, the watch, the map, the dashboard and the AI
+10. **The host store is the record layer only.** The graph store, the timing
+    model, cadence inference, the state engine and commitments (R3) are not on
+    top of it yet. The hub lock is `LockFileEx` on Windows (released by the
+    system on a crash) and `flock` elsewhere.
+11. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
+    `rules.json`: the recipes use the compiled-in defaults. The plan wants the
+    file next to `goui.exe` (or a flag), which belongs with the helper flags in
+    `cmd/goui/remote.go`.
+12. **Power BI, Databricks, blob, the watch, the map, the dashboard and the AI
     layer are not touched here.** They are R1's other families and R3-R6.
-11. **The PR base.** The branch is cut from the local `main` tip, which is ahead
-    of `origin/main`; the pull request therefore also shows the earlier local
-    commits unless `main` is pushed first.
 
 ## Next steps, in the plan's order
 
