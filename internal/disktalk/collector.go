@@ -28,6 +28,7 @@ type CollectorConfig struct {
 	AckEvery    time.Duration // at most this often while something changed (10 s)
 	Keep        time.Duration // received results kept this long (7 days)
 	Audit       func(event string, fields map[string]any)
+	Metrics     func(Metrics) // the dashboard's view, if it is listening
 	Now         func() time.Time
 	Free        func(dir string) (int64, error)
 }
@@ -194,7 +195,7 @@ func (c *Collector) Close() {
 
 // Scan looks at every namespace folder once.
 func (c *Collector) Scan() {
-	nss, _ := os.ReadDir(c.cfg.Dir)
+	nss, err := os.ReadDir(c.cfg.Dir)
 	for _, ns := range nss {
 		if !ns.IsDir() || len(ns.Name()) != 8 {
 			continue
@@ -202,6 +203,31 @@ func (c *Collector) Scan() {
 		c.scanNS(ns.Name())
 	}
 	c.expire()
+	c.reportMetrics(err == nil)
+}
+
+// reportMetrics hands the receive state to the dashboard, if one is listening.
+func (c *Collector) reportMetrics(dirOK bool) {
+	if c.cfg.Metrics == nil {
+		return
+	}
+	m := Metrics{State: StateOK}
+	if !dirOK {
+		m.State = StateDown
+	}
+	c.mu.Lock()
+	for _, r := range c.recv {
+		if r.Done {
+			continue
+		}
+		m.Xfers++
+		// Only the chunks in the assembled result: r.Bytes counts those, and
+		// out-of-order ones (Have) are not in it.
+		m.Chunks += int64(r.Upto + 1)
+		m.Bytes += r.Bytes
+	}
+	c.mu.Unlock()
+	c.cfg.Metrics(m)
 }
 
 func (c *Collector) scanNS(ns string) {

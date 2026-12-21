@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"goui/internal/disktalk"
 	"goui/internal/rdpbridge"
 	"goui/internal/shellx"
 )
@@ -64,6 +65,18 @@ func TestDiskRawFlag(t *testing.T) {
 	d.apply(&c)
 	if !c.DiskRaw {
 		t.Error("-disk-raw did not reach the shell config")
+	}
+}
+
+// diskMetrics is the one place the disk path's state meets the dashboard record.
+func TestDiskMetricsWiring(t *testing.T) {
+	old := rdpbridge.Stats
+	rdpbridge.Stats = rdpbridge.NewMetrics()
+	defer func() { rdpbridge.Stats = old }()
+	diskMetrics(disktalk.Metrics{State: "slow", KBs: 41, Xfers: 2, Chunks: 7, Bytes: 3 << 20, Stuck: 1, Err: "E"})
+	d := rdpbridge.Stats.Snapshot().Disk
+	if d == nil || *d != (rdpbridge.DiskInfo{State: "slow", KBs: 41, Xfers: 2, Chunks: 7, Bytes: 3 << 20, Stuck: 1, Err: "E"}) {
+		t.Fatalf("disk metrics = %+v", d)
 	}
 }
 
