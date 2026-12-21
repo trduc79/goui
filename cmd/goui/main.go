@@ -136,7 +136,7 @@ AI / MCP:
                                read-thread, open-thread-window,
                                open-message-window, search, open-result, clear-search,
                                windows
-  edge <subcommand>            Edge window discovery: windows
+  edge windows                 list local Edge browser windows (UI Automation)
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
                                open, read, scroll, windows, snapshot (read-only UI
                                tree to a JSON file; run inside a remote session)
@@ -641,7 +641,7 @@ func cmdSlack(args []string) error {
 
 func cmdEdge(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui edge <windows> [options]")
+		return errors.New("usage: goui edge windows")
 	}
 	sub := args[0]
 	rest := args[1:]

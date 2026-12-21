@@ -230,6 +230,15 @@ the hidden `TeamsWebView` window and restores it with `SW_SHOWNOACTIVATE`
 without clicking the tray icon or stealing focus. A fully exited Teams must be
 started manually; goui only finds running processes.
 
+### Edge windows
+
+`goui edge windows` / `goui_edge_windows` list the local Edge browser windows
+(hwnd, title, class, exe, pid) best first, so parallel tasks can target
+separate windows with the generic window tools. Edge control through edgeai
+(`goui remote edge`) is separate: it targets a profile/tab over CDP, not an
+hwnd, and when Edge runs in a remote session this discovery lists nothing
+locally.
+
 ### Windows App support
 
 The Windows App (Windows 365 / Azure Virtual Desktop / remote desktop client)
