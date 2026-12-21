@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"goui/internal/audit"
+	"goui/internal/jobs"
 	"goui/internal/jobstore"
 	"goui/internal/plugin"
 	"goui/internal/portal"
@@ -256,6 +257,38 @@ func portalDisk() portal.Disk {
 	return d
 }
 
+// portalAlerts flags what an operator should look at now: a failed job from
+// the last few minutes, a hub that is not running, or a metrics record that
+// stopped updating.
+func portalAlerts(store *jobstore.Store, dir, hub string) []portal.Alert {
+	out := []portal.Alert{}
+	if hub == "hub not running" {
+		out = append(out, portal.Alert{Level: "warn", Text: "no hub is running (one starts on demand for remote commands)"})
+	}
+	if hist, _ := store.History(20); len(hist) > 0 {
+		failed := 0
+		var newest jobstore.Record
+		for _, j := range hist {
+			if j.State != jobs.Failed {
+				continue
+			}
+			failed++
+			newest = j
+		}
+		if failed > 0 && !newest.Finished.IsZero() && time.Since(newest.Finished) < 10*time.Minute {
+			out = append(out, portal.Alert{Level: "error", Text: fmt.Sprintf("%d of the last %d jobs failed; newest: #%d %s: %s",
+				failed, len(hist), newest.ID, newest.Name, newest.Error)})
+		}
+	}
+	for _, src := range dashState(dir) {
+		if src.AgeSec > 60 {
+			age := (time.Duration(src.AgeSec * float64(time.Second))).Round(time.Second)
+			out = append(out, portal.Alert{Level: "warn", Text: fmt.Sprintf("%s metrics are %v old", src.Name, age)})
+		}
+	}
+	return out
+}
+
 // portalSources builds the portal data shared by the dashboard and the MCP
 // server's own portal: status, plugins, logs, hub control and metrics. store
 // may be nil when the caller supplies its own job views.
@@ -280,6 +313,7 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 		Metrics:     func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
 		Sessions:    portalSessions,
 		Disk:        portalDisk,
+		Alerts:      func() []portal.Alert { return portalAlerts(store, dir, hubState()) },
 		Audit: func(e audit.Entry) {
 			if err := al.Append(e); err != nil {
 				fmt.Fprintf(os.Stderr, "goui: audit: %v\n", err)

@@ -568,6 +568,26 @@ func TestSessionsAndDiskEmpty(t *testing.T) {
 	}
 }
 
+func TestAlerts(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{Alerts: func() []Alert {
+		return []Alert{{Level: "error", Text: "a job failed"}}
+	}})
+	rr := do(mux, "GET", "/api/alerts", nil)
+	var as []Alert
+	decode(t, rr, &as)
+	if len(as) != 1 || as[0].Level != "error" || as[0].Text != "a job failed" {
+		t.Fatalf("alerts = %+v", as)
+	}
+	// No alerts is an empty array, not null.
+	mux = http.NewServeMux()
+	Register(mux, Sources{Alerts: func() []Alert { return nil }})
+	rr = do(mux, "GET", "/api/alerts", nil)
+	if strings.TrimSpace(rr.Body.String()) != "[]" {
+		t.Fatalf("empty alerts = %q", rr.Body.String())
+	}
+}
+
 func TestPluginsAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, Sources{

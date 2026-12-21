@@ -2,15 +2,69 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"goui/internal/jobs"
+	"goui/internal/jobstore"
 	"goui/internal/plugin"
 	"goui/internal/portal"
 	"goui/internal/rdpbridge"
 )
+
+func TestPortalAlerts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "metrics")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := jobstore.New(filepath.Join(home, "jobs"))
+	if as := portalAlerts(store, dir, "hub running"); len(as) != 0 {
+		t.Fatalf("alerts = %+v", as)
+	}
+
+	// A failed job from the last few minutes is an error.
+	if err := store.Append(jobstore.Record{ID: 4, Name: "slack read", State: jobs.Failed, Error: "window not found", Finished: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	as := portalAlerts(store, dir, "hub running")
+	if len(as) != 1 || as[0].Level != "error" || !strings.Contains(as[0].Text, "window not found") {
+		t.Fatalf("alerts = %+v", as)
+	}
+
+	// An old failure is not worth a banner any more.
+	old := jobstore.New(filepath.Join(home, "old"))
+	if err := old.Append(jobstore.Record{ID: 5, Name: "old", State: jobs.Failed, Error: "x", Finished: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if as := portalAlerts(old, dir, "hub running"); len(as) != 0 {
+		t.Fatalf("old failure alerts = %+v", as)
+	}
+
+	// A hub that is not running is a warning.
+	if as := portalAlerts(old, dir, "hub not running"); len(as) != 1 || as[0].Level != "warn" {
+		t.Fatalf("hub alerts = %+v", as)
+	}
+
+	// A metrics record that stopped updating is a warning.
+	rec := filepath.Join(dir, "host.jsonl")
+	if err := os.WriteFile(rec, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(rec, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	as = portalAlerts(old, dir, "hub running")
+	if len(as) != 1 || as[0].Level != "warn" || !strings.Contains(as[0].Text, "host metrics") {
+		t.Fatalf("stale alerts = %+v", as)
+	}
+}
 
 // The disk view reads the collector's folder: with nothing received it reports
 // no error and an empty list.
