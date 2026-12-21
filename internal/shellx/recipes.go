@@ -233,6 +233,8 @@ func recipeList() []*recipe {
 			Params: []recipeParam{sinceParam()}, run: adfHealth},
 		{Name: "adf.failures", Doc: "the top-level failures of the window with their root cause and whether they recovered: adf.failures [since=24h]", Needs: factoryNeeds,
 			Params: []recipeParam{sinceParam()}, run: adfFailures},
+		{Name: "map.adf", Doc: "ADF objects as compact records with a hash (with -changed, only what changed): kind, name, node, hash, calls, datasets", Needs: factoryNeeds,
+			run: mapADF},
 	}
 }
 
@@ -433,6 +435,9 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	}
 	if strings.HasPrefix(r.Name, "blob.") && !s.cfg.Has("az") {
 		return nil, errors.New("the blob recipes need the az family: start the helper with -shell az")
+	}
+	if strings.HasPrefix(r.Name, "map.") && !s.cfg.Has("az") {
+		return nil, errors.New("the map recipes need the az family: start the helper with -shell az")
 	}
 	if r.Write {
 		if !s.cfg.ADFWrite {
