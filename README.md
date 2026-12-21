@@ -114,6 +114,37 @@ the tool returns an error explaining the opt-in instead of switching.
 Temporarily shown windows use `SW_SHOWNOACTIVATE` and are restored afterwards
 along with the previous foreground window.
 
+### Native and web variants (app link)
+
+The same app can be reached natively (Slack Desktop, Teams desktop through UI
+Automation) or on the web (Slack, Teams, Outlook and Power BI in Microsoft Edge
+through edgeai). They do not support the same things: for example a Slack read
+is `brief` natively (UI Automation activates the Electron window for a moment)
+and `background` on the web (Chrome DevTools Protocol).
+
+`internal/applink` links the two variants of each app and records, per
+capability (`read`, `open`, `search`, `act`, `send`, ...), which backend
+supports it and in which input mode. It can then plan:
+
+```powershell
+goui applink                                   # the link table
+goui applink -app slack                        # one app
+goui applink -app slack -capability read -mode background
+                                               # -> web (native needs brief)
+goui applink -app slack -capability read -prefer native -fallback
+                                               # -> native, then web
+```
+
+`-mode` is the maximum intrusiveness allowed (`background` < `brief` <
+`foreground`), `-prefer` names a backend, `-fallback` keeps the other one as a
+fallback, and `-unavailable native,web` excludes backends that are not
+reachable now. `-json` and `-markdown` change the output. The MCP tool
+`goui_app_link` takes the same arguments and returns the table or plan as JSON.
+The planner never starts an app, Edge or a remote session; it only decides
+which variant to try. The runner (`applink.Registry.Run`) falls back after an
+error for read-like capabilities and stops after a mutating one unless the
+caller explicitly allows it. See [docs/plan-app-link.md](docs/plan-app-link.md).
+
 ### Slack Desktop support
 
 Slack Desktop uses Chromium UI Automation rather than exposed Win32 child
@@ -586,6 +617,7 @@ Tools (all prefixed `goui_`):
 | `goui_storageexplorer_break_lease` | Check or (with confirm) break a blob lease |
 | `goui_storageexplorer_navigate` | Type a path into the Blob Explorer address bar |
 | `goui_storageexplorer_tree` | Recursive folder/file listing with metadata |
+| `goui_app_link` | Native/web variants per app: capability table, or an ordered backend plan for a capability |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on
@@ -628,6 +660,9 @@ queued or running job.
 - `internal/jobs/` — two-lane job scheduler: exclusive foreground lane,
   parallel background lane with per-resource compatibility, input mailboxes,
   cancellation and status.
+- `internal/applink/` — links the native and web variant of each app, records
+  per-capability input modes, and plans/executes backend fallback
+  (`goui applink`, MCP `goui_app_link`).
 - `internal/teams/` — Microsoft Teams window discovery, UIA actions, snapshot
   parsers, and structured rail/conversation types exposed by `goui teams` and
   `goui_teams_*`; `probe_test.go` dumps the live UIA tree for adapter
