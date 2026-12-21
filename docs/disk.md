@@ -134,8 +134,7 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
 - **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
   defaults above are estimates from the plan.
 - **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
-  output); `-disk-raw`; the compact binary form of the request (a `-to disk` call travels as a
-  JSON request of about 30 bytes more after `Pack`); the extended options byte.
+  output); `-disk-raw`.
 - **D3** several streams, `-disk-yield`, `disk ack` over the screen link, the dashboard, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).

@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 
 	"goui/internal/shellreq"
 )
@@ -23,7 +25,11 @@ import (
 //	             0x10 cols, 0x20 cell, 0x40 as
 //	then, in that order, for each flag set: uvarint max_bytes, uvarint max_rows,
 //	(nothing for raw / full_ids), uvarint count + strings, uvarint cell, one byte
-//	(1 text, 2 table, 3 json).
+//	(1 text, 2 table, 3 json; 0x80 changed; 0x40 an extended options byte follows
+//	at the end of the block: bit0 to disk, bits1-2 the format).
+//
+// The flags byte is full, so the extended options (the disk path) ride in the as
+// byte and in one extra byte after it.
 //
 // az:  options, query (string), uvarint token count, tokens
 // ctx: op byte (1 show, 2 set, 3 unset), uvarint count, items
@@ -68,6 +74,11 @@ const (
 // asChanged is set in the "as" byte of the options block when Opts.Changed is on.
 const asChanged = 0x80
 
+// asExt is set in the "as" byte when an extended options byte follows at the end
+// of the options block. The flags byte is full (0x80 is wait), so the extension
+// rides here, in the free bits of the as byte.
+const asExt = 0x40
+
 const (
 	optMaxBytes = 1 << iota
 	optMaxRows
@@ -78,6 +89,36 @@ const (
 	optAs
 	optWait // 0x80
 )
+
+// The extended options byte (docs/plan-disktalk.md 9.2): bit0 the result goes to
+// the disk path, bits1-2 the export format. The rest is reserved and must be 0.
+const (
+	extToDisk = 1 << iota
+	extFmt0
+	extFmt1
+	extUsed = extToDisk | extFmt0 | extFmt1
+)
+
+// diskFmts are the export formats of the disk path. Append only: an entry's
+// position is its code (0 is no format, the helper's default). The extended
+// options byte holds the code in two bits, so at most four entries fit.
+var diskFmts = []string{"", "csv", "jsonl", "text"}
+
+func diskFmtCode(f string) (byte, bool) {
+	for i, t := range diskFmts {
+		if t == f {
+			return byte(i), true
+		}
+	}
+	return 0, false
+}
+
+func diskFmtFromCode(c byte) string {
+	if int(c) >= len(diskFmts) {
+		return ""
+	}
+	return diskFmts[c]
+}
 
 var shortIDTokenRe = regexp.MustCompile(`^#[0-9a-f]{8}$`)
 
@@ -109,12 +150,27 @@ func asFromCode(c byte) (string, bool) {
 
 // appendOpts writes the options block; it reports false for options it cannot hold.
 func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
-	if o.MaxBytes < 0 || o.MaxRows < 0 || o.Cell < 0 || len(o.Cols) > shellreq.MaxCols || o.To != "" || o.Fmt != "" {
+	if o.MaxBytes < 0 || o.MaxRows < 0 || o.Cell < 0 || len(o.Cols) > shellreq.MaxCols {
+		return nil, false
+	}
+	if o.To != "" && o.To != shellreq.ToDisk {
 		return nil, false
 	}
 	ac, ok := asCode(o.As)
 	if !ok {
 		return nil, false
+	}
+	fc, ok := diskFmtCode(o.Fmt)
+	if !ok {
+		return nil, false
+	}
+	var ext byte
+	if o.To == shellreq.ToDisk {
+		ext |= extToDisk
+	}
+	ext |= fc << 1
+	if ext != 0 {
+		ac |= asExt // the extended options byte follows at the end of the block
 	}
 	if o.Changed {
 		ac |= asChanged // rides in the as byte: the flags byte is full
@@ -169,6 +225,9 @@ func appendOpts(b []byte, o shellreq.Opts) ([]byte, bool) {
 	if flags&optWait != 0 {
 		b = binary.AppendUvarint(b, uint64(o.Wait))
 	}
+	if ext != 0 {
+		b = append(b, ext)
+	}
 	return b, true
 }
 
@@ -196,10 +255,12 @@ func (r *reader) opts() shellreq.Opts {
 	if flags&optCell != 0 {
 		o.Cell = int(r.uvarint())
 	}
+	ext := false
 	if flags&optAs != 0 {
 		c, _ := r.byte()
 		o.Changed = c&asChanged != 0
-		c &^= asChanged
+		ext = c&asExt != 0
+		c &^= asChanged | asExt
 		if c != 0 {
 			as, ok := asFromCode(c)
 			if !ok {
@@ -210,6 +271,16 @@ func (r *reader) opts() shellreq.Opts {
 	}
 	if flags&optWait != 0 {
 		o.Wait = int(r.uvarint())
+	}
+	if ext {
+		e, _ := r.byte()
+		if e&^extUsed != 0 {
+			r.fail()
+		}
+		if e&extToDisk != 0 {
+			o.To = shellreq.ToDisk
+		}
+		o.Fmt = diskFmtFromCode((e >> 1) & 3)
 	}
 	return o
 }
@@ -516,6 +587,165 @@ func decodeCtx(b []byte) (string, error) {
 	return string(out), err
 }
 
+// diskSubs are the disk operations that have a compact form. Append only: a
+// sub-op's position is its code, and 0 is never a sub-op.
+//
+//	1 status [id]        2 probe
+//	3 export id fmt      4 resend id, ranges
+//	5 cancel id          6 resume id
+var diskSubs = []string{"", shellreq.DiskStatus, shellreq.DiskProbe, shellreq.DiskExport, shellreq.DiskResend, shellreq.DiskCancel, shellreq.DiskResume}
+
+// chunkRange is one "a" or "a-b" item of a resend list.
+type chunkRange struct{ start, n int }
+
+const maxChunkList = 64
+
+func parseChunks(s string) ([]chunkRange, bool) {
+	if s == "" {
+		return nil, false
+	}
+	var out []chunkRange
+	for _, item := range strings.Split(s, ",") {
+		lo, hi := item, item
+		if i := strings.IndexByte(item, '-'); i >= 0 {
+			lo, hi = item[:i], item[i+1:]
+		}
+		a, err1 := strconv.Atoi(lo)
+		b, err2 := strconv.Atoi(hi)
+		// The decoder checks start+length <= 1<<24, so the last index is 1<<24-1.
+		if err1 != nil || err2 != nil || a < 0 || b < a || b >= 1<<24 {
+			return nil, false
+		}
+		out = append(out, chunkRange{start: a, n: b - a + 1})
+		if len(out) > maxChunkList {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+func formatChunks(rs []chunkRange) string {
+	var sb strings.Builder
+	for i, rg := range rs {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(strconv.Itoa(rg.start))
+		if rg.n > 1 {
+			sb.WriteByte('-')
+			sb.WriteString(strconv.Itoa(rg.start + rg.n - 1))
+		}
+	}
+	return sb.String()
+}
+
+// encodeDisk returns the compact form of a disk request, or false.
+func encodeDisk(arg string) ([]byte, bool) {
+	var a shellreq.DiskReq
+	if strictUnmarshal(arg, &a) != nil || a.ID < 0 {
+		return nil, false
+	}
+	code := byte(0)
+	for i, op := range diskSubs {
+		if i > 0 && op == a.Op {
+			code = byte(i)
+			break
+		}
+	}
+	if code == 0 {
+		return nil, false
+	}
+	b := []byte{code}
+	switch a.Op {
+	case shellreq.DiskStatus:
+		if a.Chunks != "" || a.Fmt != "" {
+			return nil, false
+		}
+		b = binary.AppendUvarint(b, uint64(a.ID))
+	case shellreq.DiskProbe:
+		if a.ID != 0 || a.Chunks != "" || a.Fmt != "" {
+			return nil, false
+		}
+	case shellreq.DiskExport:
+		fc, ok := diskFmtCode(a.Fmt)
+		if a.ID == 0 || a.Chunks != "" || !ok {
+			return nil, false
+		}
+		b = binary.AppendUvarint(b, uint64(a.ID))
+		b = append(b, fc)
+	case shellreq.DiskResend:
+		rs, ok := parseChunks(a.Chunks)
+		if a.ID == 0 || a.Fmt != "" || !ok || formatChunks(rs) != a.Chunks {
+			return nil, false
+		}
+		b = binary.AppendUvarint(b, uint64(a.ID))
+		b = binary.AppendUvarint(b, uint64(len(rs)))
+		for _, rg := range rs {
+			b = binary.AppendUvarint(b, uint64(rg.start))
+			b = binary.AppendUvarint(b, uint64(rg.n))
+		}
+	default: // cancel, resume
+		if a.ID == 0 || a.Chunks != "" || a.Fmt != "" {
+			return nil, false
+		}
+		b = binary.AppendUvarint(b, uint64(a.ID))
+	}
+	return b, true
+}
+
+// diskID reads a job number, bounded so the conversion cannot wrap.
+func (r *reader) diskID() int {
+	n := r.uvarint()
+	if n > 1<<31-1 {
+		r.fail()
+	}
+	return int(n)
+}
+
+func decodeDisk(b []byte) (string, error) {
+	r := reader{b: b}
+	sub, _ := r.byte()
+	if sub == 0 || int(sub) >= len(diskSubs) {
+		return "", errTruncated
+	}
+	var a shellreq.DiskReq
+	a.Op = diskSubs[sub]
+	switch a.Op {
+	case shellreq.DiskStatus:
+		a.ID = r.diskID()
+	case shellreq.DiskProbe:
+	case shellreq.DiskExport:
+		a.ID = r.diskID()
+		c, _ := r.byte()
+		if int(c) >= len(diskFmts) {
+			r.fail()
+		}
+		a.Fmt = diskFmtFromCode(c)
+	case shellreq.DiskResend:
+		a.ID = r.diskID()
+		n := r.uvarint()
+		if n > maxChunkList {
+			return "", errTruncated
+		}
+		rs := make([]chunkRange, 0, n)
+		for i := uint64(0); i < n; i++ {
+			start, ln := r.uvarint(), r.uvarint()
+			if ln == 0 || start > 1<<24 || ln > 1<<24 || start+ln > 1<<24 {
+				r.fail()
+			}
+			rs = append(rs, chunkRange{start: int(start), n: int(ln)})
+		}
+		a.Chunks = formatChunks(rs)
+	default:
+		a.ID = r.diskID()
+	}
+	if r.err != nil || len(r.b) != 0 {
+		return "", errTruncated
+	}
+	out, err := json.Marshal(a)
+	return string(out), err
+}
+
 // sameShellArg reports whether two argument texts of a shell op mean the same.
 func sameShellArg(op uint8, a, b string) bool {
 	switch op {
@@ -533,6 +763,9 @@ func sameShellArg(op uint8, a, b string) bool {
 		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 	case ExecCtx:
 		var x, y shellreq.CtxReq
+		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+	case ExecDisk:
+		var x, y shellreq.DiskReq
 		return strictUnmarshal(a, &x) == nil && strictUnmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 	}
 	return a == b
