@@ -1,9 +1,56 @@
 package radar
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestPropose(t *testing.T) {
+	s, _ := openTemp(t)
+	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	e := Edge{From: "blob:raw/orders/", To: "sql:dw/dbo.Orders", Kind: EdgeReads}
+	sug, isNew, err := Propose(s, now, Suggestion{Kind: "edge", Edge: &e, Why: "observed"})
+	if err != nil || !isNew || sug.State != SugPending || sug.Src != "ai" || !strings.HasPrefix(sug.ID, "sg-") {
+		t.Fatalf("%+v %v %v", sug, isNew, err)
+	}
+	again, isNew, err := Propose(s, now.Add(time.Minute), Suggestion{Kind: "edge", Edge: &e})
+	if err != nil || isNew || again.ID != sug.ID {
+		t.Errorf("duplicate: %+v %v %v", again, isNew, err)
+	}
+	if list, _ := LoadSuggestions(s); len(list) != 1 {
+		t.Errorf("list = %v", list)
+	}
+	// After a decision the same proposal can be made again.
+	again.State = SugAccepted
+	if _, err := SaveSuggestion(s, now.Add(2*time.Minute), again); err != nil {
+		t.Fatal(err)
+	}
+	third, isNew, _ := Propose(s, now.Add(3*time.Minute), Suggestion{Kind: "edge", Edge: &e})
+	if !isNew || third.ID != sug.ID {
+		t.Errorf("after accept: %+v %v", third, isNew)
+	}
+	if _, _, err := Propose(s, now, Suggestion{Kind: "edge"}); err == nil {
+		t.Error("an empty proposal was accepted")
+	}
+}
+
+func TestProposeUnknownAndMissing(t *testing.T) {
+	inc := Incident{ID: "12", Day: "2026-12-21", Root: "PL_Stage/Copy_Orders", Category: "unknown"}
+	sug := ProposeUnknownRule(inc)
+	if sug.Kind != "rule" || !strings.Contains(string(sug.Rule), `"^Copy_Orders$"`) || !strings.Contains(sug.Why, "PL_Stage/Copy_Orders") {
+		t.Errorf("%+v (%s)", sug, sug.Rule)
+	}
+	g := NewGraph()
+	e := Edge{From: "a", To: "b", Kind: EdgeReads}
+	if _, ok := ProposeMissingEdge(g, e); !ok {
+		t.Error("an edge missing from the map was not proposed")
+	}
+	g.AddEdge(e, time.Now())
+	if _, ok := ProposeMissingEdge(g, e); ok {
+		t.Error("an edge already in the map was proposed")
+	}
+}
 
 func TestSuggestionStore(t *testing.T) {
 	s, _ := openTemp(t)

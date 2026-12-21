@@ -258,6 +258,12 @@ func (g *Graph) Keys() []string {
 	return out
 }
 
+// HasEdge reports whether from -kind-> to is in the map.
+func (g *Graph) HasEdge(from, kind, to string) bool {
+	_, ok := g.edges[edgeID(from, kind, to)]
+	return ok
+}
+
 // Node returns a copy of one node.
 func (g *Graph) Node(key string) (Node, bool) {
 	n, ok := g.nodes[key]
