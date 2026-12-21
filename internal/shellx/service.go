@@ -37,6 +37,11 @@ type Config struct {
 	SQLMaxTimeout time.Duration // longest a call may ask for (100s)
 	SQLReadRows   int           // rows read from the server (2000); a call can ask for up to 5000
 
+	// Databricks: workspace aliases for the CLI with a login profile.
+	DbxProfiles map[string]DbxProfile
+	DbxExe      string
+	DbxTimeout  time.Duration
+
 	// ScriptCache is how many PowerShell scripts the helper keeps in memory for the
 	// host to run again by hash. Zero: none.
 	ScriptCache int
@@ -124,6 +129,7 @@ type Service struct {
 	writes  writeConfirm
 	armBase string // tests point this at a local server
 	azLoc   azLocator
+	dbxExec dbxExec // tests replace the Databricks CLI
 }
 
 // New validates cfg, fills in defaults and opens the state folder.
@@ -192,6 +198,16 @@ func New(cfg Config) (*Service, error) {
 		if cfg.SQLReadRows <= 0 {
 			cfg.SQLReadRows = 2000
 		}
+	}
+	if cfg.DbxProfiles == nil {
+		profiles, err := LoadDbxProfiles(os.Environ())
+		if err != nil {
+			return nil, err
+		}
+		cfg.DbxProfiles = profiles
+	}
+	if cfg.DbxTimeout <= 0 {
+		cfg.DbxTimeout = 60 * time.Second
 	}
 	s := &Service{
 		cfg:   cfg,

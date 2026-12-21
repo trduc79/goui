@@ -123,6 +123,31 @@ func TestDbxJobsAndJob(t *testing.T) {
 	}
 }
 
+func TestDbxRecipesThroughTheRecipeEngine(t *testing.T) {
+	s, _ := newTestService(t, "az", func(c *Config) {
+		c.DbxProfiles = map[string]DbxProfile{"prod": {Profile: "prod-p"}}
+	})
+	called := 0
+	s.dbxExec = func(ctx context.Context, exe string, args, env []string) (procResult, error) {
+		called++
+		if strings.HasPrefix(strings.Join(args, " "), "jobs get-run 1 ") {
+			return procResult{Stdout: []byte(`{"run_id":1,"run_name":"j","state":{"result_state":"FAILED"},"tasks":[]}`)}, nil
+		}
+		return procResult{Exit: 1, Stderr: "unexpected"}, nil
+	}
+	out, err := s.Recipe(context.Background(), recipeArg(t, "dbx.run", "1", "ws=prod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, rr := rows(t, out)
+	if strings.Join(cols, ",") != "key,value" || len(rr) == 0 || called != 1 {
+		t.Errorf("cols %v rows %v calls %d", cols, rr, called)
+	}
+	if _, err := s.Recipe(context.Background(), recipeArg(t, "dbx.run", "1", "ws=risk")); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Errorf("unknown workspace: %v", err)
+	}
+}
+
 func TestDbxStatus(t *testing.T) {
 	r, _ := fakeDbx(map[string]string{
 		"version":         `Databricks CLI v0.230.0`,

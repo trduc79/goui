@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,69 @@ func traceTail(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return shorten(RedactTrace(strings.Join(lines, "\n")), 400)
+}
+
+// dbxRunner builds the CLI runner for the ws= alias (default prod).
+func (c *recipeCall) dbxRunner() (*DbxRunner, error) {
+	alias := c.p["ws"]
+	if alias == "" {
+		alias = "prod"
+	}
+	p, ok := c.s.cfg.DbxProfiles[alias]
+	if !ok {
+		return nil, fmt.Errorf("dbx: workspace %q is not configured (set GOUI_DBX_%s_PROFILE in the .env next to goui.exe)", alias, strings.ToUpper(alias))
+	}
+	return &DbxRunner{Exe: c.s.cfg.DbxExe, Profile: p, Alias: alias, Timeout: c.s.cfg.DbxTimeout, Exec: c.s.dbxExec}, nil
+}
+
+// ---- recipe entry points ----
+
+func dbxRunRecipe(ctx context.Context, c *recipeCall) (*Table, error) {
+	r, err := c.dbxRunner()
+	if err != nil {
+		return nil, err
+	}
+	return dbxRun(ctx, r, os.Environ(), c.p["id"])
+}
+
+func dbxRunsRecipe(ctx context.Context, c *recipeCall) (*Table, error) {
+	r, err := c.dbxRunner()
+	if err != nil {
+		return nil, err
+	}
+	return dbxRuns(ctx, r, os.Environ(), c.sinceDur(), c.p["state"])
+}
+
+func dbxJobsRecipe(ctx context.Context, c *recipeCall) (*Table, error) {
+	r, err := c.dbxRunner()
+	if err != nil {
+		return nil, err
+	}
+	return dbxJobs(ctx, r, os.Environ())
+}
+
+func dbxJobRecipe(ctx context.Context, c *recipeCall) (*Table, error) {
+	r, err := c.dbxRunner()
+	if err != nil {
+		return nil, err
+	}
+	return dbxJob(ctx, r, os.Environ(), c.p["id"])
+}
+
+func dbxStatusRecipe(ctx context.Context, c *recipeCall) (*Table, error) {
+	r, err := c.dbxRunner()
+	if err != nil {
+		return nil, err
+	}
+	return dbxStatus(ctx, r, os.Environ())
+}
+
+func dbxHealthRecipe(ctx context.Context, c *recipeCall) (*Table, error) {
+	r, err := c.dbxRunner()
+	if err != nil {
+		return nil, err
+	}
+	return dbxHealth(ctx, r, os.Environ(), c.sinceDur())
 }
 
 // dbxRun is dbx.run: the failed task(s) of a run with their error and trace.
