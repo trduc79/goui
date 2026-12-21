@@ -31,8 +31,18 @@ func TestDiskInfoInSnapshot(t *testing.T) {
 	if !said {
 		t.Errorf("no hint for a stalled drive: %v", m.Snapshot().Hints)
 	}
+	// The snapshot is a copy: a writer changing the state does not change it.
+	m.SetDisk(DiskInfo{State: "ok"})
+	snap := m.Snapshot()
+	m.mu.Lock()
+	m.disk.State = "down"
+	m.mu.Unlock()
+	if snap.Disk.State != "ok" {
+		t.Errorf("the snapshot shares the disk state: %+v", snap.Disk)
+	}
+	// The disk state is not a link metric: a new connection's Reset keeps it.
 	m.Reset()
-	if s := m.Snapshot(); s.Disk != nil {
-		t.Errorf("disk survived Reset: %+v", s.Disk)
+	if s := m.Snapshot(); s.Disk == nil || s.Disk.State != "down" {
+		t.Errorf("disk did not survive Reset: %+v", s.Disk)
 	}
 }

@@ -35,7 +35,8 @@ func (m *Metrics) Reset() {
 	m.durs = map[string]time.Duration{}
 	m.cnts = map[string]int64{}
 	m.maxes = map[string]time.Duration{}
-	m.disk = nil
+	// The disk state is not a link metric: it is updated by the disk path itself
+	// and kept across a new connection, or it would vanish for minutes.
 	m.mu.Unlock()
 }
 
@@ -120,7 +121,10 @@ func (m *Metrics) Snapshot() Snapshot {
 		ElapsedMs: float64(time.Since(m.start)) / float64(time.Millisecond),
 		Phases:    map[string]PhaseStat{},
 		Counts:    map[string]int64{},
-		Disk:      m.disk,
+	}
+	if m.disk != nil {
+		d := *m.disk // a copy: a caller must not see it change under it
+		s.Disk = &d
 	}
 	for k, d := range m.durs {
 		s.Phases[k] = PhaseStat{Ms: float64(d) / float64(time.Millisecond), N: m.cnts[k+"#"], MaxMs: float64(m.maxes[k]) / float64(time.Millisecond)}

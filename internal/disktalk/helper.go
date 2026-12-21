@@ -728,6 +728,8 @@ func (h *Helper) reportMetrics() {
 		switch t.State {
 		case XCutting, XSend, XWaitHost, XSent:
 			m.Xfers++
+		case XDone, XFailed, XCancel, XExpired:
+			continue // the same rule as the collector: only what is in flight
 		}
 		for _, c := range t.Chunks {
 			if c.State == CWritten || c.State == CAcked {
@@ -737,6 +739,9 @@ func (h *Helper) reportMetrics() {
 		}
 	}
 	h.mu.Unlock()
+	if m.Xfers == 0 {
+		m.KBs = 0 // no transfer: the last measured rate is not current
+	}
 	h.cfg.Metrics(m)
 }
 

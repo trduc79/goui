@@ -221,7 +221,9 @@ func (c *Collector) reportMetrics(dirOK bool) {
 			continue
 		}
 		m.Xfers++
-		m.Chunks += int64(r.Upto + 1 + len(r.Have))
+		// Only the chunks in the assembled result: r.Bytes counts those, and
+		// out-of-order ones (Have) are not in it.
+		m.Chunks += int64(r.Upto + 1)
 		m.Bytes += r.Bytes
 	}
 	c.mu.Unlock()

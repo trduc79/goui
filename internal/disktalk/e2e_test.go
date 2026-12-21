@@ -196,14 +196,21 @@ func TestMetricsReportDriveAndTransfers(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitDone(5, 15*time.Second)
+	// The counters are for what is in flight: they must have shown the whole
+	// transfer at some point, and drop to zero when it ends.
+	var maxChunks, maxBytes int64
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		mu.Lock()
 		m := last
 		mu.Unlock()
-		if m.Chunks == int64(len(tr.Chunks)) && m.Xfers == 0 {
-			if m.State != StateOK || m.Bytes != tr.Gz || m.KBs <= 0 {
-				t.Errorf("metrics %+v, want state ok, %d bytes, a rate", m, tr.Gz)
+		maxChunks, maxBytes = max(maxChunks, m.Chunks), max(maxBytes, m.Bytes)
+		if m.Xfers == 0 && maxChunks > 0 {
+			if m.State != StateOK || m.KBs != 0 {
+				t.Errorf("metrics at the end %+v, want state ok and no rate", m)
+			}
+			if maxChunks != int64(len(tr.Chunks)) || maxBytes != tr.Gz {
+				t.Errorf("the metrics saw %d chunks / %d bytes, want %d / %d", maxChunks, maxBytes, len(tr.Chunks), tr.Gz)
 			}
 			return
 		}
