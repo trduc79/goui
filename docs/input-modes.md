@@ -28,11 +28,11 @@ and not measured.
 
 | App | Commands | Mode | How | Known by |
 |---|---|---|---|---|
-| teams | status, chats, read, scroll, snapshot | **background** | UI Automation reads and scroll-into-view; no input is sent | measured |
+| teams | status, chats, read, scroll, snapshot, windows | **background** | UI Automation reads and scroll-into-view; no input is sent | measured |
 | teams | open | **background** | UI Automation selection of a chat row; the view is restored afterwards | code |
 | teams | search, clear-search | **background** | default -search-mode auto: a posted click focuses the search box (verified through UI Automation before anything is typed), the query is posted as characters and Enter as a key; the results tab and Clear query/Back are posted clicks. Falls back to the foreground way only in auto mode when this fails; -search-mode background never falls back, -search-mode foreground forces real keystrokes (Ctrl+E, text, Enter), which need Teams in front | measured |
 | teams | write (send a message) | **foreground** | not offered over the remote link; locally it is never done without confirmation | code |
-| slack | status, threads, clear-search | **background** | UI Automation reads | measured |
+| slack | status, threads, clear-search, windows | **background** | UI Automation reads | measured |
 | slack | channels | **brief** | expands sidebar sections through UI Automation; Slack activates for about a third of a second and the previous window is restored | measured |
 | slack | open, read, open-thread, read-thread, scroll-thread, search, open-result, open-*-window | **brief** | UI Automation Invoke/Select/SetValue on an Electron window | code |
 | onenote | status, read | **background** | UI Automation reads | measured |

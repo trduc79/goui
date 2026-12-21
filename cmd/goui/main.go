@@ -534,6 +534,9 @@ func cmdSlack(args []string) error {
 		return err
 	}
 	if sub == "windows" {
+		if hwnd != 0 {
+			return errors.New("--hwnd is not used by windows; it lists every Slack window")
+		}
 		return printJSON(slack.Windows())
 	}
 	client, err := slack.New(uintptr(hwnd))
@@ -683,6 +686,9 @@ func runTeams(args []string, w io.Writer) error {
 		})
 	}
 	if sub == "windows" {
+		if hwnd != 0 {
+			return errors.New("--hwnd is not used by windows; it lists every Teams window")
+		}
 		return printJSONTo(w, teams.Windows())
 	}
 	client, err := teams.New(uintptr(hwnd))

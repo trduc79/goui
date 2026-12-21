@@ -208,9 +208,11 @@ goui teams windows                    # all Teams windows (main, accounts, popou
 `teams chats` lists chats, group/meeting chats, teams, channels and communities
 from the left rail with unread, pinned, presence and selected state.
 `teams windows` lists every Teams top-level window (main window, other
-signed-in accounts, popped-out chats) with hwnd/title/visibility: each hwnd is a
-separate target, so parallel jobs can drive separate windows (the same applies
-to `slack windows`).
+signed-in accounts, popped-out chats) with hwnd, title, class, exe, pid,
+visibility, minimized and foreground state. Each hwnd is a separate target, so
+parallel jobs can drive separate windows (the same applies to
+`slack windows`). The order is the same best-candidate preference `Find` uses,
+so it follows focus: select a window by hwnd or title, not by position.
 `teams open` selects a row with the UIA SelectionItem pattern, reads the
 conversation and then restores the previously open conversation. `teams read`
 without `--chat` reads the open conversation. `teams scroll` moves the

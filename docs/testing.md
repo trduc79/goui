@@ -26,6 +26,14 @@ skips when Azure CLI is not installed. No Azure sign-in or network is needed.
 | `GOUI_LIVE_FULL=1` | `TestLiveFullRounds` |
 | `GOUI_ROUNDS=N` | number of rounds |
 | `GOUI_LINK_KEY` | key (`set -a && . ./.env && set +a`) |
+| `GOUITEAMS_LIVE=1` | Teams adapter live tests (`internal/teams`) |
+| `GOUISLACK_LIVE=1` | Slack adapter live tests (`internal/slack`) |
+| `GOUIASE_LIVE=1` | Azure Storage Explorer live tests (`internal/storageexplorer`) |
+| `GOUIWINAPP_LIVE=1` | Windows App live tests (`internal/windowsapp`) |
+
+Adapter probes also dump live UIA trees when enabled: `GOUITEAMS_PROBE=1`,
+`GOUIASE_PROBE=1` and `GOUIWINAPP_PROBE=1`; see each package's
+`probe_test.go`.
 
 ```
 go test -p 1 -timeout 40m -v ./cmd/goui/ -run TestLiveFullRounds

@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"goui/internal/appsnap"
-	"goui/internal/plugin"
 	"goui/internal/disktalk"
+	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/shellx"
@@ -846,7 +846,7 @@ func pauseHotkey(ctx context.Context) {
 
 // remoteTeamsSubs are the `goui teams` subcommands the helper will run for the
 // host. Sending is not among them: it needs the person's confirmation first.
-var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": true, "read": true, "scroll": true, "search": true, "clear-search": true, "snapshot": true}
+var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": true, "read": true, "scroll": true, "search": true, "clear-search": true, "snapshot": true, "windows": true}
 
 // logPlugins notes at helper start which plugins can be used, so a missing
 // install or an opt-in that is off shows up in the log before the first command.
@@ -958,7 +958,7 @@ func logPlugins() {
 // caller gets the error when its context ends.
 func runLocalTeams(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) == 0 || !remoteTeamsSubs[args[0]] {
-		return nil, fmt.Errorf("teams subcommand not available remotely (allowed: status, chats, open, read, scroll, search, clear-search, snapshot)")
+		return nil, fmt.Errorf("teams subcommand not available remotely (allowed: status, chats, open, read, scroll, search, clear-search, snapshot, windows)")
 	}
 	type result struct {
 		out []byte

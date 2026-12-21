@@ -53,9 +53,17 @@ func TestLiveWindows(t *testing.T) {
 	}
 	wins := Windows()
 	if len(wins) == 0 {
-		t.Fatal("no Teams windows found")
+		t.Skip("Microsoft Teams is not running")
 	}
 	logJSON(t, "windows", wins)
+	c, err := New(wins[0].HWND)
+	if err != nil {
+		t.Fatalf("hwnd from Windows() is not usable: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.Status(); err != nil {
+		t.Fatalf("status on listed window: %v", err)
+	}
 }
 
 func TestLiveStatus(t *testing.T) {

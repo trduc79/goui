@@ -48,12 +48,12 @@ type Entry struct {
 // Table is the complete list. Keep it in step with the code: a command that
 // starts to need the foreground, or stops needing it, changes here too.
 var Table = []Entry{
-	{"teams", "status, chats, read, scroll, snapshot", Background, "UI Automation reads and scroll-into-view; no input is sent", Measured},
+	{"teams", "status, chats, read, scroll, snapshot, windows", Background, "UI Automation reads and scroll-into-view; no input is sent", Measured},
 	{"teams", "open", Background, "UI Automation selection of a chat row; the view is restored afterwards", Code},
 	{"teams", "search, clear-search", Background, "default -search-mode auto: a posted click focuses the search box (verified through UI Automation before anything is typed), the query is posted as characters and Enter as a key; the results tab and Clear query/Back are posted clicks. Falls back to the foreground way only in auto mode when this fails; -search-mode background never falls back, -search-mode foreground forces real keystrokes (Ctrl+E, text, Enter), which need Teams in front", Measured},
 	{"teams", "write (send a message)", Foreground, "not offered over the remote link; locally it is never done without confirmation", Code},
 
-	{"slack", "status, threads, clear-search", Background, "UI Automation reads", Measured},
+	{"slack", "status, threads, clear-search, windows", Background, "UI Automation reads", Measured},
 	{"slack", "channels", Brief, "expands sidebar sections through UI Automation; Slack activates for about a third of a second and the previous window is restored", Measured},
 	{"slack", "open, read, open-thread, read-thread, scroll-thread, search, open-result, open-*-window", Brief, "UI Automation Invoke/Select/SetValue on an Electron window", Code},
 
