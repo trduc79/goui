@@ -549,6 +549,9 @@ Tools (all prefixed `goui_`):
 | `goui_wait_window` | Wait for a matching window to appear (default 30 s) |
 | `goui_pin` / `goui_unpin` | Persistent always-foreground pin for the server's lifetime |
 | `goui_status` | Foreground queue status, current pin, current foreground window |
+| `goui_queue_submit` | Submit any goui tool call as a scheduled job (foreground lane or parallel background lane) |
+| `goui_queue_status` | Scheduler overview, or one job's state and result |
+| `goui_queue_cancel` | Cancel a queued or running job |
 | `goui_slack_status` | Current Slack view/workspace/channel/thread/search state |
 | `goui_slack_channels` | Slack sidebar channels, DMs, links and unread state |
 | `goui_slack_open_channel` / `goui_slack_read_channel` | Navigate to or read a Slack channel |
@@ -589,6 +592,22 @@ block. `goui_pin` persists while the MCP server runs; foreground actions on
 other processes are rejected until `goui_unpin` — keep that in mind for mixed
 workflows.
 
+### Job queue
+
+`goui_queue_submit` runs any other goui tool as a job (see
+`JOB_QUEUE_PLAN.md`). Background jobs (default) run in parallel up to the
+scheduler's limit, but never at the same time as an incompatible job: each job
+holds resource locks (`window:<hwnd>` by default when the arguments name a
+window, else `app:goui`), shared readers may overlap and exclusive holders run
+alone. `mode: "foreground"` puts a job in the exclusive lane: it waits for all
+running jobs to finish, blocks new starts and runs alone. `goui_queue_status`
+reads the scheduler or one job's state/result and `goui_queue_cancel` stops a
+queued or running job.
+
+```json
+{"name":"goui_queue_submit","arguments":{"tool":"goui_slack_search","arguments":{"query":"invoices"},"resources":["window:0x1234"]}}
+```
+
 ## Layout
 
 - `cmd/goui/` — public executable entry point and CLI dispatch.
@@ -604,8 +623,11 @@ workflows.
   structured sidebar/channel/thread/search types exposed by `goui slack` and
   `goui_slack_*`.
 - `internal/appwin/` — shared main-window discovery for app adapters: process,
-  class and title matching, plus system-tray (hidden window) restore that never
-  changes the foreground window.
+  class and title matching, multi-window listing, plus system-tray (hidden
+  window) restore that never changes the foreground window.
+- `internal/jobs/` — two-lane job scheduler: exclusive foreground lane,
+  parallel background lane with per-resource compatibility, input mailboxes,
+  cancellation and status.
 - `internal/teams/` — Microsoft Teams window discovery, UIA actions, snapshot
   parsers, and structured rail/conversation types exposed by `goui teams` and
   `goui_teams_*`; `probe_test.go` dumps the live UIA tree for adapter

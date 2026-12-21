@@ -199,9 +199,11 @@ func (j *Job) Result() (any, error)
 
 ## Milestones
 
-1. `internal/jobs` scheduler + tests (this change).
-2. `appwin.List` for detached windows; adapters accept explicit hwnd everywhere.
-3. MCP job tools backed by one scheduler in the server process.
+1. `internal/jobs` scheduler + tests (done).
+2. `appwin.List` for detached windows (done); adapters accept explicit hwnd
+   everywhere.
+3. MCP job tools backed by one scheduler in the server process (done:
+   submit/status/cancel; input awaits a streaming job kind).
 4. Slack/Teams popout discovery; Edge multi-window helper.
 5. rdpbridge: helper-side dispatcher or multiple sessions for parallel remote
    jobs, foreground session jobs, input streaming.
