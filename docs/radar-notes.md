@@ -19,6 +19,7 @@ at the end.
 | SQL triage: `sql.pk`, `sql.dups`, `sql.refs`, `sql.fresh`, `ssis.errors`, `ssis.recent` | `internal/shellx/sql_recipes.go` | `sql_recipes_test.go` |
 | Host storage: append-only monthly JSONL with torn-line recovery, gob snapshots + log tail, atomic JSON config with line-numbered errors and last-good fallback, one-writer hub lock | `internal/radar/store.go`, `snapshot.go`, `config.go`, `lock_windows.go` | `internal/radar/store_test.go` |
 | Cadence inference (5m, 1h, 1d with weekends, 1w, 1M with business day, in the business time zone across DST) and `overrides.json` rules that win over it | `internal/radar/cadence.go` | `internal/radar/cadence_test.go` |
+| State at T: the period that should be there vs the newest one that arrived, deciding fresh, waiting, late, missing or failed for 5m, 1h, 1d, 1w and 1M | `internal/radar/state.go` | `internal/radar/state_test.go` |
 
 Everything is read-only and goes through the existing families, allowlists,
 guards and byte budgets. No new dependency was added.
@@ -65,8 +66,9 @@ guards and byte budgets. No new dependency was added.
     The hub lock is `LockFileEx` on Windows (released by the system on a crash)
     and `flock` elsewhere.
 11. **Holidays are not in the business-day count yet.** `bday` counts Mon-Fri;
-    the holiday calendar (`holidays.json`) is a later step, and so is turning a
-    cadence into `late`/`missing` states at a time T.
+    the holiday calendar (`holidays.json`) is a later step. The state engine
+    also has no `running` state (that needs the run history) and no "as known
+    then" mode (it would use each event's `seen` instead of `t`).
 12. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
     `rules.json`: the recipes use the compiled-in defaults. The plan wants the
     file next to `goui.exe` (or a flag), which belongs with the helper flags in
