@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -297,6 +298,16 @@ func TestPSStreamStdin(t *testing.T) {
 	rep := decodeReply(t, out)
 	if rep["text"] != "alpha|beta" {
 		t.Errorf("text = %q (%s)", rep["text"], out)
+	}
+	// The audit entry summarizes the streamed stdin.
+	b, err := os.ReadFile(filepath.Join(s.cfg.Dir, "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"stdin_lines":2`, `"stdin_sha256"`, `"script-stdin"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("audit %s lacks %s", b, want)
+		}
 	}
 }
 

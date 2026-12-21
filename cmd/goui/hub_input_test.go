@@ -263,3 +263,46 @@ func TestHubInputForQueuedCallBuffered(t *testing.T) {
 	}
 	h.endInput("t2", inCh2)
 }
+
+func TestHubInputTokenReuse(t *testing.T) {
+	h := &hubServer{}
+	inCh := h.beginInput("t1")
+	h.endInput("t1", inCh)
+	// A retried call reuses its token: its input is accepted again.
+	inCh2 := h.beginInput("t1")
+	if rep := h.handleInput(hubRequest{Call: "t1", Data: "again"}); !rep.OK {
+		t.Fatalf("retry input: %+v", rep)
+	}
+	if item := <-inCh2; item.data != "again" {
+		t.Fatalf("item = %+v", item)
+	}
+	h.endInput("t1", inCh2)
+}
+
+func TestHubAbandonInput(t *testing.T) {
+	h := &hubServer{}
+	h.handleInput(hubRequest{Call: "t1", Data: "early"})
+	h.abandonInput("t1")
+	if rep := h.handleInput(hubRequest{Call: "t1", Data: "late"}); rep.OK {
+		t.Fatal("late input for an abandoned call accepted")
+	}
+	inCh := h.beginInput("t1")
+	select {
+	case item := <-inCh:
+		t.Fatalf("abandoned input was flushed: %+v", item)
+	default:
+	}
+	h.endInput("t1", inCh)
+}
+
+func TestHubFinishedPruning(t *testing.T) {
+	h := &hubServer{finished: map[string]time.Time{"old": time.Now().Add(-2 * time.Minute)}}
+	inCh := h.beginInput("t2")
+	h.endInput("t2", inCh)
+	if _, ok := h.finished["old"]; ok {
+		t.Fatal("old finished entry not pruned")
+	}
+	if _, ok := h.finished["t2"]; !ok {
+		t.Fatal("finished token not recorded")
+	}
+}

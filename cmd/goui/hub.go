@@ -162,6 +162,7 @@ func retryableHubInputErr(msg string) bool {
 func (h *hubServer) beginInput(token string) chan execInput {
 	inCh := make(chan execInput, inputQueueSize)
 	h.inMu.Lock()
+	delete(h.finished, token) // a retried call reuses its token
 	for _, item := range h.early[token] {
 		inCh <- item
 	}
@@ -169,6 +170,21 @@ func (h *hubServer) beginInput(token string) chan execInput {
 	h.inCh, h.call = inCh, token
 	h.inMu.Unlock()
 	return inCh
+}
+
+// abandonInput drops buffered input for a call that will never begin (failed
+// to connect, refused, cancelled while queued) and refuses late lines.
+func (h *hubServer) abandonInput(token string) {
+	if token == "" {
+		return
+	}
+	h.inMu.Lock()
+	delete(h.early, token)
+	if h.finished == nil {
+		h.finished = map[string]time.Time{}
+	}
+	h.finished[token] = time.Now()
+	h.inMu.Unlock()
 }
 
 // endInput stops accepting input for the call and closes the pump's channel.
@@ -326,12 +342,14 @@ func (h *hubServer) run(job *hubJob) hubReply {
 	for attempt := 0; attempt < 2; attempt++ {
 		sess, session, reused, cms, err := h.ensure(ctx, req, module, quiet)
 		if err != nil {
+			h.abandonInput(req.Call)
 			rep.Err = err.Error()
 			return rep
 		}
 		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
 		if err := checkHelperOffers(sess, req.Op); err != nil {
 			sess.Release()
+			h.abandonInput(req.Call)
 			rep.Err = err.Error()
 			return rep
 		}
@@ -398,6 +416,7 @@ func (h *hubServer) worker(ctx context.Context, stop context.CancelFunc) {
 			return
 		case job := <-h.jobs:
 			if job.ctx.Err() != nil {
+				h.abandonInput(job.req.Call)
 				job.reply <- hubReply{Err: "cancelled before it started"}
 				continue
 			}
@@ -645,8 +664,11 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 	// so a script reading stdin never blocks. The hub buffers requests that
 	// arrive before the command starts. Non-stream ops get no input at all.
 	sendInput := func(ctx context.Context, auth, callID, line string, eof bool) error {
+		// Delivery is at-least-once: a transport error after the hub accepted a
+		// line can resend it. A transient "input buffer full" is retried until
+		// the call ends (ctx), applying backpressure instead of dropping lines.
 		var err error
-		for attempt := 0; attempt < 50; attempt++ {
+		for {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -667,7 +689,6 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
-		return err
 	}
 	inCtx, inCancel := context.WithCancel(context.Background())
 	defer inCancel()

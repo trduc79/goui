@@ -130,13 +130,11 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 		}
 	}()
 	rep, err := s.ps(ctx, arg, &ent, t0, pr)
-	// Stop the writer and let it finish so the audit counts every line.
+	// Stop the writer and let it finish so the audit counts every line. pr.Close
+	// unblocks a pending write and stop unblocks a pending read, so this ends.
 	close(stop)
 	_ = pr.Close()
-	select {
-	case <-writerDone:
-	case <-time.After(2 * time.Second):
-	}
+	<-writerDone
 	inMu.Lock()
 	ent.StdinLines = lines
 	if lines > 0 {
