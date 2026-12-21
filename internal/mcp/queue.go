@@ -189,6 +189,7 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	default:
 		return jobs.Spec{}, errors.New("resources must be an array of strings")
 	}
+	explicitResources := len(resources) > 0
 	if len(resources) == 0 {
 		def, err := defaultResources(jobArgs)
 		if err != nil {
@@ -200,10 +201,24 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	if desc == "" {
 		desc = name
 	}
-	batchArg := strings.TrimSpace(a.str("batch_argument"))
-	endMarker := a.str("batch_end")
-	if endMarker == "" {
-		endMarker = "END"
+	batchArg := ""
+	if raw, ok := a["batch_argument"]; ok && raw != nil {
+		str, ok := raw.(string)
+		if !ok || strings.TrimSpace(str) == "" {
+			return jobs.Spec{}, errors.New("batch_argument must be a non-empty string")
+		}
+		batchArg = strings.TrimSpace(str)
+	}
+	endMarker := "END"
+	if raw, ok := a["batch_end"]; ok && raw != nil {
+		str, ok := raw.(string)
+		if !ok || str == "" {
+			return jobs.Spec{}, errors.New("batch_end must be a non-empty string")
+		}
+		if batchArg == "" {
+			return jobs.Spec{}, errors.New("batch_end requires batch_argument")
+		}
+		endMarker = str
 	}
 	spec := jobs.Spec{
 		Name:      desc,
@@ -213,30 +228,56 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 		Priority:  int(a.num("priority", 0)),
 	}
 	if batchArg != "" {
-		// Batch job: run the tool once per input line, with the line as one
-		// argument, and finish when the end marker arrives.
-		baseArgs := jobArgs
-		spec.InputSafe = true
-		spec.Run = func(_ context.Context, in <-chan jobs.Input) (any, error) {
-			results := []any{}
-			for v := range in {
-				if v.Data == endMarker {
-					return results, nil
-				}
-				callArgs := args{}
-				for k, val := range baseArgs {
-					callArgs[k] = val
-				}
-				callArgs[batchArg] = v.Data
-				item := map[string]any{"input": v.Data}
-				res, err := t.run(callArgs)
-				item["result"] = res
-				if err != nil {
-					item["error"] = err.Error()
-				}
-				results = append(results, item)
+		schemaType, ok := argType(t, batchArg)
+		if !ok && len(t.InputSchema) > 0 {
+			return jobs.Spec{}, fmt.Errorf("tool %q has no argument %q", name, batchArg)
+		}
+		switch batchArg {
+		case "hwnd", "control_hwnd", "window":
+			// Each line can target a different window, so the base
+			// arguments cannot determine the locks.
+			if !explicitResources {
+				return jobs.Spec{}, fmt.Errorf("resources are required when batch_argument targets windows (%q)", batchArg)
 			}
-			return results, nil
+		}
+		spec.InputSafe = true
+		spec.Run = func(ctx context.Context, in <-chan jobs.Input) (any, error) {
+			acc := batchCollector{}
+			for {
+				if err := ctx.Err(); err != nil {
+					return acc.result(), err
+				}
+				select {
+				case <-ctx.Done():
+					return acc.result(), ctx.Err()
+				case v, ok := <-in:
+					if !ok {
+						return acc.result(), nil
+					}
+					if v.Data == endMarker {
+						return acc.result(), nil
+					}
+					item := map[string]any{"input": v.Data}
+					argValue, cerr := coerceArg(schemaType, v.Data)
+					if cerr != nil {
+						item["error"] = "invalid input: " + cerr.Error()
+						acc.add(item, 0)
+						continue
+					}
+					callArgs := args{}
+					for k, val := range jobArgs {
+						callArgs[k] = val
+					}
+					callArgs[batchArg] = argValue
+					res, err := t.run(callArgs)
+					item["result"] = summarizeResult(res)
+					if err != nil {
+						item["error"] = err.Error()
+						acc.failed++
+					}
+					acc.add(item, resultSize(res))
+				}
+			}
 		}
 	} else {
 		spec.Run = func(context.Context, <-chan jobs.Input) (any, error) {
@@ -246,6 +287,104 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 		}
 	}
 	return spec, nil
+}
+
+// Bounds on retained batch results, so a long batch cannot hold unbounded
+// memory in the job history.
+const (
+	batchMaxResults = 100
+	batchMaxBytes   = 1 << 20
+)
+
+// batchCollector keeps a bounded prefix of per-line results plus counters.
+type batchCollector struct {
+	items     []any
+	bytes     int
+	processed int
+	failed    int
+	truncated bool
+}
+
+func (b *batchCollector) add(item map[string]any, size int) {
+	b.processed++
+	if b.truncated || len(b.items) >= batchMaxResults || b.bytes+size > batchMaxBytes {
+		b.truncated = true
+		return
+	}
+	b.items = append(b.items, item)
+	b.bytes += size
+}
+
+func (b *batchCollector) result() map[string]any {
+	items := b.items
+	if items == nil {
+		items = []any{}
+	}
+	return map[string]any{
+		"processed": b.processed,
+		"failed":    b.failed,
+		"truncated": b.truncated,
+		"results":   items,
+	}
+}
+
+// summarizeResult keeps image results small enough for a job history entry.
+func summarizeResult(v any) any {
+	if img, ok := v.(ImageResult); ok {
+		return map[string]any{"text": img.Text, "image_bytes": len(img.PNG)}
+	}
+	return v
+}
+
+func resultSize(v any) int {
+	switch r := v.(type) {
+	case ImageResult:
+		return len(r.Text) + len(r.PNG)
+	case string:
+		return len(r)
+	case nil:
+		return 0
+	default:
+		return 512 // rough default; the count cap bounds the rest
+	}
+}
+
+// coerceArg converts an input line to the tool argument's declared type.
+func coerceArg(schemaType, line string) (any, error) {
+	switch schemaType {
+	case "integer":
+		n, err := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected an integer: %v", err)
+		}
+		return float64(n), nil
+	case "number":
+		f, err := strconv.ParseFloat(strings.TrimSpace(line), 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected a number: %v", err)
+		}
+		return f, nil
+	case "boolean":
+		b, err := strconv.ParseBool(strings.TrimSpace(line))
+		if err != nil {
+			return nil, fmt.Errorf("expected a boolean: %v", err)
+		}
+		return b, nil
+	default:
+		return line, nil
+	}
+}
+
+// argType returns the declared JSON schema type of a tool argument.
+func argType(t tool, name string) (string, bool) {
+	props, _ := t.InputSchema["properties"].(map[string]any)
+	p, ok := props[name]
+	if !ok {
+		return "", false
+	}
+	pm, _ := p.(map[string]any)
+	st, _ := pm["type"].(string)
+	return st, true
 }
 
 // pruneLocked drops the oldest finished jobs past maxJobHistory. q.mu is held.
@@ -427,10 +566,11 @@ func queueTools(q *queueState) []tool {
 				if err != nil {
 					return nil, err
 				}
-				if !a.has("input") {
-					return nil, errors.New("input is required")
+				line, ok := a["input"].(string)
+				if !ok {
+					return nil, errors.New("input must be a string")
 				}
-				if err := j.SendInput(a.str("input")); err != nil {
+				if err := j.SendInput(line); err != nil {
 					return nil, err
 				}
 				return map[string]any{"job_id": j.ID(), "sent": true, "state": j.State()}, nil

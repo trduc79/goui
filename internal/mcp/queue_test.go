@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -237,13 +238,6 @@ func TestQueueBatchInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := jobByID(t, q, out.(map[string]any)["job_id"].(uint64))
-	deadline := time.Now().Add(3 * time.Second)
-	for j.State() != jobs.Running && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if j.State() != jobs.Running {
-		t.Fatalf("state = %s", j.State())
-	}
 	for _, line := range []string{"a", "b", "END"} {
 		if err := j.SendInput(line); err != nil {
 			t.Fatalf("%q: %v", line, err)
@@ -253,7 +247,11 @@ func TestQueueBatchInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, _ := res.([]any)
+	summary, _ := res.(map[string]any)
+	if summary["processed"] != 2 || summary["failed"] != 0 || summary["truncated"] != false {
+		t.Fatalf("summary = %+v", summary)
+	}
+	items, _ := summary["results"].([]any)
 	if len(items) != 2 {
 		t.Fatalf("results = %+v", items)
 	}
@@ -266,6 +264,147 @@ func TestQueueBatchInput(t *testing.T) {
 	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Fatalf("tool saw %v", got)
 	}
+
+	// A batch argument that the tool's schema does not declare is rejected.
+	typed := map[string]tool{"typed": {Name: "typed",
+		InputSchema: schema(map[string]any{"item": desc(pStr, "item")}),
+		run:         func(args) (any, error) { return nil, nil }}}
+	q2 := testQueue(t, 1, typed)
+	if _, err := q2.submit(args{"tool": "typed", "batch_argument": "nope"}); err == nil {
+		t.Fatal("unknown batch argument accepted")
+	}
+}
+
+func TestQueueBatchCancelStopsBufferedLines(t *testing.T) {
+	lineStarted := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var calls []string
+	reg := map[string]tool{"do": {Name: "do", run: func(a args) (any, error) {
+		line := a.str("item")
+		mu.Lock()
+		calls = append(calls, line)
+		mu.Unlock()
+		if line == "a" {
+			close(lineStarted)
+			<-release
+		}
+		return nil, nil
+	}}}
+	q := testQueue(t, 1, reg)
+	out, err := q.submit(args{"tool": "do", "batch_argument": "item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := jobByID(t, q, out.(map[string]any)["job_id"].(uint64))
+	if err := j.SendInput("a"); err != nil {
+		t.Fatal(err)
+	}
+	<-lineStarted
+	// These land in the mailbox before the cancel: they must NOT run.
+	if err := j.SendInput("b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SendInput("c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.sched.Cancel(j.ID()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if _, err := j.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait err = %v", err)
+	}
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "a" {
+		t.Fatalf("calls after cancel = %v (buffered lines must not run)", got)
+	}
+}
+
+func TestQueueBatchLineErrorAndCustomEnd(t *testing.T) {
+	var mu sync.Mutex
+	var ran []string
+	reg := map[string]tool{"do": {Name: "do", run: func(a args) (any, error) {
+		line := a.str("item")
+		mu.Lock()
+		ran = append(ran, line)
+		mu.Unlock()
+		if line == "bad" {
+			return nil, errors.New("boom")
+		}
+		return "ok:" + line, nil
+	}}}
+	q := testQueue(t, 1, reg)
+	out, err := q.submit(args{"tool": "do", "batch_argument": "item", "batch_end": "STOP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := jobByID(t, q, out.(map[string]any)["job_id"].(uint64))
+	for _, line := range []string{"bad", "good", "END", "STOP"} { // END is data here
+		if err := j.SendInput(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := j.Wait(context.Background())
+	if err != nil { // per-line errors do not fail the job
+		t.Fatal(err)
+	}
+	summary, _ := res.(map[string]any)
+	if summary["processed"] != 3 || summary["failed"] != 1 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	mu.Lock()
+	got := append([]string(nil), ran...)
+	mu.Unlock()
+	if len(got) != 3 || got[0] != "bad" || got[1] != "good" || got[2] != "END" {
+		t.Fatalf("ran = %v", got)
+	}
+}
+
+func TestQueueInputTool(t *testing.T) {
+	reg := map[string]tool{"do": {Name: "do", run: func(a args) (any, error) { return nil, nil }}}
+	q := testQueue(t, 1, reg)
+	inTool := queueToolByName(q, "goui_queue_input")
+	if inTool.run == nil {
+		t.Fatal("goui_queue_input not found")
+	}
+	if _, err := inTool.run(args{"job_id": float64(1), "input": "x"}); err == nil {
+		t.Fatal("unknown job accepted")
+	}
+	out, err := q.submit(args{"tool": "do"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := out.(map[string]any)["job_id"].(uint64)
+	j := jobByID(t, q, id)
+	if _, err := j.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inTool.run(args{"job_id": float64(id), "input": "x"}); err == nil {
+		t.Fatal("finished job accepted input")
+	}
+	if _, err := inTool.run(args{"job_id": float64(id), "input": true}); err == nil {
+		t.Fatal("non-string input accepted")
+	}
+}
+
+func TestQueueRecursionGuard(t *testing.T) {
+	q := testQueue(t, 1, map[string]tool{})
+	q.own["goui_queue_status"] = true
+	if _, err := q.submit(args{"tool": "goui_queue_status"}); err == nil || !strings.Contains(err.Error(), "cannot be submitted") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func queueToolByName(q *queueState, name string) tool {
+	for _, t := range queueTools(q) {
+		if t.Name == name {
+			return t
+		}
+	}
+	return tool{}
 }
 
 // TestServeQueueEndToEnd drives the queue tools through the real MCP protocol:

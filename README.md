@@ -551,6 +551,7 @@ Tools (all prefixed `goui_`):
 | `goui_status` | Foreground queue status, current pin, current foreground window |
 | `goui_queue_submit` | Submit any goui tool call as a scheduled job (foreground lane or parallel background lane) |
 | `goui_queue_status` | Scheduler overview, or one job's state and result |
+| `goui_queue_input` | Send input lines to a running batch job |
 | `goui_queue_cancel` | Cancel a queued or running job |
 | `goui_slack_status` | Current Slack view/workspace/channel/thread/search state |
 | `goui_slack_channels` | Slack sidebar channels, DMs, links and unread state |
@@ -610,7 +611,13 @@ queued or running job.
 
 With `batch_argument`, the job is input-safe: each `goui_queue_input` line re-runs
 the tool with that argument replaced by the line, and a `batch_end` line
-(default `END`) finishes the batch and returns every per-line result:
+(default `END`) finishes the batch. The end-marker line is consumed, not passed
+to the tool (a batch without it runs until cancelled). Per-line errors are
+recorded in the results but do not fail the job, and the retained results are
+bounded (100 entries / 1 MiB) with `processed`, `failed` and `truncated`
+counters. Batching over a window-targeting argument (`hwnd`, `control_hwnd`,
+`window`) requires explicit `resources`, since each line can touch a different
+window:
 
 ```json
 {"name":"goui_queue_submit","arguments":{"tool":"goui_teams_read_chat","batch_argument":"chat"}}
