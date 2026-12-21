@@ -65,9 +65,78 @@ func TestActiveSnapshotRoundTrip(t *testing.T) {
 	// No temp files are left in the folder.
 	entries, _ := os.ReadDir(s.Dir())
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "active-") {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
 			t.Fatalf("leftover temp file %s", e.Name())
 		}
+	}
+}
+
+func TestActiveMergesProcesses(t *testing.T) {
+	dir := t.TempDir()
+	a, b := New(dir), New(dir)
+	if a.Instance() == b.Instance() || a.ActivePath() == b.ActivePath() {
+		t.Fatalf("instances must differ: %q %q", a.Instance(), b.Instance())
+	}
+	ra, rb := rec(1, jobs.Running), rec(1, jobs.Queued)
+	ra.Instance, rb.Instance = a.Instance(), b.Instance()
+	if err := a.SaveActive([]Record{ra}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SaveActive([]Record{rb}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := a.Active()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("active = %+v, %v", all, err)
+	}
+	if all[0].Instance == all[1].Instance {
+		t.Fatalf("one process was merged twice: %+v", all)
+	}
+	if all[0].Instance > all[1].Instance {
+		t.Fatalf("not sorted by instance: %+v", all)
+	}
+	// A clean exit removes only its own snapshot.
+	a.RemoveActive()
+	all, _ = b.Active()
+	if len(all) != 1 || all[0].Instance != b.Instance() {
+		t.Fatalf("after remove = %+v", all)
+	}
+}
+
+func TestActivePrunesDeadProcess(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	s.alive = func(int) bool { return false }
+	dead := filepath.Join(dir, activePrefix+"424242-dead"+activeSuffix)
+	if err := os.WriteFile(dead, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Active(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Fatalf("dead snapshot kept: %v", err)
+	}
+}
+
+func TestAppendBreaksStaleLock(t *testing.T) {
+	s := New(t.TempDir())
+	lock := s.HistoryPath() + ".lock"
+	if err := os.MkdirAll(s.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(rec(1, jobs.Done)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("lock left behind: %v", err)
 	}
 }
 

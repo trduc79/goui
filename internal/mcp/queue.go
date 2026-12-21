@@ -55,6 +55,7 @@ func newQueueStateWithStore(reg map[string]tool, maxParallel int, store *jobstor
 // the scheduler's single event goroutine.
 func (q *queueState) record(i jobs.JobInfo) {
 	r := recordFromInfo(i)
+	r.Instance = q.store.Instance()
 	if i.State.Terminal() {
 		delete(q.active, i.ID)
 		_ = q.store.Append(r)

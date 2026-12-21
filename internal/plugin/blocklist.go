@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"goui/internal/filelock"
 )
 
 // The blocklist is the operator's "off" switch for a plugin: a small JSON file
@@ -62,7 +64,7 @@ func SetDisabled(name string, disabled bool) error {
 	}
 	blocklistMu.Lock()
 	defer blocklistMu.Unlock()
-	unlock, err := lockBlocklist(path)
+	unlock, err := filelock.Lock(path+".lock", time.Minute, 2*time.Second)
 	if err != nil {
 		return err
 	}
@@ -109,32 +111,6 @@ func SetDisabled(name string, disabled bool) error {
 		return err
 	}
 	return nil
-}
-
-// lockBlocklist takes an exclusive lock file beside the blocklist so two goui
-// processes cannot lose each other's updates. A lock older than a minute is
-// assumed to be left by a crashed process and is removed.
-func lockBlocklist(path string) (func(), error) {
-	lock := path + ".lock"
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			f.Close()
-			return func() { os.Remove(lock) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		if st, serr := os.Stat(lock); serr == nil && time.Since(st.ModTime()) > time.Minute {
-			os.Remove(lock) // a crashed holder
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("the plugin blocklist is locked by another process")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // blocklistWarn makes an unreadable blocklist warn once, not once per command.

@@ -60,11 +60,10 @@ Supporting pieces:
 - `internal/mcp`: the queue records every event to the store, so the portal
   shows the jobs of the agent process that writes the folder.
 
-Limitation: one agent process per store folder for now. The active snapshot is
-replaced as a whole and job ids start at 1 in each process, so two agents
-writing the same folder would overwrite each other's snapshot and collide on
-ids; the history trim is also a read-modify-write that assumes one writer.
-Per-process snapshots and globally unique ids are the next step.
+Several agents can share a store folder: each process writes its own
+`active-<instance>.json` snapshot (merged on read, snapshots of dead processes
+pruned), every record carries the instance - so `(instance, id)` is the global
+key - and the history append/trim runs under an inter-process lock.
 
 The plugin blocklist is per machine and user
 (`plugins-disabled.json`); the plugin itself runs where the helper runs, so
@@ -155,8 +154,8 @@ refuse a foreign `Origin`.
 1. Portal API + job store + scheduler events + tabs (done).
 2. In-process portal: `goui mcp -portal` serves the same API and page from the
    MCP process (done).
-3. Several agents per store: per-process active snapshots, globally unique
-   job ids, an inter-process lock for the history.
+3. Several agents per store: per-process snapshots, instance-keyed ids and an
+   inter-process lock (done).
 4. Input for long jobs: a tool run interface that reads the job's input
    channel, then the input endpoint and button.
 5. Plugin management: enable/disable and checks are done; editing manifests
