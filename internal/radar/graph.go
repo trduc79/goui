@@ -16,16 +16,17 @@ import (
 
 // Node is one data asset (or container) of the map.
 type Node struct {
-	Key   string    `json:"key"`
-	Name  string    `json:"name,omitempty"`
-	Kind  string    `json:"kind,omitempty"`  // sql, blob, delta, api, file, pbi.model, pbi.report, ...
-	Layer string    `json:"layer,omitempty"` // source, raw, staging, curated, semantic, report
-	Store string    `json:"store,omitempty"`
-	Owner string    `json:"owner,omitempty"`
-	Src   string    `json:"src,omitempty"`  // def, run, sqldep, uc, pbi, code, ai, manual
-	Conf  string    `json:"conf,omitempty"` // high, medium, low
-	First time.Time `json:"first_seen"`
-	Last  time.Time `json:"last_seen"`
+	Key   string            `json:"key"`
+	Name  string            `json:"name,omitempty"`
+	Kind  string            `json:"kind,omitempty"`  // sql, blob, delta, api, file, pbi.model, pbi.report, ...
+	Layer string            `json:"layer,omitempty"` // source, raw, staging, curated, semantic, report
+	Store string            `json:"store,omitempty"`
+	Owner string            `json:"owner,omitempty"`
+	Src   string            `json:"src,omitempty"`  // def, run, sqldep, uc, pbi, code, ai, manual
+	Conf  string            `json:"conf,omitempty"` // high, medium, low
+	Meta  map[string]string `json:"meta,omitempty"` // small facts: refresh time/status, schedule
+	First time.Time         `json:"first_seen"`
+	Last  time.Time         `json:"last_seen"`
 }
 
 // Edge kinds kept in the model.
@@ -133,6 +134,12 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 		}
 		if n.Conf != "" {
 			old.Conf = n.Conf
+		}
+		for k, v := range n.Meta {
+			if old.Meta == nil {
+				old.Meta = map[string]string{}
+			}
+			old.Meta[k] = v
 		}
 		if at.After(old.Last) {
 			old.Last = at // a replayed older record never moves last_seen back

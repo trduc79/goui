@@ -2,6 +2,7 @@ package shellx
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,6 +78,16 @@ func (s *Service) pbiList(ctx context.Context, path string) ([]*obj, error) {
 	return out, nil
 }
 
+// listStrings is a JSON array cell as text.
+func listStrings(v any) []string {
+	arr, _ := v.([]any)
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		out = append(out, fmt.Sprint(e))
+	}
+	return out
+}
+
 // sqlAliasFor maps a datasource server to the configured SQL alias.
 func (c *recipeCall) sqlAliasFor(server string) (string, bool) {
 	for alias, h := range c.s.cfg.SQLHosts {
@@ -99,8 +110,14 @@ func capMore(c *recipeCall, n, max int) bool {
 func mapPBI(ctx context.Context, c *recipeCall) (*Table, error) {
 	const capWS, capItems = 20, 100
 	t := &Table{Cols: []string{"from", "to", "kind", "src", "conf", "run", "name", "type", "meta"}, Rows: [][]any{}}
-	node := func(key, name, typ string) {
-		t.Rows = append(t.Rows, []any{key, "", "node", "pbi", "high", "", name, typ, ""})
+	node := func(key, name, typ string, meta map[string]string) {
+		m := ""
+		if len(meta) > 0 {
+			if b, err := json.Marshal(meta); err == nil {
+				m = string(b)
+			}
+		}
+		t.Rows = append(t.Rows, []any{key, "", "node", "pbi", "high", "", name, typ, m})
 	}
 	edge := func(from, to, kind string) {
 		t.Rows = append(t.Rows, []any{from, to, kind, "pbi", "high", "", "", "", ""})
@@ -118,7 +135,7 @@ func mapPBI(ctx context.Context, c *recipeCall) (*Table, error) {
 		if wname == "" || wid == "" {
 			continue
 		}
-		node("pbi:ws:"+wname, wname, "workspace")
+		node("pbi:ws:"+wname, wname, "workspace", nil)
 		wsPath := "/v1.0/myorg/groups/" + url.PathEscape(wid)
 
 		datasets, err := c.s.pbiList(ctx, wsPath+"/datasets")
@@ -135,7 +152,25 @@ func mapPBI(ctx context.Context, c *recipeCall) (*Table, error) {
 			}
 			key := "pbi:model:" + wname + "/" + name
 			models[id] = key
-			node(key, name, "model")
+			// The refresh is a fact about the model, not an edge: it rides on
+			// the node row.
+			meta := map[string]string{}
+			if b, err := c.s.pbiGet(ctx, wsPath+"/datasets/"+url.PathEscape(id)+"/refreshSchedule"); err == nil {
+				if v, derr := decodeOrdered(b); derr == nil {
+					if o, ok := v.(*obj); ok {
+						if en, _ := o.vals["enabled"].(bool); en {
+							meta["schedule"] = strings.TrimSpace(strings.Join(listStrings(o.vals["days"]), ",") + " " + strings.Join(listStrings(o.vals["times"]), ","))
+						} else {
+							meta["schedule"] = "disabled"
+						}
+					}
+				}
+			}
+			if refs, err := c.s.pbiList(ctx, wsPath+"/datasets/"+url.PathEscape(id)+"/refreshes?$top=1"); err == nil && len(refs) > 0 {
+				meta["refresh_end"] = str(refs[0].vals["endTime"])
+				meta["refresh_status"] = str(refs[0].vals["status"])
+			}
+			node(key, name, "model", meta)
 			srcs, err := c.s.pbiList(ctx, wsPath+"/datasets/"+url.PathEscape(id)+"/datasources")
 			if err != nil {
 				continue
@@ -163,9 +198,19 @@ func mapPBI(ctx context.Context, c *recipeCall) (*Table, error) {
 				continue
 			}
 			rkey := "pbi:report:" + wname + "/" + rname
-			node(rkey, rname, "report")
+			node(rkey, rname, "report", nil)
 			if mk := models[str(rp.vals["datasetId"])]; mk != "" {
 				edge(mk, rkey, "serves")
+			}
+		}
+		if dash, err := c.s.pbiList(ctx, wsPath+"/dashboards"); err == nil {
+			for j, d := range dash {
+				if capMore(c, j, capItems) {
+					break
+				}
+				if n := str(d.vals["displayName"]); n != "" {
+					node("pbi:dashboard:"+wname+"/"+n, n, "dashboard", nil)
+				}
 			}
 		}
 	}
