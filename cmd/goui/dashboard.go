@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"goui/internal/audit"
 	"goui/internal/jobstore"
 	"goui/internal/plugin"
 	"goui/internal/portal"
@@ -231,6 +232,7 @@ func portalPluginSet(name string, enabled bool) error {
 // server's own portal: status, plugins, logs, hub control and metrics. store
 // may be nil when the caller supplies its own job views.
 func portalSources(started time.Time, dir string, store *jobstore.Store) portal.Sources {
+	al := audit.New(audit.DefaultPath())
 	s := portal.Sources{
 		Status: func() portal.Status {
 			return portal.Status{
@@ -248,6 +250,12 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 		Logs:        portalLogs(dir),
 		Control:     portalControl,
 		Metrics:     func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
+		Audit: func(e audit.Entry) {
+			if err := al.Append(e); err != nil {
+				fmt.Fprintf(os.Stderr, "goui: audit: %v\n", err)
+			}
+		},
+		AuditLog: al.Tail,
 	}
 	if store != nil {
 		s.Jobs = func() []jobstore.Record { rs, _ := store.Active(); return rs }
