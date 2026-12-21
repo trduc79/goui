@@ -37,6 +37,12 @@ goui disk drop 7
 `goui dashboard` shows the disk path's drive health, rate and transfer totals next to the link
 metrics (the helper's and the host's records; open http://localhost:8787).
 
+`goui disk bench -disk-dir <the share as this machine sees it>` measures the drive (Phase D0):
+latency of stat, create, close, read, rename, delete and listing, and throughput at several block
+sizes, with FILE_FLAG_WRITE_THROUGH and with several files at once. It writes only in its own
+folder and deletes it, and prints a table for metrics-and-tuning.md. Run it inside the remote
+session; the end-to-end delay and a disconnect need the host and are printed as notes.
+
 A job comes from any shell call that ran long (see "Jobs" in shell.md). `job export` sends what the
 job **kept** (up to 256 KB / 5000 rows: values are as the job shaped them, times and ids may be
 the short forms, and `more` says if rows were left out). For the whole result, use `-to disk`.
@@ -136,8 +142,9 @@ Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|ge
 opens it with its own tools. The export tool needs `-disk` on the helper.
 
 ## Not built yet
-- **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
-  defaults above are estimates from the plan.
+- **D0** measurements on the real drive: `goui disk bench` is built, but it has not run on the real
+  remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
+  the plan. Antivirus and disconnect behaviour still need a person.
 - **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
   output).
 - **D3** several streams, `-disk-yield`, the long run

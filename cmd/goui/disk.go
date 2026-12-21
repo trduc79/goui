@@ -209,7 +209,7 @@ func startCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
 
 func cmdDisk(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui disk collect|ls|get|drop  (see docs/disk.md)")
+		return errors.New("usage: goui disk collect|ls|get|drop|bench  (see docs/disk.md)")
 	}
 	sub := args[0]
 	fs := newFlagSet("disk " + sub)
@@ -222,8 +222,43 @@ func cmdDisk(args []string) error {
 		fs.BoolVar(&gunzip, "gunzip", false, "decompress even when -o ends in .gz")
 		fs.BoolVar(&force, "force", false, "allow -o inside a OneDrive, Dropbox or Google Drive folder")
 	}
+	var mb int64
+	var tries, block int
+	var streams string
+	var through, keep bool
+	if sub == "bench" {
+		fs.Int64Var(&mb, "mb", 64, "megabytes written per throughput run")
+		fs.IntVar(&tries, "tries", 20, "tries per latency measurement")
+		fs.IntVar(&block, "block", 1<<20, "bytes per WriteFile for the one-file throughput")
+		fs.StringVar(&streams, "streams", "1,2,4", "files written at once, comma separated")
+		fs.BoolVar(&through, "through", true, "also measure FILE_FLAG_WRITE_THROUGH")
+		fs.BoolVar(&keep, "keep", false, "keep the test folder on the share")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if sub == "bench" {
+		if dir == "" {
+			return errors.New("usage: goui disk bench -disk-dir \\\\tsclient\\G\\goui-disk")
+		}
+		var ns []int
+		for _, p := range strings.Split(streams, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(p))
+			if err != nil || n < 1 || n > 8 {
+				return fmt.Errorf("-streams: %q is not a count (1..8)", p)
+			}
+			ns = append(ns, n)
+		}
+		if mb < 1 {
+			return errors.New("-mb must be at least 1")
+		}
+		rep, err := disktalk.RunBench(disktalk.BenchConfig{Dir: dir, Size: mb << 20, Tries: tries, Block: block,
+			Streams: ns, Through: through, Keep: keep})
+		if err != nil {
+			return err
+		}
+		rep.Print(os.Stdout)
+		return nil
 	}
 	key, err := linkKey()
 	if err != nil {
@@ -303,7 +338,7 @@ func cmdDisk(args []string) error {
 		}
 		return c.Drop(args[1])
 	}
-	return fmt.Errorf("unknown disk command %q (collect, ls, get, drop)", sub)
+	return fmt.Errorf("unknown disk command %q (collect, ls, get, drop, bench)", sub)
 }
 
 func errSuffix(e string) string {

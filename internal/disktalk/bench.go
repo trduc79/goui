@@ -1,0 +1,449 @@
+package disktalk
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The bench (Phase D0, docs/plan-disktalk.md 17): the numbers the design is
+// built on - the latency of one file operation, the throughput at several block
+// sizes and with several files at once, and the cost of a listing - measured on
+// the real redirected drive. It writes only under its own folder on the share
+// and deletes what it made, through the drive worker like everything else.
+//
+// What it cannot measure from this side is printed as a note: the end-to-end
+// delay and a disconnect need the host, and the drive's own type is best checked
+// on the host.
+
+// BenchConfig sets one measurement run.
+type BenchConfig struct {
+	Dir    string // the shared folder as this machine sees it (\\tsclient\G\goui-disk)
+	Size   int64  // bytes per throughput file (64 MB)
+	Tries  int    // tries per latency measurement (20)
+	Block  int    // bytes per WriteFile for the throughput with one file (1 MB)
+	Streams []int // files written at once (1, 2, 4)
+	Through bool  // also measure FILE_FLAG_WRITE_THROUGH when the platform has it
+	Keep    bool  // keep the test folder
+	OpTimeout time.Duration
+	FS        FS
+}
+
+func (c *BenchConfig) fill() {
+	if c.Size <= 0 {
+		c.Size = 64 << 20
+	}
+	if c.Tries <= 0 {
+		c.Tries = 20
+	}
+	if c.Block <= 0 {
+		c.Block = 1 << 20
+	}
+	if len(c.Streams) == 0 {
+		c.Streams = []int{1, 2, 4}
+	}
+	if c.OpTimeout <= 0 {
+		c.OpTimeout = 90 * time.Second
+	}
+	if c.FS == nil {
+		c.FS = OSFS{}
+	}
+}
+
+// BenchStat is one latency measurement.
+type BenchStat struct {
+	Name           string
+	N              int
+	Median, P95, Max time.Duration
+	Err            string
+}
+
+// BenchRate is one throughput measurement.
+type BenchRate struct {
+	Name  string
+	Bytes int64
+	Dur   time.Duration
+}
+
+// MBps is the measured rate in megabytes per second.
+func (r BenchRate) MBps() float64 {
+	if r.Dur <= 0 {
+		return 0
+	}
+	return float64(r.Bytes) / r.Dur.Seconds() / (1 << 20)
+}
+
+// BenchReport is everything one run measured.
+type BenchReport struct {
+	Root  string
+	Stats []BenchStat
+	Rates []BenchRate
+	Notes []string
+}
+
+func hexRand(n int) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:n])
+}
+
+func percentiles(ds []time.Duration) (med, p95, max time.Duration) {
+	s := append([]time.Duration(nil), ds...)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	if len(s) == 0 {
+		return 0, 0, 0
+	}
+	med = s[len(s)/2]
+	p95 = s[(len(s)*95)/100]
+	if p95 > s[len(s)-1] {
+		p95 = s[len(s)-1]
+	}
+	return med, p95, s[len(s)-1]
+}
+
+// benchFS is what measuring needs beyond the transfer's FS (rule R7 keeps the
+// transfer itself to create, write and read-small): listing, rename and delete,
+// used only inside the bench's own folder.
+type benchFS interface {
+	FS
+	List(path string) ([]string, error)
+	Rename(oldp, newp string) error
+	Remove(path string) error
+}
+
+func (OSFS) List(path string) ([]string, error) {
+	ents, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(ents))
+	for i, e := range ents {
+		names[i] = e.Name()
+	}
+	return names, nil
+}
+
+func (OSFS) Rename(oldp, newp string) error { return os.Rename(oldp, newp) }
+func (OSFS) Remove(path string) error       { return os.Remove(path) }
+
+// throughFS is a file system that can create a file with FILE_FLAG_WRITE_THROUGH.
+type throughFS interface{ CreateThrough(path string) (File, error) }
+
+// throughWrap makes a Drive's creates write through.
+type throughWrap struct {
+	FS
+	tc throughFS
+}
+
+func (w throughWrap) Create(path string) (File, error) { return w.tc.CreateThrough(path) }
+
+// benchRun carries the state of one run.
+type benchRun struct {
+	cfg   BenchConfig
+	rep   BenchReport
+	drive *Drive
+	fs    benchFS
+	made  []string // files the run made, for the cleanup
+}
+
+func (b *benchRun) path(name string) string { return join(b.rep.Root, name) }
+
+// file makes a new file name and remembers it for the cleanup.
+func (b *benchRun) file(tag string) string {
+	p := b.path(fmt.Sprintf("%s-%s", tag, hexRand(3)))
+	b.made = append(b.made, p)
+	return p
+}
+
+// try runs fn n times on the drive worker and records the latencies. An
+// operation can be faster than the clock's resolution, so a sample repeats it
+// until the batch is measurable (at most 256 times) and keeps the average.
+func (b *benchRun) try(name string, n int, fn func(i int) error) {
+	var ds []time.Duration
+	var lastErr error
+	i := 0
+	for len(ds) < n {
+		for k := 1; ; k *= 4 {
+			if k > 256 {
+				k = 256
+			}
+			t0 := time.Now()
+			for j := 0; j < k; j++ {
+				if err := fn(i); err != nil {
+					lastErr = err
+					break
+				}
+				i++
+			}
+			d := time.Since(t0)
+			if lastErr != nil {
+				break
+			}
+			if d >= time.Millisecond || k == 256 {
+				ds = append(ds, d/time.Duration(k))
+				break
+			}
+		}
+		if lastErr != nil {
+			break
+		}
+	}
+	st := BenchStat{Name: name, N: len(ds)}
+	if lastErr != nil {
+		st.Err = lastErr.Error()
+	}
+	if len(ds) > 0 {
+		st.Median, st.P95, st.Max = percentiles(ds)
+	}
+	b.rep.Stats = append(b.rep.Stats, st)
+}
+
+// call runs one short operation on the control worker with a deadline.
+func (b *benchRun) call(fn func() error) error {
+	return b.drive.run(slotCtrl, b.cfg.OpTimeout, fn)
+}
+
+// rate writes one file of cfg.Size with a given block size and number of files
+// at once, and records the throughput.
+func (b *benchRun) rate(name string, block, streams int, through bool) {
+	fs := b.cfg.FS
+	if through {
+		tc, ok := fs.(throughFS)
+		if !ok {
+			b.rep.Notes = append(b.rep.Notes, name+": FILE_FLAG_WRITE_THROUGH is not available here")
+			return
+		}
+		fs = throughWrap{fs, tc}
+	}
+	d := NewDrive(fs, DriveConfig{OpTimeout: b.cfg.OpTimeout, IOBlock: block, Streams: streams})
+	defer d.Close()
+	data := make([]byte, b.cfg.Size)
+	per := int64(len(data)) / int64(streams)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	paths := make([]string, streams)
+	for i := range paths {
+		paths[i] = b.file(fmt.Sprintf("rate%d", i))
+	}
+	t0 := time.Now()
+	for i := 0; i < streams; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			lo := int64(i) * per
+			if _, err := d.WriteFileOn(i, paths[i], data[lo:lo+per]); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	dur := time.Since(t0)
+	if firstErr != nil {
+		b.rep.Notes = append(b.rep.Notes, fmt.Sprintf("%s: %v", name, firstErr))
+		return
+	}
+	if dur <= 0 {
+		b.rep.Notes = append(b.rep.Notes, name+": too fast to measure on this clock")
+		return
+	}
+	b.rep.Rates = append(b.rep.Rates, BenchRate{Name: name, Bytes: per * int64(streams), Dur: dur})
+}
+
+// RunBench measures the drive and returns the report. Nothing outside its own
+// folder is touched.
+func RunBench(cfg BenchConfig) (BenchReport, error) {
+	cfg.fill()
+	b := &benchRun{cfg: cfg, rep: BenchReport{Root: join(cfg.Dir, "goui-bench-"+hexRand(4))}}
+	bfs, ok := cfg.FS.(benchFS)
+	if !ok {
+		return b.rep, errors.New("disktalk: this file system cannot be measured")
+	}
+	b.fs = bfs
+	b.drive = NewDrive(cfg.FS, DriveConfig{OpTimeout: cfg.OpTimeout, IOBlock: cfg.Block})
+	defer b.drive.Close()
+	if err := b.drive.Stat(cfg.Dir); err != nil {
+		return b.rep, fmt.Errorf("the shared folder %s is not reachable: %w", cfg.Dir, err)
+	}
+	if err := b.drive.MkdirAll(b.rep.Root); err != nil {
+		return b.rep, err
+	}
+	defer b.cleanup()
+
+	// Latencies of the small operations.
+	b.try("stat root", cfg.Tries, func(int) error { return b.call(func() error { return b.fs.Stat(cfg.Dir) }) })
+	b.try("mkdir", cfg.Tries, func(i int) error {
+		p := b.path(fmt.Sprintf("d%d", i))
+		b.made = append(b.made, p)
+		return b.call(func() error { return b.fs.MkdirAll(p) })
+	})
+	b.try("create+close (empty)", cfg.Tries, func(i int) error {
+		p := b.file("empty")
+		lat, err := b.drive.WriteFileOn(slotCtrl, p, nil)
+		if err == nil && i == 0 {
+			b.rep.Notes = append(b.rep.Notes, fmt.Sprintf("empty file: create %s, close %s", fmtDur(lat.Create), fmtDur(lat.Close)))
+		}
+		return err
+	})
+	const small = 1 << 10
+	kb := make([]byte, small)
+	for _, sz := range []int{1 << 20, 16 << 20} {
+		p := b.file("lat")
+		lat, err := b.drive.WriteFileOn(slotCtrl, p, make([]byte, sz))
+		if err != nil {
+			b.rep.Stats = append(b.rep.Stats, BenchStat{Name: fmt.Sprintf("write %d MB", sz>>20), Err: err.Error()})
+			continue
+		}
+		b.rep.Stats = append(b.rep.Stats,
+			BenchStat{Name: fmt.Sprintf("write %d MB", sz>>20), N: 1, Median: lat.Write, P95: lat.Write, Max: lat.Write},
+			BenchStat{Name: fmt.Sprintf("close after %d MB", sz>>20), N: 1, Median: lat.Close, P95: lat.Close, Max: lat.Close})
+	}
+	readPath := b.file("read")
+	if _, err := b.drive.WriteFileOn(slotCtrl, readPath, kb); err != nil {
+		b.rep.Stats = append(b.rep.Stats, BenchStat{Name: "read 1 KB", Err: err.Error()})
+	} else {
+		b.try("read 1 KB", cfg.Tries, func(int) error {
+			return b.call(func() error { _, e := b.fs.ReadSmall(readPath, small); return e })
+		})
+	}
+	b.try("rename", cfg.Tries, func(i int) error {
+		p := b.file("ren")
+		if _, err := b.drive.WriteFileOn(slotCtrl, p, nil); err != nil {
+			return err
+		}
+		q := p + ".moved"
+		b.made = append(b.made, q)
+		return b.call(func() error { return b.fs.Rename(p, q) })
+	})
+	b.try("delete", cfg.Tries, func(i int) error {
+		p := b.file("del")
+		if _, err := b.drive.WriteFileOn(slotCtrl, p, nil); err != nil {
+			return err
+		}
+		return b.call(func() error { return b.fs.Remove(p) })
+	})
+
+	// Listing cost: the call most likely to hang (plan 14.5).
+	for _, n := range []int{10, 1000} {
+		d := b.path(fmt.Sprintf("list%d", n))
+		if err := b.drive.MkdirAll(d); err != nil {
+			b.rep.Stats = append(b.rep.Stats, BenchStat{Name: fmt.Sprintf("list %d", n), Err: err.Error()})
+			continue
+		}
+		for i := 0; i < n; i++ {
+			p := join(d, fmt.Sprintf("f%04d", i))
+			b.made = append(b.made, p)
+			f, err := b.fs.Create(p)
+			if err != nil {
+				break
+			}
+			_ = f.Close()
+		}
+		b.try(fmt.Sprintf("list %d entries", n), 5, func(int) error {
+			return b.call(func() error { _, e := b.fs.List(d); return e })
+		})
+	}
+
+	// Throughput: one file at several block sizes, then several files at once.
+	for _, block := range []int{64 << 10, 256 << 10, 1 << 20, 4 << 20} {
+		b.rate(fmt.Sprintf("1 file, %d KB blocks", block>>10), block, 1, false)
+	}
+	if cfg.Through {
+		b.rate("1 file, 1 MB blocks, write through", 1<<20, 1, true)
+	}
+	for _, n := range cfg.Streams {
+		if n == 1 {
+			continue // already measured above
+		}
+		b.rate(fmt.Sprintf("%d files at once (1 MB blocks)", n), 1<<20, n, false)
+	}
+	b.rep.Notes = append(b.rep.Notes,
+		"end-to-end delay: run `goui remote disk probe` here, then `goui disk ls` on the host",
+		"disconnect: unplug or minimize the RDP client during a big write and see the helper log",
+		"antivirus: the close times above include any scanning; an exclusion is an IT decision",
+		"the drive is a redirector here; check on the host that G: is a local folder (not a network share)",
+	)
+	return b.rep, nil
+}
+
+// cleanup deletes what the run made, through the drive worker, newest first.
+func (b *benchRun) cleanup() {
+	if b.cfg.Keep {
+		b.rep.Notes = append(b.rep.Notes, "kept: "+b.rep.Root)
+		return
+	}
+	for i := len(b.made) - 1; i >= 0; i-- {
+		_ = b.call(func() error { return b.fs.Remove(b.made[i]) })
+	}
+	// Folders last, deepest first.
+	dirs := map[string]bool{b.rep.Root: true}
+	for _, p := range b.made {
+		for d := p[:strings.LastIndexAny(p, `\/`)]; len(d) > len(b.rep.Root); d = d[:strings.LastIndexAny(d, `\/`)] {
+			dirs[d] = true
+		}
+	}
+	list := make([]string, 0, len(dirs))
+	for d := range dirs {
+		list = append(list, d)
+	}
+	sort.Slice(list, func(i, j int) bool { return len(list[i]) > len(list[j]) })
+	for _, d := range list {
+		_ = b.call(func() error { return b.fs.Remove(d) })
+	}
+}
+
+// fmtDur shows a duration with the precision it has: ms for a slow drive, µs
+// for a fast folder, "-" for something under the clock's resolution.
+func fmtDur(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "-"
+	case d < time.Millisecond:
+		return d.Round(time.Microsecond).String()
+	}
+	return d.Round(time.Millisecond).String()
+}
+
+// fmtRate formats a rate row.
+func fmtRate(r BenchRate) string {
+	return fmt.Sprintf("%-38s %7.2f MB/s  (%d MB in %v)", r.Name, r.MBps(), r.Bytes>>20, r.Dur.Round(time.Millisecond))
+}
+
+// Print writes the report as a table.
+func (r BenchReport) Print(w io.Writer) {
+	fmt.Fprintf(w, "goui disk bench: %s\n\nlatency\n", r.Root)
+	fmt.Fprintf(w, "  %-26s %5s %10s %10s %10s  %s\n", "operation", "n", "median", "p95", "max", "error")
+	for _, s := range r.Stats {
+		fmt.Fprintf(w, "  %-26s %5d %10s %10s %10s  %s\n", s.Name, s.N, fmtDur(s.Median),
+			fmtDur(s.P95), fmtDur(s.Max), s.Err)
+	}
+	fmt.Fprintf(w, "\nthroughput (%d MB per run)\n", r.rateSize()>>20)
+	for _, x := range r.Rates {
+		fmt.Fprintln(w, "  "+fmtRate(x))
+	}
+	if len(r.Notes) > 0 {
+		fmt.Fprintf(w, "\nnotes\n")
+		for _, n := range r.Notes {
+			fmt.Fprintln(w, "  - "+n)
+		}
+	}
+}
+
+// rateSize is the size of one throughput run, from the first rate row.
+func (r BenchReport) rateSize() int64 {
+	if len(r.Rates) == 0 {
+		return 0
+	}
+	return r.Rates[0].Bytes
+}
