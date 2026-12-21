@@ -1,0 +1,367 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func testScheduler(t *testing.T, opts Options) *Scheduler {
+	t.Helper()
+	s := New(opts)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	})
+	return s
+}
+
+func waitStarted(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not start")
+	}
+}
+
+func assertNotStarted(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+		t.Fatalf("%s started unexpectedly", label)
+	case <-time.After(60 * time.Millisecond):
+	}
+}
+
+// blockingRun signals started, then blocks until release or cancellation.
+func blockingRun(started, release chan struct{}, result any) func(context.Context, <-chan Input) (any, error) {
+	return func(ctx context.Context, _ <-chan Input) (any, error) {
+		close(started)
+		select {
+		case <-release:
+			return result, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func TestForegroundDrainsAndBlocks(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 2})
+
+	bg1Started, bg1Release := make(chan struct{}), make(chan struct{})
+	bg1, err := s.Submit(Spec{Name: "bg1", Access: Exclusive, Resources: []Resource{"app:x"},
+		Run: blockingRun(bg1Started, bg1Release, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, bg1Started)
+
+	fgStarted, fgRelease := make(chan struct{}), make(chan struct{})
+	fg, err := s.Submit(Spec{Name: "fg", Mode: Foreground, Resources: []Resource{"app:x"},
+		Run: blockingRun(fgStarted, fgRelease, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg2Started, bg2Release := make(chan struct{}), make(chan struct{})
+	bg2, err := s.Submit(Spec{Name: "bg2", Access: Exclusive, Resources: []Resource{"app:y"},
+		Run: blockingRun(bg2Started, bg2Release, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertNotStarted(t, fgStarted, "foreground while background runs")
+	close(bg1Release)
+	waitStarted(t, fgStarted)
+	assertNotStarted(t, bg2Started, "background while foreground runs")
+	close(fgRelease)
+	waitStarted(t, bg2Started)
+	close(bg2Release)
+
+	ctx := context.Background()
+	for _, j := range []*Job{bg1, fg, bg2} {
+		if _, err := j.Wait(ctx); err != nil {
+			t.Fatalf("job %d: %v", j.ID(), err)
+		}
+	}
+	st := s.Status()
+	if st.Totals.Done != 3 || len(st.Running) != 0 {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestBackgroundParallelismAndResourceConflict(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 2})
+
+	aStarted, aRelease := make(chan struct{}), make(chan struct{})
+	a, _ := s.Submit(Spec{Name: "a", Access: Exclusive, Resources: []Resource{"app:x"},
+		Run: blockingRun(aStarted, aRelease, nil)})
+	waitStarted(t, aStarted)
+
+	bStarted, bRelease := make(chan struct{}), make(chan struct{})
+	b, _ := s.Submit(Spec{Name: "b", Access: Exclusive, Resources: []Resource{"app:y"},
+		Run: blockingRun(bStarted, bRelease, nil)})
+	waitStarted(t, bStarted) // parallel slot and disjoint resource
+
+	cStarted, cRelease := make(chan struct{}), make(chan struct{})
+	c, _ := s.Submit(Spec{Name: "c", Access: Exclusive, Resources: []Resource{"app:x"},
+		Run: blockingRun(cStarted, cRelease, nil)})
+	assertNotStarted(t, cStarted, "c (conflicts with a and no free slot)")
+
+	close(aRelease)
+	waitStarted(t, cStarted) // slot freed and resource released
+	close(bRelease)
+	close(cRelease)
+	for _, j := range []*Job{a, b, c} {
+		if _, err := j.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSharedReadersAndExclusiveWriter(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 3})
+
+	r1Started, r1Release := make(chan struct{}), make(chan struct{})
+	r1, _ := s.Submit(Spec{Name: "r1", Access: Shared, Resources: []Resource{"window:1"},
+		Run: blockingRun(r1Started, r1Release, nil)})
+	waitStarted(t, r1Started)
+
+	r2Started, r2Release := make(chan struct{}), make(chan struct{})
+	r2, _ := s.Submit(Spec{Name: "r2", Access: Shared, Resources: []Resource{"window:1"},
+		Run: blockingRun(r2Started, r2Release, nil)})
+	waitStarted(t, r2Started) // readers share
+
+	wStarted, wRelease := make(chan struct{}), make(chan struct{})
+	w, _ := s.Submit(Spec{Name: "w", Access: Exclusive, Resources: []Resource{"window:1"},
+		Run: blockingRun(wStarted, wRelease, nil)})
+	assertNotStarted(t, wStarted, "writer while readers run")
+
+	close(r1Release)
+	close(r2Release)
+	waitStarted(t, wStarted)
+	close(wRelease)
+	for _, j := range []*Job{r1, r2, w} {
+		if _, err := j.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPriorityOrderWithinLane(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 1})
+
+	blockStarted, blockRelease := make(chan struct{}), make(chan struct{})
+	blocker, _ := s.Submit(Spec{Name: "blocker", Access: Exclusive, Resources: []Resource{"app:z"},
+		Run: blockingRun(blockStarted, blockRelease, nil)})
+	waitStarted(t, blockStarted)
+
+	var order []string
+	mk := func(name string, prio int) *Job {
+		started := make(chan struct{})
+		j, _ := s.Submit(Spec{Name: name, Priority: prio, Access: Exclusive, Resources: []Resource{"app:z"},
+			Run: func(context.Context, <-chan Input) (any, error) {
+				order = append(order, name)
+				close(started)
+				return nil, nil
+			}})
+		return j
+	}
+	low1 := mk("low1", 0)
+	high := mk("high", 5)
+	low2 := mk("low2", 0)
+
+	close(blockRelease)
+	for _, j := range []*Job{blocker, low1, high, low2} {
+		if _, err := j.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"high", "low1", "low2"}
+	if len(order) != len(want) {
+		t.Fatalf("order = %v", order)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("order = %v, want %v", order, want)
+		}
+	}
+}
+
+func TestCancelQueued(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 1})
+	blockStarted, blockRelease := make(chan struct{}), make(chan struct{})
+	if _, err := s.Submit(Spec{Name: "blocker", Access: Exclusive, Resources: []Resource{"app:z"},
+		Run: blockingRun(blockStarted, blockRelease, nil)}); err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, blockStarted)
+
+	queuedStarted := make(chan struct{})
+	queued, err := s.Submit(Spec{Name: "queued", Access: Exclusive, Resources: []Resource{"app:z"},
+		Run: func(ctx context.Context, _ <-chan Input) (any, error) {
+			close(queuedStarted)
+			return nil, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Cancel(queued.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queued.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait err = %v", err)
+	}
+	if queued.State() != Canceled {
+		t.Fatalf("state = %s", queued.State())
+	}
+	close(blockRelease)
+	assertNotStarted(t, queuedStarted, "cancelled job")
+	if err := s.Cancel(9999); err == nil {
+		t.Fatal("expected not-found error")
+	}
+}
+
+func TestCancelRunning(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 1})
+	started := make(chan struct{})
+	j, err := s.Submit(Spec{Name: "runner", Run: func(ctx context.Context, _ <-chan Input) (any, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, started)
+	if err := s.Cancel(j.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait err = %v", err)
+	}
+	if j.State() != Canceled {
+		t.Fatalf("state = %s", j.State())
+	}
+}
+
+func TestInputDelivery(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 2})
+	started := make(chan struct{})
+	gate := make(chan struct{})
+	received := make(chan Input, 8)
+	j, err := s.Submit(Spec{Name: "in", InputSafe: true, InputBuffer: 2,
+		Run: func(ctx context.Context, in <-chan Input) (any, error) {
+			close(started)
+			<-gate // let the mailbox fill before consuming
+			for v := range in {
+				received <- v
+				if v.Data == "stop" {
+					return "stopped", nil
+				}
+			}
+			return nil, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, started)
+	if err := j.SendInput("a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SendInput("b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SendInput("overflow"); err == nil {
+		t.Fatal("expected mailbox-full error")
+	}
+	close(gate)
+	if v := <-received; v.Data != "a" || v.Seq != 1 {
+		t.Fatalf("input = %+v", v)
+	}
+	if v := <-received; v.Data != "b" || v.Seq != 2 {
+		t.Fatalf("input = %+v", v)
+	}
+	if err := j.SendInput("stop"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := j.Wait(context.Background())
+	if err != nil || res != "stopped" {
+		t.Fatalf("wait = %v, %v", res, err)
+	}
+	if err := j.SendInput("late"); err == nil {
+		t.Fatal("expected error after finish")
+	}
+
+	// A job that is not input-safe refuses input.
+	other, _ := s.Submit(Spec{Name: "no-input", Run: func(context.Context, <-chan Input) (any, error) { return nil, nil }})
+	_, _ = other.Wait(context.Background())
+	if err := other.SendInput("x"); err == nil {
+		t.Fatal("expected non-input-safe error")
+	}
+}
+
+func TestCancelClosesInput(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 1})
+	started := make(chan struct{})
+	exited := make(chan struct{})
+	j, err := s.Submit(Spec{Name: "reads-forever", InputSafe: true,
+		Run: func(ctx context.Context, in <-chan Input) (any, error) {
+			close(started)
+			// Deliberately ignores ctx and ranges over input only.
+			for range in {
+			}
+			close(exited)
+			return nil, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, started)
+	if err := s.Cancel(j.ID()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled job did not see its input close")
+	}
+	if _, err := j.Wait(context.Background()); err == nil {
+		t.Fatal("expected cancellation error")
+	}
+}
+
+func TestStatusView(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 1})
+	blockStarted, blockRelease := make(chan struct{}), make(chan struct{})
+	running, _ := s.Submit(Spec{Name: "running", Access: Exclusive, Resources: []Resource{"app:x"},
+		Run: blockingRun(blockStarted, blockRelease, nil)})
+	waitStarted(t, blockStarted)
+	queued, _ := s.Submit(Spec{Name: "queued", Access: Exclusive, Resources: []Resource{"app:x"},
+		Run: func(context.Context, <-chan Input) (any, error) { return nil, nil }})
+	fg, _ := s.Submit(Spec{Name: "fg", Mode: Foreground,
+		Run: func(context.Context, <-chan Input) (any, error) { return nil, nil }})
+
+	st := s.Status()
+	if len(st.Running) != 1 || st.Running[0].ID != running.ID() {
+		t.Fatalf("running = %+v", st.Running)
+	}
+	if len(st.BackgroundQueued) != 1 || st.BackgroundQueued[0].ID != queued.ID() {
+		t.Fatalf("bg queued = %+v", st.BackgroundQueued)
+	}
+	if len(st.ForegroundQueued) != 1 || st.ForegroundQueued[0].ID != fg.ID() {
+		t.Fatalf("fg queued = %+v", st.ForegroundQueued)
+	}
+	if st.Totals.Submitted != 3 {
+		t.Fatalf("totals = %+v", st.Totals)
+	}
+	close(blockRelease)
+	_, _ = running.Wait(context.Background())
+	_, _ = queued.Wait(context.Background())
+	_, _ = fg.Wait(context.Background())
+}
