@@ -2,7 +2,11 @@
 
 package main
 
-import "errors"
+import (
+	"errors"
+
+	"goui/internal/portal"
+)
 
 // The hub only runs on Windows; the portal is still useful elsewhere for jobs,
 // plugins and performance records, so these are stubs.
@@ -15,4 +19,8 @@ func hubLogLines(int) ([]string, error) {
 
 func portalControl(string) (any, error) {
 	return nil, errors.New("hub control is only available on Windows")
+}
+
+func portalSessions() []portal.Session {
+	return []portal.Session{{Kind: "hub", Title: "hub", State: "unavailable", Detail: "hub control is only available on Windows"}}
 }

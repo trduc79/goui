@@ -521,6 +521,28 @@ func TestInputEndpoint(t *testing.T) {
 	}
 }
 
+func TestSessionsAndDisk(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Sessions: func() []Session {
+			return []Session{{Kind: "hub", Title: "hub", State: "running", Detail: "1 queued"}}
+		},
+		Disk: func() Disk { return Disk{Dir: "recv"} },
+	})
+	rr := do(mux, "GET", "/api/sessions", nil)
+	var ss []Session
+	decode(t, rr, &ss)
+	if len(ss) != 1 || ss[0].State != "running" || ss[0].Detail != "1 queued" {
+		t.Fatalf("sessions = %+v", ss)
+	}
+	rr = do(mux, "GET", "/api/disk", nil)
+	var dk Disk
+	decode(t, rr, &dk)
+	if dk.Dir != "recv" || dk.Items == nil || len(dk.Items) != 0 {
+		t.Fatalf("disk = %+v (items must be an empty array, not null)", dk)
+	}
+}
+
 func TestPluginsAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, Sources{

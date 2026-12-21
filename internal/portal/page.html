@@ -80,6 +80,7 @@
   <button data-tab="history">History</button>
   <button data-tab="plugins">Plugins</button>
   <button data-tab="audit">Audit</button>
+  <button data-tab="sessions">Sessions</button>
   <button data-tab="metrics">Metrics</button>
   <button data-tab="logs">Logs</button>
 </nav>
@@ -110,7 +111,7 @@ const dur = j => j.started && j.finished ? fmtDur(new Date(j.finished) - new Dat
 
 // mounted is the endpoint list from /api: the same page runs in the dashboard
 // and in the agent, which mount different sources.
-const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", audit: "/api/audit", metrics: "/api/metrics", logs: "/api/logs" };
+const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", audit: "/api/audit", sessions: "/api/sessions", metrics: "/api/metrics", logs: "/api/logs" };
 let mounted = new Set(), controlMsg = "";
 async function loadEndpoints() {
   try { mounted = new Set((await api("/api")).endpoints); } catch (e) { mounted = new Set(); }
@@ -229,6 +230,29 @@ async function pluginsView() {
   }).join("") + `</div>`;
 }
 
+async function sessionsView() {
+  const ss = await api("/api/sessions");
+  let h = table(["kind","title","state","detail"], ss.map(s => `<tr>
+    <td>${esc(s.kind)}</td>
+    <td>${esc(s.title)}</td>
+    <td>${statePill(s.state)}</td>
+    <td class="wrap">${esc(s.detail || "")}</td></tr>`), "No hub or session state.");
+  if (mounted.has("/api/disk")) {
+    const dk = await api("/api/disk");
+    h += `<h2 style="font-size:15px;margin:18px 0 8px">Disk received <span class="sub">${esc(dk.dir || "")}</span></h2>`;
+    if (dk.error) h += `<div class="hints">${esc(dk.error)}</div>`;
+    h += table(["job","id","name","state","rows","bytes","error"], (dk.items || []).map(i => `<tr>
+      <td class="num">${esc(i.job)}</td>
+      <td>${esc((i.id || "").slice(0, 8))}</td>
+      <td>${esc(i.name || "")}</td>
+      <td>${esc(i.state)}</td>
+      <td class="num">${esc(i.rows || 0)}</td>
+      <td class="num">${bytes(i.bytes)}</td>
+      <td class="wrap e">${esc(i.error || "")}</td></tr>`), "Nothing received over the disk path yet.");
+  }
+  return h;
+}
+
 async function auditView() {
   const es = await api("/api/audit?limit=200");
   const rows = es.slice().reverse().map(e => `<tr>
@@ -300,7 +324,7 @@ async function logsView() {
     </div><pre>${esc(content)}</pre>`;
 }
 
-const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, metrics: metricsView, logs: logsView };
+const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, sessions: sessionsView, metrics: metricsView, logs: logsView };
 let tab = "overview", renderedTab = "", generation = 0;
 
 async function refresh(auto) {
