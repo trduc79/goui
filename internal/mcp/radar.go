@@ -191,6 +191,29 @@ func radarTools() []tool {
 			},
 		},
 		{
+			Name:        "radar_alerts",
+			Description: "The alerts Radar raised (newest first): kind, commitment, period, tier and text. Read-only from the Radar folder.",
+			InputSchema: schema(map[string]any{}),
+			run: func(a args) (any, error) {
+				dir := os.Getenv("GOUI_RADAR_DIR")
+				if dir == "" {
+					return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+				}
+				st, err := radar.OpenRead(dir)
+				if err != nil {
+					return nil, err
+				}
+				list, err := radar.LoadAlerts(st)
+				if err != nil {
+					return nil, err
+				}
+				for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+					list[i], list[j] = list[j], list[i]
+				}
+				return list, nil
+			},
+		},
+		{
 			Name:        "radar_propose",
 			Description: "File a proposed map edge or classifier rule for a person to review in Radar's Review page (it is never used until accepted). Writes to the Radar folder (GOUI_RADAR_DIR); refused while the hub holds it.",
 			InputSchema: schema(map[string]any{
