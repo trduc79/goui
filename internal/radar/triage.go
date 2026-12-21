@@ -1,6 +1,7 @@
 package radar
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -49,11 +50,48 @@ type Triage struct {
 	Commitments []Commit
 	Graph       *Graph
 	raised      map[string]bool
+	impacted    map[string]map[string]float64 // incident -> commitment id -> weight
 }
 
 // NewTriage makes a loop over an incident set.
 func NewTriage(inc *Incidents, commits []Commit, g *Graph) *Triage {
-	return &Triage{Incidents: inc, Commitments: commits, Graph: g, raised: map[string]bool{}}
+	return &Triage{Incidents: inc, Commitments: commits, Graph: g,
+		raised: map[string]bool{}, impacted: map[string]map[string]float64{}}
+}
+
+// LoadTriage makes a loop and seeds its raised alert keys from the alert log,
+// so a restart does not alert again for what was already sent.
+func LoadTriage(s *Store, inc *Incidents, commits []Commit, g *Graph) (*Triage, error) {
+	t := NewTriage(inc, commits, g)
+	alerts, err := LoadAlerts(s)
+	if err != nil {
+		return nil, err
+	}
+	t.SeedAlerts(alerts)
+	return t, nil
+}
+
+// LoadAlerts replays the alert log.
+func LoadAlerts(s *Store) ([]Alert, error) {
+	var out []Alert
+	err := s.Replay("alerts", func(line []byte) error {
+		var a Alert
+		if err := json.Unmarshal(line, &a); err != nil {
+			return err
+		}
+		out = append(out, a)
+		return nil
+	})
+	return out, err
+}
+
+// SeedAlerts marks keys that were already raised (from the alert log).
+func (t *Triage) SeedAlerts(alerts []Alert) {
+	for _, a := range alerts {
+		if a.Key != "" {
+			t.raised[a.Key] = true
+		}
+	}
 }
 
 // Raised reports whether an alert key was already fired in this process.
@@ -115,19 +153,32 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 		inc.Members = append(inc.Members, p.Run)
 	}
 
-	affected := map[string]bool{p.Dataset: true}
+	affected := map[string]bool{}
+	if p.Dataset != "" {
+		affected[p.Dataset] = true
+	}
+	if p.Root != "" {
+		affected[p.Root] = true // when the dataset is unknown, the root is the best handle
+	}
 	if p.Dataset != "" && t.Graph != nil {
 		for _, d := range t.Graph.Downstream(p.Dataset, 0) {
 			affected[d] = true
 		}
 	}
-	impact := 0.0
+	set := t.impacted[inc.ID]
+	if set == nil {
+		set = map[string]float64{}
+		t.impacted[inc.ID] = set
+	}
 	var alerts []Alert
 	for _, c := range t.Commitments {
-		if !affected[c.DS] || c.Tier == "watch" {
+		if !anyAffected(c.DS, affected) {
 			continue
 		}
-		impact += tierWeight(c.Tier)
+		set[c.ID] = tierWeight(c.Tier) // the impact is the union over the incident's packets
+		if c.Tier == "watch" {
+			continue
+		}
 		kind := "at-risk"
 		grace := time.Duration(0)
 		if c.Grace != "" {
@@ -148,17 +199,44 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 		text := fmt.Sprintf("%s · %s due %s · cause: %s failure (#%s)", strings.ToUpper(kind), c.DS, c.By, p.Category, inc.ID)
 		alerts = append(alerts, Alert{Key: key, Kind: kind, Commit: c.ID, Period: period, Tier: c.Tier, Incident: inc.ID, Text: text, At: now})
 	}
+	impact := 0.0
+	for _, wgt := range set {
+		impact += wgt
+	}
 	inc.Impact = impact
 	t.Incidents.Put(inc)
 	return inc, alerts
 }
 
-// SaveAlerts appends the alerts to the store's alert log.
-func SaveAlerts(s *Store, at time.Time, alerts []Alert) error {
+// dsMatches matches a commitment's dataset key: exact, or a pattern with '*'
+// (the plan allows sql:dw/DW/fin.* and similar).
+func dsMatches(pattern, ds string) bool {
+	if pattern == ds {
+		return true
+	}
+	if i := strings.IndexByte(pattern, '*'); i >= 0 {
+		return strings.HasPrefix(ds, pattern[:i])
+	}
+	return false
+}
+
+func anyAffected(pattern string, affected map[string]bool) bool {
+	for ds := range affected {
+		if ds != "" && dsMatches(pattern, ds) {
+			return true
+		}
+	}
+	return false
+}
+
+// SaveAlerts appends the alerts and marks them raised only once they are
+// written, so a failed save does not lose one.
+func (t *Triage) SaveAlerts(s *Store, at time.Time, alerts []Alert) error {
 	for _, a := range alerts {
 		if _, err := s.Append("alerts", at, a); err != nil {
 			return err
 		}
+		t.raised[a.Key] = true
 	}
 	return nil
 }
