@@ -228,6 +228,34 @@ func portalPluginSet(name string, enabled bool) error {
 	return plugin.SetDisabled(name, !enabled)
 }
 
+// portalDisk lists the results the disk collector has received on this machine.
+func portalDisk() portal.Disk {
+	d := portal.Disk{Dir: filepath.Join(diskStateDir(), "recv"), Items: []portal.DiskItem{}}
+	key, err := linkKey()
+	if err != nil {
+		d.Error = err.Error()
+		return d
+	}
+	c, err := openCollector(key, os.Getenv("GOUI_DISK_DIR"), "")
+	if err != nil {
+		d.Error = err.Error()
+		return d
+	}
+	for _, it := range c.List() {
+		state := fmt.Sprintf("%d/%d chunks", it.Upto+1, it.Chunks)
+		if it.Chunks == 0 {
+			state = fmt.Sprintf("%d chunks, no manifest", it.Upto+1)
+		}
+		if it.Done {
+			state = "done"
+		}
+		d.Items = append(d.Items, portal.DiskItem{
+			Job: it.Job, ID: it.XID, Name: it.Name, State: state, Rows: it.Rows, Bytes: it.Gz, Error: it.Err,
+		})
+	}
+	return d
+}
+
 // portalSources builds the portal data shared by the dashboard and the MCP
 // server's own portal: status, plugins, logs, hub control and metrics. store
 // may be nil when the caller supplies its own job views.
@@ -250,6 +278,8 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 		Logs:        portalLogs(dir),
 		Control:     portalControl,
 		Metrics:     func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
+		Sessions:    portalSessions,
+		Disk:        portalDisk,
 		Audit: func(e audit.Entry) {
 			if err := al.Append(e); err != nil {
 				fmt.Fprintf(os.Stderr, "goui: audit: %v\n", err)

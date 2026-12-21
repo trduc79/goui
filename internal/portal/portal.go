@@ -65,6 +65,33 @@ type PluginCheck struct {
 	HubPort    int    `json:"hub_port,omitempty"`
 }
 
+// Session is one running thing the agent can see: the hub, or a remote
+// desktop session window.
+type Session struct {
+	Kind   string `json:"kind"` // "hub" or "rdp"
+	Title  string `json:"title"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// DiskItem is one result received over the disk path.
+type DiskItem struct {
+	Job   int    `json:"job"`
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	State string `json:"state"`
+	Rows  int64  `json:"rows,omitempty"`
+	Bytes int64  `json:"bytes,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// Disk is the disk collector's view on this machine.
+type Disk struct {
+	Dir   string     `json:"dir,omitempty"`
+	Items []DiskItem `json:"items"`
+	Error string     `json:"error,omitempty"`
+}
+
 // Sources are the portal's data providers. A nil field leaves its endpoint out.
 type Sources struct {
 	// Status reports the process state (uptime, platform, hub).
@@ -86,6 +113,10 @@ type Sources struct {
 	Control func(action string) (any, error)
 	// Metrics reports the performance records behind the metrics page.
 	Metrics func() any
+	// Sessions reports the hub and the remote session windows.
+	Sessions func() []Session
+	// Disk reports the results received over the disk path.
+	Disk func() Disk
 	// Submit starts a job from tool arguments and returns its id and state.
 	Submit func(args map[string]any) (any, error)
 	// Cancel stops one job.
@@ -172,6 +203,12 @@ func Register(mux *http.ServeMux, s Sources) {
 	}
 	if s.Metrics != nil {
 		mux.HandleFunc("/api/metrics", h.get(h.metrics))
+	}
+	if s.Sessions != nil {
+		mux.HandleFunc("/api/sessions", h.get(h.sessions))
+	}
+	if s.Disk != nil {
+		mux.HandleFunc("/api/disk", h.get(h.disk))
 	}
 	if s.Submit != nil {
 		mux.HandleFunc("POST /api/jobs", h.guarded(h.submit))
@@ -276,6 +313,8 @@ func (h handler) routes(w http.ResponseWriter, r *http.Request) {
 	add(h.s.Logs != nil, "/api/logs")
 	add(h.s.Control != nil, "/api/control")
 	add(h.s.Metrics != nil, "/api/metrics")
+	add(h.s.Sessions != nil, "/api/sessions")
+	add(h.s.Disk != nil, "/api/disk")
 	add(h.s.Submit != nil, "POST /api/jobs")
 	add(h.s.Cancel != nil, "POST /api/jobs/{id}/cancel")
 	add(h.s.Input != nil, "POST /api/jobs/{id}/input")
@@ -415,6 +454,22 @@ func (h handler) control(w http.ResponseWriter, r *http.Request) {
 
 func (h handler) metrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.s.Metrics())
+}
+
+func (h handler) sessions(w http.ResponseWriter, r *http.Request) {
+	ss := h.s.Sessions()
+	if ss == nil {
+		ss = []Session{}
+	}
+	writeJSON(w, ss)
+}
+
+func (h handler) disk(w http.ResponseWriter, r *http.Request) {
+	d := h.s.Disk()
+	if d.Items == nil {
+		d.Items = []DiskItem{}
+	}
+	writeJSON(w, d)
 }
 
 // pathID parses the job id from a "/api/jobs/{id}/..." route.

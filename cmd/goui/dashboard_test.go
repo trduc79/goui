@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,24 @@ import (
 	"goui/internal/portal"
 	"goui/internal/rdpbridge"
 )
+
+// The disk view reads the collector's folder: with nothing received it reports
+// no error and an empty list.
+func TestPortalDiskEmpty(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("GOUI_DISK_DIR", "")
+	t.Setenv("GOUI_LINK_KEY", strings.Repeat("ab", 32))
+	d := portalDisk()
+	if d.Error != "" {
+		t.Fatalf("disk: %s", d.Error)
+	}
+	if d.Items == nil || len(d.Items) != 0 {
+		t.Fatalf("items = %+v", d.Items)
+	}
+}
 
 // The portal's plugin views read the registry and the blocklist: a hub-less
 // plugin is never reported as a running hub, and a toggle persists.

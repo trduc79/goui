@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
+	"goui/internal/portal"
 	"goui/internal/rdpbridge"
+	"goui/internal/w32"
 )
 
 // hubState says whether the hub's socket accepts connections.
@@ -19,6 +22,49 @@ func hubState() string {
 	}
 	c.Close()
 	return "hub running"
+}
+
+// portalSessions reports the hub's own state and the remote desktop windows
+// open on this machine.
+func portalSessions() []portal.Session {
+	out := []portal.Session{}
+	if key, err := linkKey(); err != nil {
+		out = append(out, portal.Session{Kind: "hub", Title: "hub", State: "unknown", Detail: err.Error()})
+	} else if rep, err := hubExchange(hubRequest{Cmd: "status", Auth: rdpbridge.LinkAuth(key)}, 2*time.Second); err != nil {
+		out = append(out, portal.Session{Kind: "hub", Title: "hub", State: "not running"})
+	} else if rep.Err != "" {
+		out = append(out, portal.Session{Kind: "hub", Title: "hub", State: "error", Detail: rep.Err})
+	} else {
+		out = append(out, portal.Session{Kind: "hub", Title: "hub", State: "running", Detail: rep.Status})
+	}
+	return append(out, rdpSessions()...)
+}
+
+// rdpSessions lists the open remote desktop session windows: real top-level
+// windows of mstsc or the Windows App, not the hidden placeholder the class
+// also has before a connection.
+func rdpSessions() []portal.Session {
+	out := []portal.Session{}
+	w32.EnumTopLevel(func(h uintptr) bool {
+		if !strings.EqualFold(w32.ClassName(h), "TscShellContainerClass") || !w32.IsWindowVisible(h) {
+			return true
+		}
+		exe := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
+		if exe != "mstsc.exe" && exe != "msrdc.exe" {
+			return true
+		}
+		title := w32.WindowCaption(h)
+		if title == "" {
+			return true
+		}
+		state := "visible"
+		if w32.IsIconic(h) {
+			state = "minimized"
+		}
+		out = append(out, portal.Session{Kind: "rdp", Title: title, State: state, Detail: fmt.Sprintf("%s, window %#x", exe, h)})
+		return true
+	})
+	return out
 }
 
 // hubLogLines returns the tail of the hub's log file.
