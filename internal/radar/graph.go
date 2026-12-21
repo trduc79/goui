@@ -49,7 +49,10 @@ type Edge struct {
 	Last  time.Time `json:"last_seen"`
 }
 
-// Graph holds the map in memory, indexed both ways.
+// Graph holds the map in memory, indexed both ways. It is not safe for
+// concurrent use: the hub is the one owner and serializes access (the dashboard,
+// CLI and MCP tools go through it). NewGraph is the normal constructor, but the
+// zero value works too.
 type Graph struct {
 	nodes map[string]*Node
 	edges map[string]*Edge
@@ -69,12 +72,23 @@ func NewGraph() *Graph {
 
 func edgeID(from, kind, to string) string { return from + "\x00" + kind + "\x00" + to }
 
+// ensure makes the zero Graph usable.
+func (g *Graph) ensure() {
+	if g.nodes == nil {
+		g.nodes = map[string]*Node{}
+		g.edges = map[string]*Edge{}
+		g.out = map[string]map[string]bool{}
+		g.in = map[string]map[string]bool{}
+	}
+}
+
 // UpsertNode adds a node or updates it: fields that are set replace the old
 // ones, first_seen stays, last_seen moves to at.
 func (g *Graph) UpsertNode(n Node, at time.Time) {
 	if n.Key == "" {
 		return
 	}
+	g.ensure()
 	if old, ok := g.nodes[n.Key]; ok {
 		if n.Name != "" {
 			old.Name = n.Name
@@ -97,7 +111,9 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 		if n.Conf != "" {
 			old.Conf = n.Conf
 		}
-		old.Last = at
+		if at.After(old.Last) {
+			old.Last = at // a replayed older record never moves last_seen back
+		}
 		return
 	}
 	n.First, n.Last = at, at
@@ -106,10 +122,12 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 }
 
 // AddEdge adds an edge or moves its last_seen. The same from/kind/to is one edge.
+// It does not create the endpoint nodes: the harvester owns node creation.
 func (g *Graph) AddEdge(e Edge, at time.Time) {
 	if e.From == "" || e.To == "" || e.Kind == "" {
 		return
 	}
+	g.ensure()
 	id := edgeID(e.From, e.Kind, e.To)
 	if old, ok := g.edges[id]; ok {
 		if e.Src != "" {
@@ -118,7 +136,9 @@ func (g *Graph) AddEdge(e Edge, at time.Time) {
 		if e.Conf != "" {
 			old.Conf = e.Conf
 		}
-		old.Last = at
+		if at.After(old.Last) {
+			old.Last = at
+		}
 		return
 	}
 	e.First, e.Last = at, at
@@ -144,6 +164,12 @@ func (g *Graph) RemoveEdge(from, kind, to string) bool {
 	delete(g.edges, id)
 	delete(g.out[from], id)
 	delete(g.in[to], id)
+	if len(g.out[from]) == 0 {
+		delete(g.out, from)
+	}
+	if len(g.in[to]) == 0 {
+		delete(g.in, to)
+	}
 	return true
 }
 
@@ -190,12 +216,13 @@ func (g *Graph) Upstream(key string, depth int) []string { return g.walk(key, g.
 // Downstream is everything key feeds (depth 0 = all).
 func (g *Graph) Downstream(key string, depth int) []string { return g.walk(key, g.out, false, depth) }
 
-// walk goes breadth first over one direction, without the start node.
+// walk goes breadth first over one direction, without the start node. A depth
+// of 0 or less means no limit.
 func (g *Graph) walk(start string, idx map[string]map[string]bool, back bool, depth int) []string {
 	seen := map[string]bool{start: true}
 	var out []string
 	level := []string{start}
-	for d := 1; depth == 0 || d <= depth; d++ {
+	for d := 1; depth <= 0 || d <= depth; d++ {
 		var next []string
 		for _, k := range level {
 			for id := range idx[k] {
@@ -231,17 +258,14 @@ func (g *Graph) Scope(members []string, downstream bool) []string {
 	for _, m := range members {
 		seen[m] = true
 	}
-	work := append([]string(nil), members...)
 	if downstream {
 		for _, m := range members {
 			for _, d := range g.Downstream(m, 0) {
-				if !seen[d] {
-					seen[d], work = true, append(work, d)
-				}
+				seen[d] = true
 			}
 		}
 	}
-	for _, u := range g.allUpstream(work) {
+	for _, u := range g.allUpstream(members) {
 		seen[u] = true
 	}
 	out := make([]string, 0, len(seen))

@@ -75,3 +75,60 @@ func TestGraphScope(t *testing.T) {
 		t.Errorf("unknown member = %s", got)
 	}
 }
+
+func TestGraphZeroValueCyclesAndBadEdges(t *testing.T) {
+	var g Graph // the zero value must work
+	now := time.Now()
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, now)
+	g.AddEdge(Edge{From: "b", To: "a", Kind: EdgeReads}, now)
+	g.AddEdge(Edge{From: "a", To: "a", Kind: EdgeReads}, now)
+	g.AddEdge(Edge{From: "", To: "b", Kind: EdgeReads}, now) // ignored
+	g.AddEdge(Edge{From: "a", To: "b"}, now)                 // no kind: ignored
+	if n := len(g.Edges()); n != 3 {
+		t.Errorf("edges = %d", n)
+	}
+	// A cycle terminates, a self edge adds nothing, and a negative depth means no limit.
+	if got := fmt.Sprint(g.Upstream("a", 0)); got != "[b]" {
+		t.Errorf("upstream = %s", got)
+	}
+	if got := fmt.Sprint(g.Downstream("b", -1)); got != "[a]" {
+		t.Errorf("downstream = %s", got)
+	}
+}
+
+func TestGraphLastSeenNeverMovesBack(t *testing.T) {
+	g := NewGraph()
+	later := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	earlier := later.Add(-24 * time.Hour)
+	g.UpsertNode(Node{Key: "x", Name: "X"}, later)
+	g.UpsertNode(Node{Key: "x", Layer: "raw"}, earlier)
+	n, _ := g.Node("x")
+	if !n.Last.Equal(later) || n.Name != "X" || n.Layer != "raw" {
+		t.Errorf("node = %+v", n)
+	}
+	g.AddEdge(Edge{From: "x", To: "y", Kind: EdgeReads}, later)
+	g.AddEdge(Edge{From: "x", To: "y", Kind: EdgeReads, Conf: "high"}, earlier)
+	es := g.Edges()
+	if len(es) != 1 || !es[0].Last.Equal(later) || es[0].Conf != "high" {
+		t.Errorf("edge = %+v", es)
+	}
+}
+
+func TestGraphRemoveKeepsBothIndexes(t *testing.T) {
+	g := NewGraph()
+	now := time.Now()
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, now)
+	g.AddEdge(Edge{From: "a", To: "c", Kind: EdgeReads}, now)
+	if !g.RemoveEdge("a", EdgeReads, "b") {
+		t.Fatal("remove failed")
+	}
+	if got := fmt.Sprint(g.Downstream("a", 0)); got != "[c]" {
+		t.Errorf("downstream = %s", got)
+	}
+	if got := fmt.Sprint(g.Upstream("b", 0)); got != "[]" {
+		t.Errorf("upstream of the removed target = %s", got)
+	}
+	if len(g.out["a"]) != 1 || len(g.in["b"]) != 0 {
+		t.Errorf("index: out %v in %v", g.out["a"], g.in["b"])
+	}
+}
