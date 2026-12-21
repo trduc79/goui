@@ -204,9 +204,12 @@ func run() error {
 		}
 		fs := newFlagSet("mcp")
 		portalAddr := fs.String("portal", os.Getenv("GOUI_PORTAL_ADDR"), "serve the web portal on this address while the MCP server runs, e.g. localhost:8788 (env GOUI_PORTAL_ADDR)")
-		portalToken := fs.String("token", os.Getenv("GOUI_PORTAL_TOKEN"), "bearer token the portal requires for actions (env GOUI_PORTAL_TOKEN)")
+		portalToken := fs.String("token", "", "bearer token the portal requires for actions (default: env GOUI_PORTAL_TOKEN)")
 		if err := parseFlags(fs, rest); err != nil {
 			return err
+		}
+		if *portalToken == "" {
+			*portalToken = os.Getenv("GOUI_PORTAL_TOKEN")
 		}
 		e := automation.NewEngine()
 		return mcp.ServeWith(e, os.Stdin, os.Stdout, mcp.ServeOptions{

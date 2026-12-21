@@ -46,7 +46,10 @@ Two deployments share the code:
 
 Both take `-token <secret>` (or `GOUI_PORTAL_TOKEN`): when set, actions need
 `Authorization: Bearer <secret>`, while reads and the page stay open. The page
-keeps the token in the browser's local storage.
+keeps the token in the browser's local storage. Prefer the environment variable
+over `-token`, since command lines are visible to other processes; and note the
+portal speaks plain HTTP, so a token only protects actions from other programs,
+not from someone watching the network.
 
 Supporting pieces:
 - `internal/jobstore`: `active.json` (atomic snapshot) and

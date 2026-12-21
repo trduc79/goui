@@ -266,12 +266,19 @@ func cmdDashboard(args []string) error {
 	fs := newFlagSet("dashboard")
 	fs.StringVar(&addr, "addr", "localhost:8787", "address to listen on (local only by default)")
 	fs.StringVar(&dir, "dir", rdpbridge.MetricsDir(), "folder holding the run records")
-	fs.StringVar(&token, "token", os.Getenv("GOUI_PORTAL_TOKEN"), "require this bearer token for actions (env GOUI_PORTAL_TOKEN)")
+	fs.StringVar(&token, "token", "", "require this bearer token for actions (default: env GOUI_PORTAL_TOKEN)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if token == "" {
+		token = os.Getenv("GOUI_PORTAL_TOKEN")
+	}
 	if !portal.Loopback(addr) {
-		fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", addr)
+		if token == "" {
+			fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", addr)
+		} else {
+			fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines; actions need the token, but reads are unauthenticated and the connection is plain HTTP\n", addr)
+		}
 	}
 	started := time.Now()
 	store := jobstore.New(jobstore.DefaultDir())

@@ -296,22 +296,33 @@ func TestTokenAuth(t *testing.T) {
 	if rr := do(h, "POST", "/api/control", strings.NewReader("{}")); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("post without token = %d", rr.Code)
 	}
-	withToken := func(tok string) int {
+	withToken := func(auth string) int {
 		req := httptest.NewRequest("POST", "/api/control", strings.NewReader("{}"))
-		req.Header.Set("Authorization", "Bearer "+tok)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, req)
 		return rr.Code
 	}
-	if code := withToken("wrong"); code != http.StatusUnauthorized {
+	if code := withToken("Bearer wrong"); code != http.StatusUnauthorized {
 		t.Fatalf("wrong token = %d", code)
 	}
-	if code := withToken("s3cret"); code != http.StatusNoContent {
+	if code := withToken("Basic s3cret"); code != http.StatusUnauthorized {
+		t.Fatalf("wrong scheme = %d", code)
+	}
+	// The scheme is case-insensitive and the credential may be padded.
+	if code := withToken("bearer  s3cret "); code != http.StatusNoContent {
+		t.Fatalf("lowercase scheme = %d", code)
+	}
+	if code := withToken("Bearer s3cret"); code != http.StatusNoContent {
 		t.Fatalf("right token = %d", code)
 	}
-	// No token configured: no check.
-	if rr := do(TokenAuth("", ok), "POST", "/api/control", strings.NewReader("{}")); rr.Code != http.StatusNoContent {
-		t.Fatalf("no token = %d", rr.Code)
+	// No token, or a blank one, means no check.
+	for _, tok := range []string{"", "   "} {
+		if rr := do(TokenAuth(tok, ok), "POST", "/api/control", strings.NewReader("{}")); rr.Code != http.StatusNoContent {
+			t.Fatalf("token %q = %d", tok, rr.Code)
+		}
 	}
 }
 

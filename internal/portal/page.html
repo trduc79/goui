@@ -89,7 +89,8 @@ const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 const api = async path => { const r = await fetch(path, {cache:"no-store"}); if (!r.ok) throw new Error((await r.json().catch(()=>({error:r.statusText}))).error || r.statusText); return r.json(); };
 // The action token is kept in the browser only; it is sent with every POST when
 // the server was started with -token.
-let token = localStorage.getItem("gouiToken") || "";
+const tokenStore = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+let token = (tokenStore && tokenStore.getItem("gouiToken")) || "";
 const post = async (path, body) => {
   const headers = {"Content-Type": "application/json"};
   if (token) headers.Authorization = "Bearer " + token;
@@ -377,7 +378,7 @@ const tokenInput = document.getElementById("token");
 tokenInput.value = token;
 tokenInput.addEventListener("input", () => {
   token = tokenInput.value;
-  localStorage.setItem("gouiToken", token);
+  if (tokenStore) tokenStore.setItem("gouiToken", token);
 });
 </script>
 </body>
