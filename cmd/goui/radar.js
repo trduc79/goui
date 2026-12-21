@@ -87,21 +87,61 @@ async function load(tab) {
 
 document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
 
+$("#mapNow").onclick = () => {
+  $("#mapAt").value = "";
+};
+
 $("#mapGo").onclick = async () => {
   const n = $("#mapNode").value.trim();
   if (!n) return;
   try {
-    const q = "?node=" + encodeURIComponent(n);
+    const v = $("#mapAt").value;
+    const at = v ? "&at=" + encodeURIComponent(new Date(v).toISOString()) : "";
+    const q = "?node=" + encodeURIComponent(n) + at;
     const [up, down] = await Promise.all([
       api("/api/radar/map/lineage" + q + "&dir=up"),
       api("/api/radar/map/lineage" + q + "&dir=down"),
     ]);
-    const list = (a) => "<ul>" + (a.length ? a.map((x) => `<li>${esc(x)}</li>`).join("") : "<li>none</li>") + "</ul>";
-    $("#mapOut").innerHTML = `<h3>${esc(n)}</h3><h4>upstream (where it comes from)</h4>${list(up)}<h4>downstream (what it feeds)</h4>${list(down)}`;
+    $("#mapOut").innerHTML =
+      svgMap(n, up, down) +
+      `<p class="note">${up.length} upstream · ${down.length} downstream${at ? " · as of " + esc(new Date(v).toLocaleString()) : ""}</p>`;
   } catch (e) {
     $("#status").textContent = e.message;
   }
 };
+
+// svgMap draws three columns: upstream, the node, downstream. Edges are drawn
+// from every box of a column to every box of the next (the list is transitive).
+function svgMap(node, up, down) {
+  const cap = 8;
+  const U = up.slice(0, cap).reverse();
+  const D = down.slice(0, cap);
+  const cols = [U, [node], D];
+  const bw = 190, bh = 28, gapX = 80, gapY = 10, pad = 12;
+  const rows = Math.max(U.length, 1, D.length);
+  const h = rows * (bh + gapY) - gapY + 2 * pad;
+  const w = cols.length * bw + (cols.length - 1) * gapX + 2 * pad;
+  const X = (i) => pad + i * (bw + gapX);
+  const Y = (i, n) => pad + ((rows - n) * (bh + gapY)) / 2 + i * (bh + gapY);
+  const mid = (arr, i) => Y(i, arr.length) + bh / 2;
+  const label = (k) => (k.length > 28 ? k.slice(0, 27) + "…" : k);
+  let g = `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="lineage of ${esc(node)}">`;
+  g += `<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker></defs>`;
+  for (let ci = 0; ci < 2; ci++) {
+    cols[ci].forEach((_, fi) =>
+      cols[ci + 1].forEach((_, ti) => {
+        g += `<line class="arrow" x1="${X(ci) + bw}" y1="${mid(cols[ci], fi)}" x2="${X(ci + 1)}" y2="${mid(cols[ci + 1], ti)}" marker-end="url(#ah)"/>`;
+      }),
+    );
+  }
+  cols.forEach((arr, ci) =>
+    arr.forEach((k, i) => {
+      const y = Y(i, arr.length);
+      g += `<g><rect class="box" x="${X(ci)}" y="${y}" width="${bw}" height="${bh}" rx="5"/><text x="${X(ci) + 8}" y="${y + 18}">${esc(label(k))}</text></g>`;
+    }),
+  );
+  return g + "</svg>";
+}
 
 $("#etaGo").onclick = async () => {
   const n = $("#etaTarget").value.trim();

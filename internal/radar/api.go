@@ -165,7 +165,19 @@ func (a *API) mapLineage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
-	writeJSON(w, http.StatusOK, s.Lineage(r.URL.Query().Get("node"), r.URL.Query().Get("dir") != "down", depth))
+	node, up := r.URL.Query().Get("node"), r.URL.Query().Get("dir") != "down"
+	at := time.Time{}
+	if v := r.URL.Query().Get("at"); v != "" {
+		if at, err = time.Parse(time.RFC3339, v); err != nil {
+			fail(w, http.StatusBadRequest, "at: %v", err)
+			return
+		}
+	}
+	if at.IsZero() {
+		writeJSON(w, http.StatusOK, s.Lineage(node, up, depth))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.LineageAt(node, up, depth, at))
 }
 
 func (a *API) mapETA(w http.ResponseWriter, r *http.Request) {

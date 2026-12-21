@@ -168,6 +168,14 @@ func TestAPI(t *testing.T) {
 	if !strings.Contains(string(changes2), `"file":"suggestions.json"`) {
 		t.Errorf("the suggestion decision is not audited: %s", changes2)
 	}
+	// Time travel: the accepted edge did not exist at the fixture time, and
+	// does exist at a later one.
+	if _, body := req("GET", "/api/radar/map/lineage?node=b&dir=up", ""); !strings.Contains(body, `"a"`) {
+		t.Errorf("lineage now = %s", body)
+	}
+	if _, body := req("GET", "/api/radar/map/lineage?node=b&dir=up&at=2026-12-21T08:00:00Z", ""); strings.TrimSpace(body) != "[]" && strings.TrimSpace(body) != "null" {
+		t.Errorf("lineage before the edge = %s", body)
+	}
 
 	// The incident changes are in the log, not only in memory.
 	api.Close()

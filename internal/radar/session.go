@@ -81,6 +81,14 @@ func (s *Session) Lineage(key string, up bool, depth int) []string {
 	return s.Graph.Downstream(key, depth)
 }
 
+// LineageAt is Lineage as the map was at a past time.
+func (s *Session) LineageAt(key string, up bool, depth int, at time.Time) []string {
+	if up {
+		return s.Graph.UpstreamAt(key, depth, at)
+	}
+	return s.Graph.DownstreamAt(key, depth, at)
+}
+
 // ETAReport is one target's expected finish.
 type ETAReport struct {
 	Target string   `json:"target"`

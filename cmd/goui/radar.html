@@ -20,6 +20,10 @@
   .toolbar { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
   input { font:inherit; padding:6px 9px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
   .toolbar button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; }
+  .asof { color:var(--muted); display:flex; gap:6px; align-items:center; }
+  svg .box { fill:var(--card); stroke:var(--line); }
+  svg .arrow { stroke:var(--muted); fill:none; color:var(--muted); }
+  svg text { fill:var(--fg); font-size:12px; font-family:inherit; }
   .card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--muted); border-radius:8px; padding:10px 14px; margin-bottom:10px; }
   .card.open, .card.acknowledged { border-left-color:var(--warn); }
   .card.resolved { border-left-color:var(--ok); }
@@ -55,7 +59,9 @@
   <section id="map" hidden>
     <div class="toolbar">
       <input id="mapNode" placeholder="node key (e.g. sql:dw/dbo.Orders)" size="46">
+      <label class="asof">as of <input id="mapAt" type="datetime-local"></label>
       <button id="mapGo">Show lineage</button>
+      <button id="mapNow">Now</button>
     </div>
     <div id="mapOut"></div>
   </section>
