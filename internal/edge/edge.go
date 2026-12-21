@@ -6,8 +6,8 @@
 // This is local UI Automation discovery only: the windows it finds can be
 // targeted by the generic window/control tools (goui_window_info,
 // goui_click, goui_key, ...). Edge control through edgeai (goui_remote_edge)
-// is CDP-based and targets a profile/tab, not an hwnd; when Edge runs in a
-// remote session this package lists nothing locally.
+// is CDP-based and targets a profile/tab, not an hwnd. Edge windows living in
+// a remote session are not visible to this local enumeration.
 package edge
 
 import (
@@ -24,11 +24,26 @@ var browser = appwin.Match{
 	Classes:   []string{"chrome_widgetwin_1"},
 }
 
-// browserWindow reports whether a window is a visible Edge browser window.
-// Chrome_WidgetWin_0 are helper windows and hidden windows are not usable
-// targets.
-func browserWindow(class string, visible bool) bool {
-	return visible && strings.Contains(strings.ToLower(class), "chrome_widgetwin_1")
+// browserWindow reports whether a window is a usable Edge browser window:
+// visible, class Chrome_WidgetWin_1 exactly, and not the undocked DevTools
+// window (which is also a visible Chrome_WidgetWin_1). Extension popups and
+// PWA windows are Edge windows and are kept.
+func browserWindow(class string, visible bool, title string) bool {
+	if !visible || !strings.EqualFold(class, "Chrome_WidgetWin_1") {
+		return false
+	}
+	return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "devtools")
+}
+
+// filterWindows keeps the browser windows of in, preserving its order.
+func filterWindows(in []appwin.Window) []appwin.Window {
+	out := make([]appwin.Window, 0, len(in))
+	for _, w := range in {
+		if browserWindow(w.Class, w.Visible, w.Title) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // Windows lists every visible Edge browser window, best candidate first
@@ -36,12 +51,5 @@ func browserWindow(class string, visible bool) bool {
 // hwnd is a separate target for the generic window/control tools, so tasks can
 // run in parallel, one per window.
 func Windows() []appwin.Window {
-	all := appwin.List(browser)
-	out := make([]appwin.Window, 0, len(all))
-	for _, w := range all {
-		if browserWindow(w.Class, w.Visible) {
-			out = append(out, w)
-		}
-	}
-	return out
+	return filterWindows(appwin.List(browser))
 }

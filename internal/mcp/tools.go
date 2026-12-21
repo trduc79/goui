@@ -822,7 +822,7 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_edge_windows",
-			Description: "List every visible local Microsoft Edge browser window (hwnd, title, class, exe, pid, minimized, foreground), best candidate first. Each hwnd is a separate target for the generic window/control tools (goui_window_info, goui_click, goui_key, ...) so parallel tasks can each own a window; nothing is restored. Local-only: edgeai (goui_remote_edge) targets a profile/tab over CDP instead and does not take an hwnd.",
+			Description: "List every visible local Microsoft Edge browser window (hwnd, title, class, exe, pid, visible, minimized, foreground), best candidate first. Each hwnd is a separate target for the generic window/control tools (goui_window_info, goui_click, goui_key, ...) so parallel tasks can each own a window; nothing is restored. Local-only: edgeai (goui_remote_edge) targets a profile/tab over CDP instead and does not take an hwnd.",
 			InputSchema: schema(nil),
 			run: func(a args) (any, error) {
 				return edge.Windows(), nil

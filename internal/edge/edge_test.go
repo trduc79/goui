@@ -7,6 +7,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"goui/internal/appwin"
+	"goui/internal/w32"
 )
 
 func TestWindowsShape(t *testing.T) {
@@ -19,19 +22,59 @@ func TestBrowserWindowSelection(t *testing.T) {
 	tests := []struct {
 		class   string
 		visible bool
+		title   string
 		want    bool
 	}{
-		{"Chrome_WidgetWin_1", true, true},
-		{"Chrome_WidgetWin_1", false, false}, // hidden browser window
-		{"Chrome_WidgetWin_0", true, false},  // helper window
-		{"Chrome_WidgetWin_0", false, false},
-		{"Notepad", true, false},
+		{"Chrome_WidgetWin_1", true, "Bing", true},
+		{"chrome_widgetwin_1", true, "Bing", true}, // case folding
+		{"CHROME_WIDGETWIN_1", true, "Bing", true},
+		{"Chrome_WidgetWin_1", false, "Bing", false}, // hidden
+		{"Chrome_WidgetWin_0", true, "Bing", false},  // helper window
+		{"Chrome_WidgetWin_10", true, "Bing", false}, // not exactly _1
+		{"Chrome_WidgetWin_1", true, "DevTools - Bing", false},
+		{"", true, "Bing", false},
 	}
 	for _, tt := range tests {
-		if got := browserWindow(tt.class, tt.visible); got != tt.want {
-			t.Errorf("browserWindow(%q, %v) = %v, want %v", tt.class, tt.visible, got, tt.want)
+		if got := browserWindow(tt.class, tt.visible, tt.title); got != tt.want {
+			t.Errorf("browserWindow(%q, %v, %q) = %v, want %v", tt.class, tt.visible, tt.title, got, tt.want)
 		}
 	}
+}
+
+func TestFilterWindows(t *testing.T) {
+	in := []appwin.Window{
+		{HWND: 1, Class: "Chrome_WidgetWin_1", Visible: true, Title: "Bing"},
+		{HWND: 2, Class: "Chrome_WidgetWin_1", Visible: false, Title: "Hidden"},
+		{HWND: 3, Class: "Chrome_WidgetWin_0", Visible: true},
+		{HWND: 4, Class: "Chrome_WidgetWin_1", Visible: true, Title: "DevTools - Bing"},
+		{HWND: 5, Class: "Chrome_WidgetWin_1", Visible: true, Title: "PWA"},
+	}
+	out := filterWindows(in)
+	if len(out) != 2 || out[0].HWND != 1 || out[1].HWND != 5 {
+		t.Fatalf("filtered = %+v", out)
+	}
+	b, err := json.Marshal(out[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"hwnd"`, `"title"`, `"class"`, `"exe"`, `"visible"`, `"minimized"`, `"foreground"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("JSON %s lacks %s", b, key)
+		}
+	}
+}
+
+// edgeRunning reports whether any msedge.exe top-level window exists.
+func edgeRunning() bool {
+	found := false
+	w32.EnumTopLevel(func(h uintptr) bool {
+		if strings.Contains(strings.ToLower(w32.ProcessName(w32.WindowPID(h))), "msedge") {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func TestLiveWindows(t *testing.T) {
@@ -40,6 +83,9 @@ func TestLiveWindows(t *testing.T) {
 	}
 	wins := Windows()
 	if len(wins) == 0 {
+		if edgeRunning() {
+			t.Fatal("Edge is running but no browser window was discovered")
+		}
 		t.Skip("Microsoft Edge is not running")
 	}
 	b, err := json.MarshalIndent(wins, "", "  ")
@@ -62,7 +108,7 @@ func TestLiveWindows(t *testing.T) {
 		if w.Exe != "msedge.exe" {
 			t.Errorf("exe = %q", w.Exe)
 		}
-		if !strings.Contains(strings.ToLower(w.Class), "chrome_widgetwin_1") {
+		if !strings.EqualFold(w.Class, "Chrome_WidgetWin_1") {
 			t.Errorf("class = %q", w.Class)
 		}
 	}
