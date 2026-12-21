@@ -107,6 +107,27 @@ func remoteShellTools() []tool {
 			},
 		},
 		{
+			Name: "goui_remote_dbx",
+			Description: "Read Databricks in the remote session through the goui helper's Databricks CLI recipes (the helper needs a workspace: GOUI_DBX_<ALIAS>_PROFILE set on the remote, and a person logged in there with `databricks auth login`). " +
+				"Read-only: only jobs, clusters, workspace export, current-user and api get run; auth, secrets, tokens and every write are refused. The helper injects the login profile; never ask for or pass a token. " +
+				"Recipes: run <run id> [ws=alias] (failed task, error, trace tail), runs [since=24h] [state=FAILED] [ws=], jobs [ws=], job <job id> [ws=], status [ws=] (ok or needs-login), health [since=24h] [ws=]. " +
+				"If the answer says the profile needs a login on the remote, tell the user to run `databricks auth login --profile <name>` in the remote session; do not retry.",
+			InputSchema: schema(shellQueryProps(map[string]any{
+				"recipe": desc(pStr, `Recipe name, e.g. "run" or "dbx.run".`),
+				"args":   map[string]any{"type": "array", "items": pStr, "description": `Recipe arguments, e.g. ["555"] or ["since=24h","state=FAILED","ws=prod"].`},
+			}), "recipe"),
+			run: func(a args) (any, error) {
+				r := a.str("recipe")
+				if r == "" {
+					return nil, fmt.Errorf("recipe: give a recipe name, e.g. \"run\"")
+				}
+				if !strings.Contains(r, ".") {
+					r = "dbx." + r
+				}
+				return runRemoteShell("dbx", shellQueryFlags(a), append([]string{r}, a.strs("args")...), shellSecs(a))
+			},
+		},
+		{
 			Name: "goui_remote_az",
 			Description: "Run one READ-ONLY Azure CLI command in the remote session through the goui helper (needs -shell az; the remote's az login is used). " +
 				"Only an allowlist runs (account/group/resource list and show, datafactory list/show/query commands, storage account list...); writes, tokens, keys, login and secrets are refused. " +
