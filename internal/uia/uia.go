@@ -944,7 +944,9 @@ func (c *Client) Text(token int64, index int) (string, error) {
 			defer comRelease(pat)
 
 			var rangePtr uintptr
-			hr := comCall(pat, 3, uintptr(unsafe.Pointer(&rangePtr)))
+			// IUIAutomationTextPattern::get_DocumentRange (after RangeFromPoint,
+			// RangeFromChild, GetSelection and GetVisibleRanges).
+			hr := comCall(pat, 7, uintptr(unsafe.Pointer(&rangePtr)))
 			runtime.KeepAlive(&rangePtr)
 			if hrFailed(hr) || rangePtr == 0 {
 				return fmt.Errorf("TextPattern document range failed: %#x", uint32(hr))
@@ -952,7 +954,9 @@ func (c *Client) Text(token int64, index int) (string, error) {
 			defer comRelease(rangePtr)
 
 			var bstr uintptr
-			hr = comCall(rangePtr, 3, uintptr(unsafe.Pointer(&bstr)))
+			// IUIAutomationTextRange::GetText(int maxLength, BSTR *text): -1
+			// means the whole range.
+			hr = comCall(rangePtr, 12, uintptr(0xFFFFFFFF), uintptr(unsafe.Pointer(&bstr)))
 			runtime.KeepAlive(&bstr)
 			if hrFailed(hr) {
 				return fmt.Errorf("TextRange GetText failed: %#x", uint32(hr))
