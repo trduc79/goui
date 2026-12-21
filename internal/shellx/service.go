@@ -131,6 +131,7 @@ type Service struct {
 	changed changedState
 	writes  writeConfirm
 	armBase string // tests point this at a local server
+	pbiBase string // tests point this at a local Power BI server
 	azLoc   azLocator
 	dbxExec dbxExec // tests replace the Databricks CLI
 }

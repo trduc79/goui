@@ -46,4 +46,11 @@ func TestIngest(t *testing.T) {
 	if IngestObserved(g, []MapRow{{"from": "", "to": "x"}}, at) != 0 {
 		t.Error("an empty from was used")
 	}
+	// A node-only row (a Power BI workspace, model or report) is ingested too.
+	if IngestObserved(g, []MapRow{{"from": "pbi:model:x/Y", "kind": "node", "name": "Y", "type": "model", "src": "pbi", "conf": "high"}}, at) != 1 {
+		t.Error("a node row was not ingested")
+	}
+	if n, ok := g.Node("pbi:model:x/Y"); !ok || n.Name != "Y" || n.Kind != "model" || n.Src != "pbi" {
+		t.Errorf("node = %+v", n)
+	}
 }

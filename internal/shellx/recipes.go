@@ -239,6 +239,7 @@ func recipeList() []*recipe {
 			Params: []recipeParam{sinceParam()}, run: mapObserved},
 		{Name: "map.sql", Doc: "reads/writes edges of the procedures the pipelines call (sql.refs), one row per edge", Needs: factoryNeeds,
 			Params: sqlHostParams(), run: mapSQL},
+		{Name: "map.pbi", Doc: "Power BI workspaces, models, reports and their lineage rows (a datasource feeds a model, a model serves a report)", run: mapPBI},
 	}
 }
 

@@ -71,16 +71,9 @@ func IngestADF(g *Graph, rows []MapRow, at time.Time) int {
 func IngestObserved(g *Graph, rows []MapRow, at time.Time) int {
 	used := 0
 	for _, r := range rows {
-		from, to := r.str("from"), r.str("to")
-		if from == "" || to == "" {
+		from := r.str("from")
+		if from == "" {
 			continue
-		}
-		used++
-		g.UpsertNode(Node{Key: from, Src: "run", Conf: "high"}, at)
-		g.UpsertNode(Node{Key: to, Src: "run", Conf: "high"}, at)
-		kind := r.str("kind")
-		if kind == "" {
-			kind = EdgeReads
 		}
 		src := r.str("src")
 		if src == "" {
@@ -89,6 +82,23 @@ func IngestObserved(g *Graph, rows []MapRow, at time.Time) int {
 		conf := r.str("conf")
 		if conf == "" {
 			conf = "high"
+		}
+		if r.str("kind") == "node" {
+			// A node with no edge yet (a Power BI workspace, model or report).
+			g.UpsertNode(Node{Key: from, Name: r.str("name"), Kind: r.str("type"), Src: src, Conf: conf}, at)
+			used++
+			continue
+		}
+		to := r.str("to")
+		if to == "" {
+			continue
+		}
+		used++
+		g.UpsertNode(Node{Key: from, Src: "run", Conf: "high"}, at)
+		g.UpsertNode(Node{Key: to, Src: "run", Conf: "high"}, at)
+		kind := r.str("kind")
+		if kind == "" {
+			kind = EdgeReads
 		}
 		g.AddEdge(Edge{From: from, To: to, Kind: kind, Src: src, Conf: conf}, at)
 	}
