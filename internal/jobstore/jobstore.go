@@ -2,10 +2,11 @@
 // processes (for example the dashboard web portal) can show what the agent is
 // running now and what it ran before.
 //
-// The agent writes two files under one folder: active.json, the snapshot of
-// queued and running jobs (replaced atomically), and history.jsonl, one record
-// per finished job (newest last). Readers never lock and tolerate a missing or
-// half-written file, so the portal can start before the agent and run beside it.
+// The agent writes two kinds of file under one folder: active-<instance>.json,
+// one snapshot of queued and running jobs per agent process (merged on read),
+// and history.jsonl, one record per finished job (newest last). Readers never
+// lock and tolerate a missing or half-written file, so the portal can start
+// before the agent and run beside it.
 package jobstore
 
 import (
@@ -80,7 +81,9 @@ type Store struct {
 	instance string
 	maxBytes int
 	keep     int
-	mu       sync.Mutex
+	// lockTimeout bounds waiting for another process's history lock.
+	lockTimeout time.Duration
+	mu          sync.Mutex
 	// alive reports whether a pid is running; tests replace it.
 	alive func(pid int) bool
 }
@@ -88,12 +91,13 @@ type Store struct {
 // New returns a store rooted at dir for this process.
 func New(dir string) *Store {
 	return &Store{
-		dir:      dir,
-		pid:      os.Getpid(),
-		instance: newInstance(),
-		maxBytes: historyMaxBytes,
-		keep:     historyKeep,
-		alive:    processAlive,
+		dir:         dir,
+		pid:         os.Getpid(),
+		instance:    newInstance(),
+		maxBytes:    historyMaxBytes,
+		keep:        historyKeep,
+		lockTimeout: 2 * time.Second,
+		alive:       processAlive,
 	}
 }
 
@@ -145,11 +149,11 @@ func (s *Store) Append(r Record) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	unlock, err := filelock.Lock(s.HistoryPath()+".lock", time.Minute, 2*time.Second)
+	lock, err := filelock.Acquire(s.HistoryPath()+".lock", s.lockTimeout)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer lock.Release()
 	if err := s.trimLocked(); err != nil {
 		return err
 	}
@@ -221,7 +225,7 @@ func writeFileAtomic(path string, b []byte) error {
 		os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := replaceFile(name, path); err != nil {
 		os.Remove(name)
 		return err
 	}
@@ -246,9 +250,11 @@ func (s *Store) SaveActive(rs []Record) error {
 	return writeFileAtomic(s.ActivePath(), b)
 }
 
-// Active merges every live process's snapshot, oldest instance first and by id
-// inside one, and removes snapshots whose process is gone. A missing file
-// means no active jobs.
+// Active merges every live process's snapshot, sorted by instance and then by
+// id, and removes snapshots that cannot be live: a name that is not ours, an
+// earlier process that had our pid, or a process that is gone. A missing file
+// means no active jobs. A dead agent whose pid was reused by an unrelated
+// process is the one case it cannot tell apart.
 func (s *Store) Active() ([]Record, error) {
 	files, err := filepath.Glob(filepath.Join(s.dir, activePrefix+"*"+activeSuffix))
 	if err != nil {
@@ -256,11 +262,24 @@ func (s *Store) Active() ([]Record, error) {
 	}
 	var out []Record
 	for _, p := range files {
-		if pid := pidFromActive(p); pid != 0 && pid != s.pid && !s.alive(pid) {
+		pid := pidFromActive(p)
+		switch {
+		case pid <= 0:
+			_ = os.Remove(p) // not a snapshot we wrote
+			continue
+		case p != s.ActivePath() && pid == s.pid:
+			_ = os.Remove(p) // an earlier process with the same pid
+			continue
+		case pid != s.pid && !s.alive(pid):
 			_ = os.Remove(p) // a crashed agent left it behind
 			continue
 		}
-		b, err := os.ReadFile(p)
+		f, err := openShared(p)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(f)
+		f.Close()
 		if err != nil {
 			continue
 		}
@@ -290,7 +309,7 @@ func pidFromActive(path string) int {
 // returns everything. Damaged lines (a write cut short) are skipped, including
 // one longer than a scanner could hold.
 func (s *Store) History(limit int) ([]Record, error) {
-	f, err := os.Open(s.HistoryPath())
+	f, err := openShared(s.HistoryPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

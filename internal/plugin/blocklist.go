@@ -64,11 +64,11 @@ func SetDisabled(name string, disabled bool) error {
 	}
 	blocklistMu.Lock()
 	defer blocklistMu.Unlock()
-	unlock, err := filelock.Lock(path+".lock", time.Minute, 2*time.Second)
+	lock, err := filelock.Acquire(path+".lock", 2*time.Second)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer lock.Release()
 	names, err := LoadBlocklist()
 	if err != nil {
 		return err
@@ -106,11 +106,25 @@ func SetDisabled(name string, disabled bool) error {
 		os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameRetry(tmpName, path); err != nil {
 		os.Remove(tmpName)
 		return err
 	}
 	return nil
+}
+
+// renameRetry renames over path, retrying briefly: on Windows a reader that
+// has the file open without FILE_SHARE_DELETE blocks the rename until it
+// closes.
+func renameRetry(tmp, path string) error {
+	var err error
+	for i := 0; i < 20; i++ {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 // blocklistWarn makes an unreadable blocklist warn once, not once per command.

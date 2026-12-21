@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -58,7 +59,9 @@ func (q *queueState) record(i jobs.JobInfo) {
 	r.Instance = q.store.Instance()
 	if i.State.Terminal() {
 		delete(q.active, i.ID)
-		_ = q.store.Append(r)
+		if err := q.store.Append(r); err != nil {
+			fmt.Fprintf(os.Stderr, "goui: job history: %v\n", err)
+		}
 	} else {
 		q.active[i.ID] = r
 	}
@@ -67,7 +70,9 @@ func (q *queueState) record(i jobs.JobInfo) {
 		rs = append(rs, a)
 	}
 	sort.Slice(rs, func(a, b int) bool { return rs[a].ID < rs[b].ID })
-	_ = q.store.SaveActive(rs)
+	if err := q.store.SaveActive(rs); err != nil {
+		fmt.Fprintf(os.Stderr, "goui: active jobs: %v\n", err)
+	}
 }
 
 func recordFromInfo(i jobs.JobInfo) jobstore.Record {

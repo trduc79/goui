@@ -52,13 +52,13 @@ portal speaks plain HTTP, so a token only protects actions from other programs,
 not from someone watching the network.
 
 Supporting pieces:
-- `internal/jobstore`: `active.json` (atomic snapshot) and
-  `history.jsonl` (finished jobs, trimmed when large) under
-  `$GOUI_JOBS_DIR` or `<home>\goui\jobs`.
+- `internal/jobstore`: `active-<instance>.json` (this process's snapshot,
+  merged on read) and `history.jsonl` (finished jobs, trimmed under a lock)
+  under `$GOUI_JOBS_DIR` or `<home>\goui\jobs`.
 - `internal/jobs`: `Options.OnEvent` reports each lifecycle change
   (queued, running, done, failed, canceled) with the job's error.
 - `internal/mcp`: the queue records every event to the store, so the portal
-  shows the jobs of the agent process that writes the folder.
+  shows the jobs of every agent process that shares the folder.
 
 Several agents can share a store folder: each process writes its own
 `active-<instance>.json` snapshot (merged on read, snapshots of dead processes
