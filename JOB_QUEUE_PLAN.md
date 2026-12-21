@@ -212,6 +212,6 @@ func (j *Job) Result() (any, error)
    with `session:<sid>` resources and the foreground lane (done); input
    streaming (done end-to-end: `OpInput`, `Executor.RegisterStream`,
    `HostSession.CallWithInputStream`/`SendInput`, hub input routing,
-   `goui remote` stdin forwarding, MCP `stream` jobs, and `ExecPS` registered
+   `goui remote` stdin forwarding, MCP `stream` jobs, and `ExecPSStream` registered
    as a stream op backed by `shellx.PSStream`, whose stdin a script reads with
    `[Console]::In.ReadLine()`).

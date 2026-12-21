@@ -917,9 +917,10 @@ func randomToken() string {
 // session while one is, so a long app action is not cut short.
 func (e *Executor) Busy() bool { return e.running.Load() > 0 }
 
-// Has reports whether op is registered, that is, whether the helper would run it.
+// Has reports whether op is registered (as a normal or a stream handler),
+// that is, whether the helper would run it.
 func (e *Executor) Has(op uint8) bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.ops[op] != nil
+	return e.ops[op] != nil || e.streams[op] != nil
 }

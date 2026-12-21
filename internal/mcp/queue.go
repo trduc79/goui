@@ -580,15 +580,22 @@ func queueTools(q *queueState) []tool {
 			InputSchema: schema(map[string]any{
 				"job_id": desc(pAnyID, "Job id returned by goui_queue_submit."),
 				"input":  desc(pStr, "Input line."),
-			}, "job_id", "input"),
+				"eof":    desc(pBool, "Close the job's input instead of sending a line."),
+			}, "job_id"),
 			run: func(a args) (any, error) {
 				j, err := q.job(a)
 				if err != nil {
 					return nil, err
 				}
+				if a.boolean("eof") {
+					if err := j.CloseInput(); err != nil {
+						return nil, err
+					}
+					return map[string]any{"job_id": j.ID(), "eof": true}, nil
+				}
 				line, ok := a["input"].(string)
 				if !ok {
-					return nil, errors.New("input must be a string")
+					return nil, errors.New("input must be a string (or set eof=true)")
 				}
 				if err := j.SendInput(line); err != nil {
 					return nil, err

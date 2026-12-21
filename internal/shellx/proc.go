@@ -24,8 +24,9 @@ type procSpec struct {
 	// inherit: the link key and the SQL settings stay out of scripts and az.
 	Scrub []string
 	Dir   string
-	// Stdin, when set, is the child's standard input.
-	Stdin     io.Reader
+	// Stdin, when set, is the child's standard input. It is closed once the
+	// child has been waited for, which also releases the copy goroutine.
+	Stdin     io.ReadCloser
 	MaxStdout int // bytes kept; the rest is read and thrown away
 	MaxStderr int // the last bytes are kept
 }
@@ -121,9 +122,7 @@ func runProc(ctx context.Context, s procSpec) (procResult, error) {
 		// Own the stdin copy: with an arbitrary reader, cmd.Wait waits for
 		// os/exec's copy goroutine, which cannot be unblocked when the child
 		// exits. Closing the reader after Wait releases ours.
-		if closer, ok := s.Stdin.(io.Closer); ok {
-			defer closer.Close()
-		}
+		defer s.Stdin.Close()
 		childIn, err := cmd.StdinPipe()
 		if err != nil {
 			return procResult{}, err
@@ -189,9 +188,7 @@ func runProcStream(ctx context.Context, s procSpec, consume func(io.Reader) erro
 	errw.max, errw.tail = s.MaxStderr, true
 	cmd.Stderr = &errw
 	if s.Stdin != nil {
-		if closer, ok := s.Stdin.(io.Closer); ok {
-			defer closer.Close()
-		}
+		defer s.Stdin.Close()
 		childIn, err := cmd.StdinPipe()
 		if err != nil {
 			return procResult{}, err

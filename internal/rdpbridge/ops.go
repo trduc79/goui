@@ -63,6 +63,10 @@ const (
 // IsDiskOp reports whether op belongs to the disk (bulk) path.
 func IsDiskOp(op uint8) bool { return op == ExecDisk }
 
+// IsStreamOp reports whether op is served by a stream handler, i.e. it can
+// consume stdin sent as OpInput messages while it runs.
+func IsStreamOp(op uint8) bool { return op == ExecPSStream }
+
 // IsShellOp reports whether op belongs to the shell family of operations.
 func IsShellOp(op uint8) bool {
 	switch op {

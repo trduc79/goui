@@ -2,7 +2,9 @@ package shellx
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -98,6 +101,9 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 	ent := auditEntry{Op: "ps", Family: "ps", Verb: "script-stdin", ArgsSHA: argSHA(ctx, arg)}
 	pr, pw := io.Pipe()
 	defer pr.Close()
+	var inMu sync.Mutex
+	hasher := sha256.New()
+	lines := 0
 	go func() {
 		defer pw.Close()
 		for {
@@ -109,12 +115,22 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 				if _, err := io.WriteString(pw, line+"\r\n"); err != nil {
 					return
 				}
+				inMu.Lock()
+				lines++
+				_, _ = hasher.Write([]byte(line + "\r\n"))
+				inMu.Unlock()
 			case <-ctx.Done():
 				return
 			}
 		}
 	}()
 	rep, err := s.ps(ctx, arg, &ent, t0, pr)
+	inMu.Lock()
+	ent.StdinLines = lines
+	if lines > 0 {
+		ent.StdinSHA = hex.EncodeToString(hasher.Sum(nil))
+	}
+	inMu.Unlock()
 	ent.MS = time.Since(t0).Milliseconds()
 	if err != nil {
 		ent.Err = shorten(err.Error(), 200)
@@ -123,7 +139,7 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 	return rep, err
 }
 
-func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.Time, stdin io.Reader) ([]byte, error) {
+func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.Time, stdin io.ReadCloser) ([]byte, error) {
 	if !s.cfg.Has("ps") {
 		return nil, errors.New("the ps family is off: start the helper with -shell ps")
 	}
@@ -143,7 +159,11 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 			return nil, fmt.Errorf("%s %s", shellreq.NeedScript, req.Hash)
 		}
 		req.Script = script
-		ent.Verb = "script#"
+		if ent.Verb == "script-stdin" {
+			ent.Verb = "script-stdin#"
+		} else {
+			ent.Verb = "script#"
+		}
 	}
 	if strings.TrimSpace(req.Script) == "" {
 		return nil, errors.New("ps: the script is empty")
@@ -262,7 +282,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 }
 
 // runPS writes the script to a private temp file and runs it with -File.
-func (s *Service) runPS(ctx context.Context, exe, content string, env []string, stdin io.Reader) (procResult, error) {
+func (s *Service) runPS(ctx context.Context, exe, content string, env []string, stdin io.ReadCloser) (procResult, error) {
 	dir := s.tmpDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return procResult{}, err

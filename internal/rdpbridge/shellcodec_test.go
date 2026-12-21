@@ -155,7 +155,7 @@ func TestCtxCompactRoundTrip(t *testing.T) {
 }
 
 func TestShellOpsAreShellOps(t *testing.T) {
-	for _, op := range []uint8{ExecPS, ExecAz, ExecCtx, ExecRecipe} {
+	for _, op := range []uint8{ExecPS, ExecPSStream, ExecAz, ExecCtx, ExecRecipe} {
 		if !IsShellOp(op) {
 			t.Errorf("op %#x not flagged as a shell op", op)
 		}
@@ -498,13 +498,13 @@ func TestDiskExpandRejectsGarbage(t *testing.T) {
 		nil,
 		{0},
 		{byte(len(diskSubs))},
-		{1},             // status promises an id
-		{3, 7},          // export promises a fmt byte
-		{3, 7, 9},       // unknown fmt code
-		{4, 7, 1, 5},    // a range promises a length
-		{4, 7, 1, 5, 0}, // a zero length range
-		{7, 7},         // ack promises an upto
-		{2, 0},                          // probe has no fields
+		{1},                               // status promises an id
+		{3, 7},                            // export promises a fmt byte
+		{3, 7, 9},                         // unknown fmt code
+		{4, 7, 1, 5},                      // a range promises a length
+		{4, 7, 1, 5, 0},                   // a zero length range
+		{7, 7},                            // ack promises an upto
+		{2, 0},                            // probe has no fields
 		{1, 0x80, 0x80, 0x80, 0x80, 0x10}, // a job number that would wrap
 	} {
 		if _, err := expandArg(ExecDisk, b); err == nil {

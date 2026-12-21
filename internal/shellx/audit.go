@@ -28,12 +28,15 @@ type auditEntry struct {
 	ScriptSHA string   `json:"script_sha256,omitempty"`
 	Args      []string `json:"args,omitempty"`   // full mode only
 	Script    string   `json:"script,omitempty"` // full mode only
-	Exit      int      `json:"exit"`
-	MS        int64    `json:"ms"`
-	Rows      int      `json:"rows,omitempty"`
-	Bytes     int      `json:"bytes_out,omitempty"`
-	Detail    string   `json:"detail,omitempty"` // what a write did: "rerun <run> -> <new run>"
-	Err       string   `json:"err,omitempty"`
+	// Streamed stdin is only summarized: a count and a hash of the lines.
+	StdinLines int    `json:"stdin_lines,omitempty"`
+	StdinSHA   string `json:"stdin_sha256,omitempty"`
+	Exit       int    `json:"exit"`
+	MS         int64  `json:"ms"`
+	Rows       int    `json:"rows,omitempty"`
+	Bytes      int    `json:"bytes_out,omitempty"`
+	Detail     string `json:"detail,omitempty"` // what a write did: "rerun <run> -> <new run>"
+	Err        string `json:"err,omitempty"`
 }
 
 type auditLog struct {

@@ -281,6 +281,7 @@ the audit log hashes the request as the host sent it.
 ```
 goui remote ps -c "<script>" [-p name=value ...] [-as text|table|json] [options]
 goui remote ps -f script.ps1 ...
+goui remote ps -stream -c "<script>"   # stdin lines readable with [Console]::In.ReadLine()
 ```
 `-as text` (default) returns what a console would print; `table` returns objects
 as columns (the helper runs `ConvertTo-Csv`); `json` uses `ConvertTo-Json`.

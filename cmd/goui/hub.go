@@ -599,28 +599,36 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 		return err
 	}
 	req.Cmd, req.Auth, req.Op, req.Arg = "call", rdpbridge.LinkAuth(key), call.op, call.arg
-	// Piped stdin is forwarded to the running remote command as input
-	// requests; EOF is sent when stdin closes. The hub buffers lines that
-	// arrive before the command starts.
+	// Input requests for a stream op: piped stdin is forwarded line by line
+	// and EOF is sent when it closes; with no piped stdin EOF is sent at once
+	// so a script reading stdin never blocks. The hub buffers requests that
+	// arrive before the command starts. Non-stream ops get no input at all.
+	sendInput := func(ctx context.Context, auth, line string, eof bool) error {
+		var err error
+		for attempt := 0; attempt < 50; attempt++ {
+			_, err = hubExchange(hubRequest{Cmd: "input", Auth: auth, Data: line, EOF: eof}, 10*time.Second)
+			if err == nil {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+		return err
+	}
 	inCtx, inCancel := context.WithCancel(context.Background())
 	defer inCancel()
-	if stdinIsPiped(os.Stdin) {
+	if rdpbridge.IsStreamOp(call.op) {
 		auth := req.Auth
-		go forwardInput(inCtx, stdinLines(os.Stdin), func(line string, eof bool) error {
-			var err error
-			for attempt := 0; attempt < 5; attempt++ {
-				_, err = hubExchange(hubRequest{Cmd: "input", Auth: auth, Data: line, EOF: eof}, 10*time.Second)
-				if err == nil {
-					return nil
-				}
-				select {
-				case <-inCtx.Done():
-					return inCtx.Err()
-				case <-time.After(200 * time.Millisecond):
-				}
-			}
-			return err
-		})
+		if stdinIsPiped(os.Stdin) {
+			go forwardInput(inCtx, stdinLines(os.Stdin), func(line string, eof bool) error {
+				return sendInput(inCtx, auth, line, eof)
+			})
+		} else {
+			go func() { _ = sendInput(inCtx, auth, "", true) }()
+		}
 	}
 	wait := time.Duration(req.TimeoutMs)*time.Millisecond + 30*time.Second
 	rep, err := hubExchange(req, wait)

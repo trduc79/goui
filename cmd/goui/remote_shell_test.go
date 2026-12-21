@@ -102,6 +102,13 @@ func TestPlanPS(t *testing.T) {
 	if err != nil || call.op != rdpbridge.ExecPS {
 		t.Fatalf("plan: %v", err)
 	}
+	stream, err := planShellCall("ps", nil, shellCLI{script: "1", stream: true})
+	if err != nil || stream.op != rdpbridge.ExecPSStream {
+		t.Fatalf("stream plan: op=%d err=%v", stream.op, err)
+	}
+	if !rdpbridge.IsStreamOp(stream.op) || rdpbridge.IsStreamOp(call.op) {
+		t.Fatalf("stream op classification is wrong: %d/%d", stream.op, call.op)
+	}
 	var req shellreq.PSReq
 	if err := json.Unmarshal([]byte(call.arg), &req); err != nil {
 		t.Fatal(err)

@@ -315,3 +315,42 @@ func TestPSStreamScriptIgnoresStdin(t *testing.T) {
 		t.Errorf("text = %q", rep["text"])
 	}
 }
+
+func TestPSStreamCancelWhileBlocked(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	in := make(chan string) // never fed
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.PSStream(ctx, psArg(t, shellreq.PSReq{Script: `[Console]::In.ReadLine() | Out-Null`}), in)
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond) // the script is blocked in ReadLine
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected cancellation error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PSStream did not return after cancel")
+	}
+}
+
+func TestPSStreamEmptyStdin(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	in := make(chan string)
+	close(in)
+	out, err := s.PSStream(context.Background(), psArg(t, shellreq.PSReq{
+		Script: `$l=[Console]::In.ReadLine(); if ($null -eq $l) { "eof" } else { "got:$l" }`,
+	}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := decodeReply(t, out)
+	if rep["text"] != "eof" {
+		t.Errorf("text = %q (%s)", rep["text"], out)
+	}
+}

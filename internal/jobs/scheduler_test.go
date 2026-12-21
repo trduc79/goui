@@ -552,3 +552,36 @@ func TestStatusEmptyAndOrdered(t *testing.T) {
 		close(r)
 	}
 }
+
+func TestCloseInput(t *testing.T) {
+	s := testScheduler(t, Options{})
+	started := make(chan struct{})
+	j, err := s.Submit(Spec{Name: "x", InputSafe: true, Run: func(_ context.Context, in <-chan Input) (any, error) {
+		close(started)
+		n := 0
+		for range in {
+			n++
+		}
+		return n, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStarted(t, started)
+	if err := j.SendInput("a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CloseInput(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SendInput("b"); err == nil {
+		t.Fatal("input after EOF accepted")
+	}
+	res, err := j.Wait(context.Background())
+	if err != nil || res != 1 {
+		t.Fatalf("wait = %v, %v", res, err)
+	}
+	if err := j.CloseInput(); err == nil {
+		t.Fatal("close after finish accepted")
+	}
+}

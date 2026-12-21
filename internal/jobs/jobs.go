@@ -195,6 +195,18 @@ func (j *Job) SendInput(data string) error {
 	}
 }
 
+// CloseInput closes the job's input mailbox, signaling EOF to a running job
+// that consumes it. Later SendInput calls fail.
+func (j *Job) CloseInput() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.state != Running || j.inClosed {
+		return fmt.Errorf("job %d is %s, not running with open input", j.id, j.state)
+	}
+	j.closeInputLocked()
+	return nil
+}
+
 // JobInfo is a serializable view of a job for status reports.
 type JobInfo struct {
 	ID        uint64   `json:"id"`

@@ -715,6 +715,9 @@ func executeRemote(call remoteCall, c remoteConn) error {
 			TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
 		}, c.showStats)
 	}
+	if rdpbridge.IsStreamOp(call.op) {
+		return errors.New("-stream needs the hub (it forwards stdin to the running command); do not use -direct")
+	}
 
 	key, err := linkKey()
 	if err != nil {

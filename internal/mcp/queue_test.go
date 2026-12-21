@@ -679,3 +679,54 @@ func TestQueueStreamInput(t *testing.T) {
 		t.Fatalf("stream saw %v", got)
 	}
 }
+
+func TestPSCallStreamFlag(t *testing.T) {
+	hasStream := func(fl []string) bool {
+		for _, f := range fl {
+			if f == "-stream" {
+				return true
+			}
+		}
+		return false
+	}
+	fl, err := psCall(args{"script": "1"}, true)
+	if err != nil || !hasStream(fl) {
+		t.Fatalf("stream flags = %v, %v", fl, err)
+	}
+	fl, err = psCall(args{"script": "1"}, false)
+	if err != nil || hasStream(fl) {
+		t.Fatalf("non-stream flags = %v, %v", fl, err)
+	}
+}
+
+func TestQueueInputEOF(t *testing.T) {
+	reg := map[string]tool{"streamy": {Name: "streamy",
+		runInput: func(_ args, in <-chan jobs.Input) (any, error) {
+			n := 0
+			for range in {
+				n++
+			}
+			return n, nil
+		}}}
+	q := testQueue(t, 1, reg)
+	out, err := q.submit(args{"tool": "streamy", "stream": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := out.(map[string]any)["job_id"].(uint64)
+	inTool := queueToolByName(q, "goui_queue_input")
+	if _, err := inTool.run(args{"job_id": float64(id), "input": "a"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := inTool.run(args{"job_id": float64(id), "eof": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := res.(map[string]any); m["eof"] != true {
+		t.Fatalf("eof result = %+v", res)
+	}
+	v, werr := jobByID(t, q, id).Wait(context.Background())
+	if werr != nil || v != 1 {
+		t.Fatalf("wait = %v, %v", v, werr)
+	}
+}

@@ -22,7 +22,7 @@ type scriptsSent struct {
 // relies on; inline says the text was sent (with keep) so the hash can be marked as
 // known once the helper answered. Any other request is returned unchanged.
 func (c *scriptsSent) shorten(op uint8, arg string) (send string, hash string, inline bool) {
-	if op != rdpbridge.ExecPS {
+	if op != rdpbridge.ExecPS && op != rdpbridge.ExecPSStream {
 		return arg, "", false
 	}
 	var req shellreq.PSReq
