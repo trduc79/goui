@@ -1,0 +1,1367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radar · Flow map (mockup)</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --ink: #1c2330; --ink2: #556070; --ink3: #8a93a1;
+    --line: #c9cfd8; --card: #ffffff; --card-line: #c3c9d3;
+    --ok: #2e7d32; --bad: #c62828; --bad-bg: #fdecec; --warn: #a86400; --warn-bg: #fff5e6;
+    --run: #1565c0; --run-bg: #e8f0fc; --wait: #8a93a1; --dim: 0.12;
+    --f-adf: rgba(64,104,160,.06); --f-adf-l: rgba(64,104,160,.38);
+    --f-dbx: rgba(196,110,40,.07); --f-dbx-l: rgba(196,110,40,.42);
+    --f-pbi: rgba(170,140,20,.08); --f-pbi-l: rgba(150,122,10,.45);
+    --lane: rgba(28,35,48,.025); --lane-l: rgba(28,35,48,.08);
+    --focus: #3b6fd8; --link: #2a5bd7; --star: #b8860b;
+  }
+  :root.dark {
+    --bg: #12161d; --panel: #1a2029; --ink: #e6eaf0; --ink2: #a9b3c1; --ink3: #77818f;
+    --line: #3a4352; --card: #1f2630; --card-line: #3d4757;
+    --bad-bg: #3a1d1f; --warn-bg: #3a2c14; --run-bg: #17263d; --ok: #5cb860; --bad: #ef6b6b; --warn: #e0a043; --run: #64a0f0;
+    --f-adf: rgba(110,150,210,.07); --f-adf-l: rgba(110,150,210,.4);
+    --f-dbx: rgba(230,140,70,.07); --f-dbx-l: rgba(230,140,70,.42);
+    --f-pbi: rgba(220,190,60,.07); --f-pbi-l: rgba(220,190,60,.42);
+    --lane: rgba(255,255,255,.02); --lane-l: rgba(255,255,255,.07); --link: #8fb3ff; --star: #e3b341;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  a { color: var(--link); }
+  header, .timebar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+  header h1 span { color: var(--ink3); font-weight: 500; }
+  .tabs { display: flex; gap: 2px; }
+  .tabs b, .tabs a { padding: 4px 10px; border-radius: 6px; color: var(--ink2); text-decoration: none; font-weight: 500; }
+  .tabs b { background: var(--bg); color: var(--ink); }
+  .spacer { flex: 1; }
+  .ctl { display: flex; align-items: center; gap: 6px; color: var(--ink2); }
+  select, input[type=search], button { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+  button { cursor: pointer; }
+  button.on { background: var(--focus); color: #fff; border-color: var(--focus); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .timebar { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 14px; align-items: center; }
+  .asof { font-weight: 700; font-size: 14px; white-space: nowrap; }
+  .asof small { display: block; font-weight: 500; font-size: 11px; color: var(--ink3); }
+  .tt-track { position: relative; min-width: 300px; }
+  .tt-track svg { width: 100%; height: 34px; display: block; cursor: pointer; }
+  .tt-track input[type=range] { width: 100%; margin: 0; accent-color: var(--focus); }
+  .tt-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+  .jump { grid-column: 2 / 4; display: flex; gap: 10px; color: var(--ink3); font-size: 12px; flex-wrap: wrap; }
+  .jump a { cursor: pointer; }
+  .banner { display: flex; gap: 10px; align-items: center; padding: 7px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; background: var(--panel); }
+  .banner.bad { background: var(--bad-bg); } .banner.warn { background: var(--warn-bg); }
+  .banner .pill { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+  .banner .pill.bad { border-color: var(--bad); color: var(--bad); }
+  .banner .pill.warn { border-color: var(--warn); color: var(--warn); }
+  .banner .grp { font-weight: 600; }
+  main { display: grid; grid-template-columns: 1fr 350px; height: calc(100vh - 168px); min-height: 520px; }
+  #wrap { overflow: auto; position: relative; }
+  #map { display: block; width: 100%; height: auto; min-width: 1280px; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); overflow: auto; padding: 14px 16px; }
+  aside h2 { font-size: 16px; margin: 4px 0 2px; word-break: break-all; }
+  aside h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink3); margin: 16px 0 6px; }
+  aside .muted, .muted { color: var(--ink2); }
+  aside ul { margin: 0; padding-left: 16px; }
+  aside li { margin: 2px 0; }
+  aside .kv { display: grid; grid-template-columns: 92px 1fr; gap: 3px 8px; }
+  aside .kv div:nth-child(odd) { color: var(--ink3); }
+  .chipk { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .06em; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--card-line); color: var(--ink2); margin-right: 4px; }
+  .st-bad { color: var(--bad); font-weight: 600; } .st-warn { color: var(--warn); font-weight: 600; } .st-ok { color: var(--ok); font-weight: 600; } .st-run { color: var(--run); font-weight: 600; } .st-wait { color: var(--ink2); font-weight: 600; }
+  .err { background: var(--bad-bg); border-left: 3px solid var(--bad); padding: 6px 8px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; margin-top: 6px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  #trace { position: sticky; left: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 8px 14px; display: none; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #trace .t { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--card-line); background: var(--card); white-space: nowrap; }
+  #trace .t.bad { border-color: var(--bad); color: var(--bad); } #trace .t.warn { border-color: var(--warn); color: var(--warn); border-style: dashed; }
+  #trace .arrow { color: var(--ink3); }
+  .legend { display: flex; gap: 12px; align-items: center; color: var(--ink2); font-size: 12px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 22px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; border: 1.5px solid var(--card-line); background: var(--card); }
+  .legend i.bad { border-color: var(--bad); } .legend i.warn { border-color: var(--warn); border-style: dashed; } .legend i.run { border-color: var(--run); } .legend i.wait { border-style: dashed; }
+  .legend i.fr { background: var(--f-adf); border-color: var(--f-adf-l); }
+  .hist svg { width: 100%; height: auto; display: block; }
+  /* map */
+  .lane-bg { fill: var(--lane); stroke: var(--lane-l); }
+  .lane-t { fill: var(--ink3); font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+  .frame rect.box { rx: 12; }
+  .frame.adf rect.box { fill: var(--f-adf); stroke: var(--f-adf-l); }
+  .frame.dbx rect.box { fill: var(--f-dbx); stroke: var(--f-dbx-l); }
+  .frame.pbi rect.box { fill: var(--f-pbi); stroke: var(--f-pbi-l); }
+  .frame text.h { font-size: 10.5px; fill: var(--ink2); font-weight: 600; letter-spacing: .03em; }
+  .frame text.h2 { font-size: 10px; fill: var(--ink3); }
+  .frame.failed text.h { fill: var(--bad); }
+  .frame.lens rect.box { stroke-width: 2.5; }
+  .trow { cursor: pointer; } .trow rect { fill: var(--bg); stroke: var(--line); } .trow text { font-size: 10.5px; fill: var(--ink); } .trow text.r { fill: var(--ink3); font-size: 10px; }
+  .trow.hl rect { fill: rgba(59,111,216,.16); stroke: var(--focus); } .trow:hover rect { stroke: var(--focus); }
+  .ds text.tog { font-size: 12px; fill: var(--ink2); cursor: pointer; }
+  .pill rect { fill: var(--focus); } .pill text { font-size: 10px; fill: #fff; font-weight: 600; }
+  .ccard rect.cb { fill: var(--card); stroke: var(--card-line); rx: 8; } .ccard text.t { font-size: 11.5px; font-weight: 700; fill: var(--ink); } .ccard text.k { font-size: 9.5px; fill: var(--ink3); font-weight: 700; letter-spacing: .06em; }
+  .crow { cursor: pointer; } .crow rect { fill: var(--bg); rx: 4; } .crow text { font-size: 11px; fill: var(--ink); } .crow.on rect { fill: var(--focus); } .crow.on text { fill: #fff; font-weight: 700; }
+  .cedge { fill: none; stroke: var(--ink3); stroke-width: 1.3; } .cedge.filter { stroke-dasharray: 4 3; } .cedge.hot { stroke: var(--focus); stroke-width: 2; }
+  .clab { font-size: 9.5px; fill: var(--ink2); } .clab.bg { stroke: var(--bg); stroke-width: 3px; paint-order: stroke; }
+  .kindt { font-size: 10px; font-weight: 700; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; color: var(--ink2); }
+  code { font: 11.5px ui-monospace, Consolas, monospace; background: var(--bg); padding: 0 3px; border-radius: 3px; }
+  .frame text.lensn { font-size: 11px; font-weight: 800; fill: #fff; }
+  .frame rect.fhit { cursor: pointer; }
+  ul.tree { list-style: none; padding-left: 0; margin: 0; }
+  ul.tree ul { list-style: none; padding-left: 16px; margin: 0; border-left: 1px dashed var(--line); margin-left: 6px; }
+  ul.tree li { margin: 3px 0; }
+  ul.tree .node { cursor: pointer; border-radius: 6px; padding: 2px 6px; display: inline-flex; gap: 6px; align-items: center; }
+  ul.tree .node:hover { background: var(--bg); }
+  ul.tree .node.on { background: var(--focus); color: #fff; }
+  ul.tree .node.on .muted { color: #e8eefc; }
+  .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .edge { fill: none; stroke: var(--ink3); stroke-width: 1.4; }
+  .edge.bad { stroke: var(--bad); stroke-width: 2; }
+  .edge.skip { stroke-dasharray: 4 4; }
+  .edge.run { stroke: var(--run); stroke-width: 2; stroke-dasharray: 6 4; animation: flow 0.8s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -20; } }
+  @media (prefers-reduced-motion: reduce) { .edge.run { animation: none; } }
+  .edge.report { stroke: var(--line); }
+  .chip rect { fill: var(--panel); stroke: var(--line); rx: 9; }
+  .chip text { font-size: 11px; fill: var(--ink2); }
+  .chip text.d { font-size: 10px; fill: var(--ink3); }
+  .chip.bad rect { stroke: var(--bad); fill: var(--bad-bg); } .chip.bad text { fill: var(--bad); }
+  .chip.skip rect { stroke-dasharray: 3 3; } .chip.skip text { fill: var(--ink3); }
+  .chip.run rect { stroke: var(--run); fill: var(--run-bg); } .chip.run text { fill: var(--run); }
+  .chip { cursor: pointer; }
+  .ds { cursor: pointer; }
+  .ds rect.c { fill: var(--card); stroke: var(--card-line); stroke-width: 1.3; rx: 8; }
+  .ds.source rect.edgebar { fill: var(--ink2); }
+  .ds.report rect.c { rx: 16; }
+  .ds.bad rect.c, .ds.missing rect.c, .ds.breached rect.c { stroke: var(--bad); stroke-width: 2; }
+  .ds.missing rect.c { fill: url(#hatch); }
+  .ds.late rect.c, .ds.risk rect.c, .ds.stale rect.c { stroke: var(--warn); stroke-width: 1.8; stroke-dasharray: 5 3; }
+  .ds.running rect.c { stroke: var(--run); stroke-width: 2; }
+  .ds.waiting rect.c { stroke-dasharray: 2 3; }
+  .ds text.k { font-size: 9.5px; font-weight: 700; letter-spacing: .08em; fill: var(--ink3); }
+  .ds text.cad { font-size: 9.5px; font-weight: 700; fill: var(--ink3); }
+  .ds text.n { font-size: 13.5px; font-weight: 700; fill: var(--ink); }
+  .ds text.s { font-size: 11px; fill: var(--ink2); }
+  .ds text.star { font-size: 13px; fill: var(--star); }
+  .ds text.due { font-size: 9.5px; fill: var(--ink2); }
+  .ds text.due.crit { font-weight: 800; fill: var(--ink); }
+  .ds text.due.miss { fill: var(--bad); }
+  .cmform { display: grid; grid-template-columns: 80px 1fr; gap: 6px 8px; align-items: center; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .cmform input, .cmform select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+  .cmform .full { grid-column: 1 / 3; }
+  .rec { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 4px; }
+  .rec i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; background: var(--ok); }
+  .rec i.late { background: var(--warn); } .rec i.miss { background: none; border: 2px solid var(--bad); } .rec i.off { background: var(--line); }
+  .al { border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 6px; padding: 7px 9px; margin: 8px 0; }
+  .al.missed { border-left-color: var(--bad); } .al.landed { border-left-color: var(--ok); } .al.closed { opacity: .6; }
+  .al b { font-size: 12px; } .al .muted { font-size: 11.5px; }
+  pre.draft { white-space: pre-wrap; font: 11.5px/1.45 ui-monospace, Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  .ds.bad text.s, .ds.missing text.s, .ds.breached text.s { fill: var(--bad); }
+  .ds.late text.s, .ds.risk text.s, .ds.stale text.s { fill: var(--warn); }
+  .ds.running text.s { fill: var(--run); }
+  .ds circle.dot { fill: var(--ok); }
+  .ds.bad circle.dot, .ds.missing circle.dot, .ds.breached circle.dot { fill: var(--bad); }
+  .ds.late circle.dot, .ds.risk circle.dot, .ds.stale circle.dot { fill: var(--warn); }
+  .ds.running circle.dot { fill: var(--run); } .ds.waiting circle.dot { fill: var(--wait); }
+  .ds.sel rect.c { stroke: var(--focus); stroke-width: 2.6; stroke-dasharray: none; }
+  .ds:focus { outline: none; } .ds:focus-visible rect.c { stroke: var(--focus); stroke-width: 2.6; }
+  .dim { opacity: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>RADAR <span>· mockup</span></h1>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="spacer"></div>
+  <label class="ctl">Group <select id="group"></select></label>
+  <label class="ctl" title="Also show what the group's members feed"><input type="checkbox" id="down"> + what it feeds</label>
+  <label class="ctl">Frames <select id="frames"><option value="on">pipelines / jobs</option><option value="off">off</option></select></label>
+  <label class="ctl"><input type="checkbox" id="issues"> only problems</label>
+  <input type="search" id="q" placeholder="Find a dataset…" aria-label="Find a dataset">
+  <button id="pipesBtn" title="The pipeline tree: parents and sub-pipelines">Pipelines</button>
+  <button id="theme" title="Toggle theme">◐</button>
+</header>
+<div class="timebar">
+  <div class="asof" id="asof"></div>
+  <div class="tt-track">
+    <svg id="strip" preserveAspectRatio="none" aria-label="Issues over time; click to jump"></svg>
+    <input type="range" id="slider" step="5" aria-label="Time">
+  </div>
+  <div class="tt-btns">
+    <button data-step="-1440" title="back one day">◀ day</button><button data-step="-60">◀ 1h</button><button data-step="-5">◀ 5m</button>
+    <button id="play" title="replay (1 s = 25 min)">▶ play</button>
+    <button data-step="5">5m ▶</button><button data-step="60">1h ▶</button><button data-step="1440">day ▶</button>
+    <button id="live" class="on">Live</button>
+  </div>
+  <div class="jump" id="jump"></div>
+</div>
+<div class="banner" id="banner"></div>
+<main>
+  <div id="wrap">
+    <svg id="map" role="img" aria-label="Data flow map"></svg>
+    <div id="trace" aria-live="polite"></div>
+  </div>
+  <aside id="side"></aside>
+</main>
+
+<script>
+// =============================== time helpers ===============================
+// All times are minutes from Sat 19 Dec 2026 00:00 in the business time zone.
+const ORIGIN = Date.UTC(2026, 11, 19);
+const M = (y, mo, d, h = 0, mi = 0) => (Date.UTC(y, mo - 1, d, h, mi) - ORIGIN) / 60000;
+const hm = s => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
+const dt = T => new Date(ORIGIN + T * 60000);
+const DOW = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"], MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const p2 = n => String(n).padStart(2, "0");
+const fClock = T => { const d = dt(T); return p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()); };
+const fDay = T => { const d = dt(T); return d.getUTCDate() + " " + MON[d.getUTCMonth()]; };
+const fFull = T => { const d = dt(T); return DOW[d.getUTCDay()] + " " + fDay(T) + " " + d.getUTCFullYear() + " · " + fClock(T); };
+const fAgo = m => m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h" + p2(m % 60) + " ago" : Math.floor(m / 1440) + "d ago";
+const NOW = M(2026, 12, 21, 8, 12);
+const START = 0;
+const jit = (key, span) => { let h = 7; for (const c of key) h = (h * 31 + c.charCodeAt(0)) | 0; return ((h >>> 0) % (2 * span + 1)) - span; };
+
+// =============================== the map ====================================
+const W = 172, H = 64;
+const LANES = [
+  {id:"source", t:"SOURCES", x:28}, {id:"raw", t:"RAW", x:368}, {id:"staging", t:"STAGING", x:708},
+  {id:"curated", t:"CURATED", x:1048}, {id:"semantic", t:"SEMANTIC", x:1388}, {id:"report", t:"REPORTS", x:1700},
+];
+const LX = Object.fromEntries(LANES.map(l => [l.id, l.x]));
+
+// cad: 5m | 1h | 1d | 1w | 1M.  usual: minute of day (1d, 1w, 1M), minute of hour (1h), offset (5m).  late: allowance in minutes.
+const D = [
+  {id:"api_orders", lane:"source", y:70,  k:"API", n:"Orders API", sys:"ERP", cad:"1d", usual:"04:58", late:30, loc:"api: orders.example/v2/orders", owner:"Sales data"},
+  {id:"crm",        lane:"source", y:210, k:"SQL · crm", n:"crm.Customers", sys:"CRM", cad:"1w", usual:"04:50", late:60, loc:"sql: crm / CRM / dbo.Customers", owner:"CRM team"},
+  {id:"fx_api",     lane:"source", y:350, k:"API", n:"FX rates API", sys:"market data", cad:"1h", usual:2, late:15, loc:"api: fx.example/v1/rates", owner:"Finance data"},
+  {id:"sftp_pay",   lane:"source", y:500, k:"SFTP", n:"Payments SFTP", sys:"bank", cad:"1d", usual:"03:40", late:40, loc:"file: bank-sftp/outbound/payments_{yyyyMMdd}.csv", owner:"Finance ops"},
+  {id:"auth",       lane:"source", y:640, k:"EVENT HUB", n:"Card auth events", sys:"card platform", cad:"5m", usual:1, late:10, loc:"eventhub: auth-events (captured every 5 min)", owner:"Risk data"},
+  {id:"budget_src", lane:"source", y:780, k:"SHAREPOINT", n:"Budget workbook", sys:"FP&A", cad:"1M", usual:"08:40", late:240, loc:"file: sharepoint/FPA/budget_{yyyyMM}.xlsx", owner:"FP&A"},
+
+  {id:"raw_orders", lane:"raw", y:70,  k:"BLOB · raw", n:"raw/orders/", cad:"1d", usual:"05:04", late:30, loc:"blob: lake / raw / orders/{yyyy}/{MM}/{dd}/", owner:"Sales data"},
+  {id:"raw_cust",   lane:"raw", y:210, k:"BLOB · raw", n:"raw/customers/", cad:"1w", usual:"05:05", late:60, loc:"blob: lake / raw / customers/{yyyy}-W{ww}/", owner:"CRM team"},
+  {id:"raw_fx",     lane:"raw", y:350, k:"BLOB · raw", n:"raw/fx/", cad:"1h", usual:5, late:15, loc:"blob: lake / raw / fx/{yyyy}/{MM}/{dd}/{HH}/", owner:"Finance data"},
+  {id:"raw_pay",    lane:"raw", y:500, k:"BLOB · raw", n:"raw/payments/", cad:"1d", usual:"04:10", late:30, loc:"blob: lake / raw / payments/{yyyyMMdd}.csv", owner:"Finance ops"},
+  {id:"raw_auth",   lane:"raw", y:640, k:"BLOB · raw", n:"raw/auth_events/", cad:"5m", usual:3, late:10, loc:"blob: lake / raw / auth/{yyyy}/{MM}/{dd}/{HHmm}.avro", owner:"Risk data"},
+
+  {id:"stg_orders", lane:"staging", y:70,  k:"SQL · dw", n:"stg.Orders", cad:"1d", usual:"05:15", late:45, loc:"sql: dw / DW / stg.Orders", owner:"Sales data"},
+  {id:"stg_cust",   lane:"staging", y:210, k:"SQL · dw", n:"stg.Customers", cad:"1w", usual:"05:18", late:60, loc:"sql: dw / DW / stg.Customers", owner:"CRM team"},
+  {id:"silver_fx",  lane:"staging", y:350, k:"DELTA · main", n:"silver.fx_rates", cad:"1h", usual:12, late:15, loc:"delta: main.silver.fx_rates", owner:"Finance data"},
+  {id:"stg_pay",    lane:"staging", y:500, k:"SQL · dw", n:"stg.Payments", cad:"1d", usual:"05:30", late:30, loc:"sql: dw / DW / stg.Payments", owner:"Finance ops"},
+  {id:"stg_budget", lane:"staging", y:640, k:"SQL · dw", n:"stg.Budget", cad:"1M", usual:"09:05", late:240, loc:"sql: dw / DW / stg.Budget", owner:"FP&A"},
+
+  {id:"gold_sales", lane:"curated", y:110, k:"DELTA · main", n:"gold.sales_daily", cad:"1d", usual:"05:52", late:30, loc:"delta: main.gold.sales_daily", owner:"Analytics"},
+  {id:"gold_c360",  lane:"curated", y:260, k:"DELTA · main", n:"gold.customer_360", cad:"1d", usual:"05:41", late:30, loc:"delta: main.gold.customer_360", owner:"Analytics"},
+  {id:"fact_pay",   lane:"curated", y:480, k:"SQL · dw", n:"dw.FactPayments", cad:"1d", usual:"05:50", late:30, loc:"sql: dw / DW / dw.FactPayments", owner:"Finance data"},
+
+  {id:"m_sales", lane:"semantic", y:170, k:"PBI MODEL", n:"Sales model", cad:"1d", usual:"06:00", late:30, loc:"pbi: Sales workspace / Sales", owner:"BI"},
+  {id:"m_fin",   lane:"semantic", y:460, k:"PBI MODEL", n:"Finance model", cad:"1d", usual:"06:15", late:30, loc:"pbi: Finance workspace / Finance", owner:"BI"},
+
+  {id:"r_sales", lane:"report", y:100, k:"REPORT", n:"Sales Daily", sla:"08:00", aud:"Sales team", loc:"pbi: Sales workspace / Sales Daily", owner:"BI"},
+  {id:"r_exec",  lane:"report", y:290, k:"REPORT", n:"Exec KPIs", sla:"09:00", aud:"Leadership", loc:"pbi: Sales workspace / Exec KPIs", owner:"BI"},
+  {id:"r_recon", lane:"report", y:460, k:"REPORT", n:"Payments Recon", sla:"08:30", aud:"Finance ops", loc:"pbi: Finance workspace / Payments Recon", owner:"BI"},
+];
+D.forEach(d => { d.x = LX[d.lane]; if (typeof d.usual === "string") d.usual = hm(d.usual); if (d.sla) d.slaM = hm(d.sla); });
+const byId = Object.fromEntries(D.map(d => [d.id, d]));
+
+const T = [ // transforms: the arrows. dur = minutes a run takes.
+  {id:"t1",  kind:"copy", n:"Copy", act:"Copy_Orders_Api", in:["api_orders"], out:["raw_orders"], f:"F1", dur:4},
+  {id:"t2",  kind:"copy", n:"Copy", act:"Copy_Customers", in:["crm"], out:["raw_cust"], f:"F2", dur:6},
+  {id:"t3",  kind:"copy", n:"Copy", act:"Copy_Fx", in:["fx_api"], out:["raw_fx"], f:"F3", dur:2},
+  {id:"t4",  kind:"ssis", n:"SSIS Pay_Export", act:"Exec_SSIS_Payments", in:["sftp_pay"], out:["raw_pay"], f:"F4", dur:20},
+  {id:"t5",  kind:"proc", n:"ƒ usp_LoadPayments", act:"Load_Payments", in:["raw_pay"], out:["stg_pay"], f:"F4", dur:8},
+  {id:"t6",  kind:"copy", n:"Copy", act:"Copy_Orders", in:["raw_orders"], out:["stg_orders"], f:"F5", dur:9},
+  {id:"t7",  kind:"copy", n:"Copy", act:"Copy_Customers_Stage", in:["raw_cust"], out:["stg_cust"], f:"F6", dur:3},
+  {id:"t8",  kind:"notebook", n:"nb_fx_clean", act:"task fx_clean", in:["raw_fx"], out:["silver_fx"], f:"F7", dur:5},
+  {id:"t9",  kind:"notebook", n:"nb_sales_daily", act:"task sales_daily", in:["stg_orders","stg_cust","silver_fx"], out:["gold_sales"], f:"F8", dur:20},
+  {id:"t10", kind:"notebook", n:"nb_customer_360", act:"task customer_360", in:["stg_cust","stg_orders"], out:["gold_c360"], f:"F8", dur:11},
+  {id:"t11", kind:"proc", n:"ƒ usp_FactPayments", act:"Load_FactPayments", in:["stg_pay","silver_fx","stg_budget"], out:["fact_pay"], f:"F9", dur:10},
+  {id:"t12", kind:"refresh", n:"↻ refresh", act:"scheduled refresh", in:["gold_sales","gold_c360"], out:["m_sales"], f:"F10", dur:4},
+  {id:"t13", kind:"refresh", n:"↻ refresh", act:"scheduled refresh", in:["fact_pay","gold_sales"], out:["m_fin"], f:"F11", dur:4},
+  {id:"t17", kind:"copy", n:"Capture", act:"Copy_Auth_5min", in:["auth"], out:["raw_auth"], f:"F12", dur:1},
+  {id:"t18", kind:"copy", n:"Copy", act:"Copy_Budget", in:["budget_src"], out:["stg_budget"], f:"F13", dur:6},
+  {id:"t14", kind:"report", in:["m_sales"], out:["r_sales"]},
+  {id:"t15", kind:"report", in:["m_sales","m_fin"], out:["r_exec"]},
+  {id:"t16", kind:"report", in:["m_fin"], out:["r_recon"]},
+];
+const tById = Object.fromEntries(T.map(t => [t.id, t]));
+const writerOf = id => T.find(t => t.kind !== "report" && t.out.includes(id));
+
+const F = [
+  {id:"F1",  type:"adf", h:"PL_INGEST_ORDERS", h2:"04:55 · ~6m"},
+  {id:"F2",  type:"adf", h:"PL_INGEST_CRM", h2:"04:55 · ~7m"},
+  {id:"F3",  type:"adf", h:"PL_INGEST_FX", h2:"hourly :00 · ~2m"},
+  {id:"F4",  type:"adf", h:"PL_FINANCE_EXT", h2:"03:45 · ~30m"},
+  {id:"F5",  type:"adf", h:"PL_STAGE_ORDERS", h2:"05:05 · ~10m"},
+  {id:"F6",  type:"adf", h:"PL_STAGE_CRM", h2:"05:12 · ~5m"},
+  {id:"F7",  type:"dbx", h:"JOB FX_HOURLY", h2:"Databricks · hourly :07 · ~5m"},
+  {id:"F8",  type:"dbx", h:"JOB SALES_GOLD", h2:"notebook · 05:30 · ~22m"},
+  {id:"F9",  type:"adf", h:"PL_FINANCE_DW", h2:"05:40 · ~10m"},
+  {id:"F10", type:"pbi", h:"WORKSPACE SALES", h2:"refresh 06:00"},
+  {id:"F11", type:"pbi", h:"WORKSPACE FINANCE", h2:"refresh 06:15"},
+  {id:"F12", type:"adf", h:"PL_AUTH_5MIN", h2:"every 5 min"},
+  {id:"F13", type:"adf", h:"PL_BUDGET_LOAD", h2:"monthly · business day 3 · 09:00"},
+];
+
+// The pipeline tree (plan 6.1.3): who calls whom. Leaves are the frames above; kids are in run order.
+const PIPES = [
+  {id:"P_DAILY", n:"PL_MASTER_DAILY", trig:"trigger daily 04:50", color:"#8e6bbf", kids:["P_INGEST", "P_SALES"]},
+  {id:"P_INGEST", n:"PL_INGEST", kids:["F1"]},
+  {id:"P_SALES", n:"PL_SALES_LOAD", kids:["F5", "F8"]},
+  {id:"P_FIN", n:"PL_FINANCE_MASTER", trig:"trigger daily 03:45", color:"#c0569b", kids:["F4", "F9"]},
+  {id:"P_WEEK", n:"PL_MASTER_WEEKLY", trig:"trigger Mon 04:55", color:"#a0785a", kids:["F2", "F6"]},
+];
+const NEUTRAL = "#7d8796";
+const NODE = {};
+F.forEach(f => NODE[f.id] = {id: f.id, n: f.type === "dbx" ? f.h.replace("JOB ", "job ") : f.h, kids: [], frame: f});
+PIPES.forEach(p => NODE[p.id] = Object.assign({}, p, {kids: [...p.kids]}));
+Object.values(NODE).forEach(n => n.kids.forEach((k, i) => { NODE[k].parent = n.id; NODE[k].order = i + 1; }));
+const ROOTS = [...PIPES.filter(p => !NODE[p.id].parent).map(p => p.id), ...F.filter(f => !NODE[f.id].parent).map(f => f.id)];
+const pathOf = id => { const a = []; for (let x = id; x; x = NODE[x].parent) a.unshift(x); return a; };
+const rootOf = id => pathOf(id)[0];
+const colorOf = id => NODE[rootOf(id)].color || NEUTRAL;
+const leavesOf = id => NODE[id].frame ? [id] : NODE[id].kids.flatMap(leavesOf);
+const short = n => n.replace(/^PL_/, "").replace(/^job /, "job ");
+const CIRC = ["", "①", "②", "③", "④", "⑤"];
+
+const GROUPS = {
+  all:     {name:"All data", seeds:[]},
+  finance: {name:"Finance", seeds:["r_recon", "m_fin", "fact_pay"]},
+  sales:   {name:"Sales", seeds:["r_sales", "gold_sales", "gold_c360"]},
+  lead:    {name:"Leadership", seeds:["r_exec"]},
+  risk:    {name:"Fraud & risk", seeds:["raw_auth"]},
+};
+
+// =============================== model tables and column lineage (plan 6.3, 6.13) ===
+const MT = { // Power BI model tables: the dataset that feeds each one (calc = calculated table)
+  m_sales: [{t:"Sales", src:"gold_sales", cols:["Date", "NetAmountUSD", "Orders", "CustomerId"]},
+            {t:"Customer", src:"gold_c360", cols:["CustomerId", "Segment", "LifetimeValue"]},
+            {t:"Date", calc:true, cols:["Date", "Month", "Year"]}],
+  m_fin:   [{t:"Payments", src:"fact_pay", cols:["TxnRef", "ValueDate", "AmountUSD", "BudgetUSD"]},
+            {t:"Sales", src:"gold_sales", cols:["Date", "NetAmountUSD"]},
+            {t:"Date", calc:true, cols:["Date", "Month"]}],
+};
+const MEAS = {
+  m_sales: [{n:"Revenue", e:"SUM(Sales[NetAmountUSD])", refs:["m_sales/Sales:NetAmountUSD"]},
+            {n:"Orders", e:"SUM(Sales[Orders])", refs:["m_sales/Sales:Orders"]},
+            {n:"Avg basket", e:"DIVIDE([Revenue], [Orders])", refs:["m_sales/[Revenue]", "m_sales/[Orders]"]}],
+  m_fin:   [{n:"Paid USD", e:"SUM(Payments[AmountUSD])", refs:["m_fin/Payments:AmountUSD"]},
+            {n:"Sales USD", e:"SUM(Sales[NetAmountUSD])", refs:["m_fin/Sales:NetAmountUSD"]},
+            {n:"Recon gap", e:"[Sales USD] - [Paid USD]", refs:["m_fin/[Sales USD]", "m_fin/[Paid USD]"]},
+            {n:"Budget USD", e:"SUM(Payments[BudgetUSD])", refs:["m_fin/Payments:BudgetUSD"]}],
+};
+const VIS = { // report visuals and the fields they show
+  r_sales: [{p:"Overview", v:"Revenue by day", k:"line", f:["m_sales/[Revenue]", "m_sales/Date:Date"]},
+            {p:"Overview", v:"Orders by segment", k:"bar", f:["m_sales/[Orders]", "m_sales/Customer:Segment"]},
+            {p:"Detail", v:"Avg basket", k:"card", f:["m_sales/[Avg basket]"]}],
+  r_exec:  [{p:"KPIs", v:"Revenue", k:"card", f:["m_sales/[Revenue]"]},
+            {p:"KPIs", v:"Paid vs budget", k:"bar", f:["m_fin/[Paid USD]", "m_fin/[Budget USD]"]}],
+  r_recon: [{p:"Recon", v:"Recon gap by day", k:"line", f:["m_fin/[Recon gap]", "m_fin/Date:Date"]},
+            {p:"Recon", v:"Payments list", k:"table", f:["m_fin/Payments:TxnRef", "m_fin/Payments:ValueDate", "m_fin/Payments:AmountUSD"]}],
+};
+const DCOLS = {
+  api_orders: ["order_id", "total_amount", "currency", "order_ts", "customer_id"], raw_orders: ["order_id", "total_amount", "currency", "order_ts", "customer_id"],
+  stg_orders: ["OrderId", "Amount", "Currency", "OrderDate", "CustomerId"],
+  crm: ["CustomerID", "Segment", "Since"], raw_cust: ["CustomerID", "Segment", "Since"], stg_cust: ["CustomerId", "Segment", "Since"],
+  fx_api: ["base", "quote", "rate", "ts"], raw_fx: ["base", "quote", "rate", "ts"], silver_fx: ["currency", "rate_to_usd", "rate_hour"],
+  sftp_pay: ["txn_ref", "amount", "ccy", "value_date"], raw_pay: ["txn_ref", "amount", "ccy", "value_date"], stg_pay: ["TxnRef", "Amount", "Ccy", "ValueDate"],
+  budget_src: ["cost_center", "month", "budget"], stg_budget: ["CostCenter", "Month", "BudgetAmount"],
+  auth: ["auth_id", "card_token", "amount", "ts"], raw_auth: ["auth_id", "card_token", "amount", "ts"],
+  gold_sales: ["sale_date", "net_amount_usd", "orders", "customer_id"], gold_c360: ["customer_id", "segment", "lifetime_value"],
+  fact_pay: ["TxnRef", "ValueDate", "AmountUSD", "BudgetUSD"],
+};
+const CE = []; // column edges: {to, from:[...], k: copy|expr|agg|filter|measure|visual, e, via}
+const ce = (to, from, k, e, via) => CE.push({to, from: [].concat(from), k, e, via});
+[["t1", "api_orders", "raw_orders"], ["t2", "crm", "raw_cust"], ["t3", "fx_api", "raw_fx"], ["t4", "sftp_pay", "raw_pay"], ["t17", "auth", "raw_auth"]]
+  .forEach(([via, a, b]) => DCOLS[b].forEach(c => ce(b + ":" + c, a + ":" + c, "copy", null, via))); // by-name copies
+[["OrderId", "order_id"], ["Amount", "total_amount"], ["Currency", "currency"], ["CustomerId", "customer_id"]].forEach(([b, a]) => ce("stg_orders:" + b, "raw_orders:" + a, "copy", a === b ? null : "renamed", "t6"));
+ce("stg_orders:OrderDate", "raw_orders:order_ts", "expr", "CAST(order_ts AS date)", "t6");
+[["CustomerId", "CustomerID"], ["Segment", "Segment"], ["Since", "Since"]].forEach(([b, a]) => ce("stg_cust:" + b, "raw_cust:" + a, "copy", null, "t7"));
+ce("silver_fx:currency", "raw_fx:quote", "copy", "renamed", "t8");
+ce("silver_fx:rate_to_usd", "raw_fx:rate", "expr", "1 / rate", "t8");
+ce("silver_fx:rate_hour", "raw_fx:ts", "expr", "date_trunc('hour', ts)", "t8");
+ce("silver_fx:rate_to_usd", "raw_fx:base", "filter", "WHERE base = 'USD'", "t8");
+[["TxnRef", "txn_ref"], ["Amount", "amount"], ["Ccy", "ccy"], ["ValueDate", "value_date"]].forEach(([b, a]) => ce("stg_pay:" + b, "raw_pay:" + a, "copy", "renamed", "t5"));
+[["CostCenter", "cost_center"], ["Month", "month"], ["BudgetAmount", "budget"]].forEach(([b, a]) => ce("stg_budget:" + b, "budget_src:" + a, "copy", "renamed", "t18"));
+ce("gold_sales:sale_date", "stg_orders:OrderDate", "copy", "renamed", "t9");
+ce("gold_sales:net_amount_usd", ["stg_orders:Amount", "silver_fx:rate_to_usd"], "expr", "SUM(Amount * rate_to_usd)", "t9");
+ce("gold_sales:net_amount_usd", ["stg_orders:Currency", "silver_fx:currency"], "filter", "JOIN ON Currency = currency", "t9");
+ce("gold_sales:orders", "stg_orders:OrderId", "agg", "COUNT(OrderId)", "t9");
+ce("gold_sales:customer_id", "stg_orders:CustomerId", "copy", "renamed", "t9");
+ce("gold_c360:customer_id", "stg_cust:CustomerId", "copy", "renamed", "t10");
+ce("gold_c360:segment", "stg_cust:Segment", "copy", "renamed", "t10");
+ce("gold_c360:lifetime_value", "stg_orders:Amount", "agg", "SUM(Amount) by customer", "t10");
+ce("fact_pay:TxnRef", "stg_pay:TxnRef", "copy", null, "t11");
+ce("fact_pay:ValueDate", "stg_pay:ValueDate", "copy", null, "t11");
+ce("fact_pay:AmountUSD", ["stg_pay:Amount", "silver_fx:rate_to_usd"], "expr", "Amount * rate_to_usd", "t11");
+ce("fact_pay:AmountUSD", ["stg_pay:Ccy", "silver_fx:currency"], "filter", "JOIN ON Ccy = currency", "t11");
+ce("fact_pay:BudgetUSD", "stg_budget:BudgetAmount", "expr", "budget spread by day", "t11");
+const MCOL = {"m_sales/Sales": {Date:"sale_date", NetAmountUSD:"net_amount_usd", Orders:"orders", CustomerId:"customer_id"},
+              "m_sales/Customer": {CustomerId:"customer_id", Segment:"segment", LifetimeValue:"lifetime_value"},
+              "m_fin/Payments": {TxnRef:"TxnRef", ValueDate:"ValueDate", AmountUSD:"AmountUSD", BudgetUSD:"BudgetUSD"},
+              "m_fin/Sales": {Date:"sale_date", NetAmountUSD:"net_amount_usd"}};
+Object.entries(MT).forEach(([m, tabs]) => tabs.forEach(tb => { if (tb.calc) return;
+  tb.cols.forEach(c => ce(`${m}/${tb.t}:${c}`, `${tb.src}:${MCOL[m + "/" + tb.t][c]}`, "copy", "model column", m === "m_sales" ? "t12" : "t13")); }));
+Object.entries(MEAS).forEach(([m, ms]) => ms.forEach(x => ce(`${m}/[${x.n}]`, x.refs, "measure", x.e)));
+Object.entries(VIS).forEach(([r, vs]) => vs.forEach(v => ce(`${r}|${v.p}|${v.v}`, v.f, "visual", v.k)));
+
+const colOwner = id => id.includes("|") ? id.split("|")[0] : id.includes("/") ? id.split("/")[0] : id.split(":")[0];
+const colTable = id => id.includes("/") && !id.includes("|") && !id.includes("[") ? id.split(":")[0] : null; // "m_sales/Sales"
+function colLabel(id, full) {
+  if (id.includes("|")) { const [, pg, v] = id.split("|"); return (full ? byId[colOwner(id)].n + " › " : "") + pg + " › " + v; }
+  if (id.includes("[")) return (full ? byId[colOwner(id)].n + " " : "") + id.slice(id.indexOf("["));
+  if (id.includes("/")) { const [tb, c] = id.split("/")[1].split(":"); return (full ? byId[colOwner(id)].n + " · " : "") + tb + "[" + c + "]"; }
+  const [ds, c] = id.split(":"); return (full ? byId[ds].n + "." : "") + c;
+}
+function colWalk(id, dir) { // dir "up": everything it comes from; "down": everything it reaches
+  const seen = new Set(), q = [id];
+  while (q.length) { const x = q.pop();
+    const next = dir === "up" ? CE.filter(e => e.to === x).flatMap(e => e.from) : CE.filter(e => e.from.includes(x)).map(e => e.to);
+    next.forEach(n => { if (!seen.has(n)) { seen.add(n); q.push(n); } }); }
+  return seen;
+}
+const colClosure = id => new Set([id, ...colWalk(id, "up"), ...colWalk(id, "down")]);
+
+// =============================== made-up history =============================
+const EV = Object.fromEntries(D.map(d => [d.id, []]));
+const RUNS = []; // {tr, ds, start, end, status: ok|fail|skip, cat}
+const monthId = T => { const d = dt(T); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+const weekId = T => Math.floor((Math.floor(T / 1440) - 2) / 7); // weeks start on Monday (21 Dec = day 2)
+function periodOf(d, t) {
+  switch (d.cad) {
+    case "1d": return Math.floor(t / 1440);
+    case "1h": return Math.floor(t / 60);
+    case "5m": return Math.floor((t - d.usual) / 5);
+    case "1w": return weekId(t);
+    case "1M": return monthId(t);
+  }
+}
+function add(id, t) { if (t <= NOW) EV[id].push({t, p: periodOf(byId[id], t)}); }
+// the last three days (null = no update that day)
+const SCEN = {
+  api_orders: {19:"04:57", 20:"04:59", 21:"04:58"}, raw_orders: {19:"05:03", 20:"05:21", 21:"05:04"},
+  stg_orders: {19:"05:14", 20:"05:33", 21:null}, gold_sales: {19:"05:50", 20:"06:05", 21:null},
+  gold_c360: {19:"05:40", 20:"05:52", 21:"05:41"}, m_sales: {19:"06:00", 20:"06:30", 21:"06:00"},
+  sftp_pay: {19:"03:41", 20:"03:38", 21:"03:40"}, raw_pay: {19:"04:08", 20:"04:11", 21:null},
+  stg_pay: {19:"05:29", 20:"05:31", 21:null}, fact_pay: {19:"05:49", 20:"05:51", 21:null}, m_fin: {19:"06:15", 20:"06:16", 21:"06:15"},
+};
+function afterInputs(id, t) { // made-up times never put a dataset before its own input's update
+  const w = writerOf(id), d = byId[id]; if (!w) return t;
+  w.in.forEach(i => { const di = byId[i]; if (di.cad !== d.cad) return; const e = EV[i].find(x => x.p === periodOf(di, t)); if (e && e.t + w.dur > t) t = e.t + w.dur; });
+  return t;
+}
+D.forEach(d => {
+  if (d.cad === "1d") {
+    for (let k = -30; k <= 2; k++) { // 19 Nov to 21 Dec
+      const day = dt(k * 1440).getUTCDate(), sc = k >= 0 && SCEN[d.id] && SCEN[d.id][day];
+      if (sc === null) continue;
+      add(d.id, sc ? k * 1440 + hm(sc) : afterInputs(d.id, k * 1440 + d.usual + jit(d.id + k, 6)));
+    }
+  } else if (d.cad === "1w") {
+    [[11,2],[11,9],[11,16],[11,23],[11,30],[12,7],[12,14],[12,21]].forEach(([mo, day]) => add(d.id, afterInputs(d.id, M(2026, mo, day) + d.usual + (day === 21 ? 0 : jit(d.id + day, 8)))));
+  } else if (d.cad === "1M") {
+    [[7,3],[8,5],[9,3],[10,5],[11,4],[12,3]].forEach(([mo, day]) => add(d.id, afterInputs(d.id, M(2026, mo, day) + d.usual + jit(d.id + mo, 20))));
+  } else if (d.cad === "1h") {
+    for (let h = -48; h * 60 <= NOW; h++) add(d.id, h * 60 + d.usual + Math.abs(jit(d.id + h, 2)));
+  } else if (d.cad === "5m") {
+    const gaps = [[M(2026,12,20,2,10), M(2026,12,20,2,35)], [M(2026,12,21,6,20), M(2026,12,21,6,55)]];
+    for (let t = -180 + d.usual; t <= NOW; t += 5) if (!gaps.some(([a, b]) => t >= a && t < b)) add(d.id, t);
+  }
+  EV[d.id].sort((a, b) => a.t - b.t);
+});
+D.forEach(d => { const w = writerOf(d.id); if (w) EV[d.id].forEach(e => RUNS.push({tr:w.id, ds:d.id, start:e.t - w.dur, end:e.t, status:"ok"})); });
+const D21 = s => M(2026, 12, 21) + hm(s);
+RUNS.push({tr:"t4", ds:"raw_pay", start:D21("03:45"), end:D21("04:02"), status:"fail", cat:"lease", inc:13,
+  err:"There is currently a lease on the blob and no lease ID was specified in the request.\n(blob raw/payments/20261221.csv · lease: leased, infinite)"});
+RUNS.push({tr:"t6", ds:"stg_orders", start:D21("05:05"), end:D21("05:13"), status:"fail", cat:"dup key", inc:12,
+  err:"Violation of PRIMARY KEY constraint 'PK_Orders'. Cannot insert duplicate key in object 'stg.Orders'. The duplicate key value is (?).\nrows read 51,234 · copied 0 · 8m"});
+RUNS.push({tr:"t5", ds:"stg_pay", start:D21("05:30"), end:D21("05:30"), status:"skip", cat:"not run"});
+RUNS.push({tr:"t9", ds:"gold_sales", start:D21("05:30"), end:D21("05:45"), status:"skip", cat:"blocked: waits for stg.Orders"});
+RUNS.push({tr:"t11", ds:"fact_pay", start:D21("05:40"), end:D21("05:40"), status:"skip", cat:"not run"});
+RUNS.sort((a, b) => a.end - b.end);
+const RBD = {}; RUNS.forEach(r => (RBD[r.ds] = RBD[r.ds] || []).push(r));
+
+// =============================== state at T (plan 6.8) =======================
+function cur(d, T) { // the period that should be there at T, its due, late and missing times
+  switch (d.cad) {
+    case "1d": { let day = Math.floor(T / 1440); if (T - day * 1440 < d.usual) day--; const due = day * 1440 + d.usual; return {p:day, due, late:due + d.late, miss:(day + 1) * 1440}; }
+    case "1h": { let h = Math.floor(T / 60); if (T - h * 60 < d.usual) h--; const due = h * 60 + d.usual; return {p:h, due, late:due + d.late, miss:due + 60}; }
+    case "5m": { const s = Math.floor((T - d.usual) / 5); const due = s * 5 + d.usual; return {p:s - 1, due, late:due + d.late, miss:due + 30}; }
+    case "1w": { let w = weekId(T); let due = (w * 7 + 2) * 1440 + d.usual; if (T < due) { w--; due -= 7 * 1440; } return {p:w, due, late:due + d.late, miss:due + 2 * 1440}; }
+    case "1M": { const x = dt(T); let y = x.getUTCFullYear(), mo = x.getUTCMonth() + 1; let due = M(y, mo, 3) + d.usual;
+      if (T < due) { mo--; if (!mo) { mo = 12; y--; } due = M(y, mo, 3) + d.usual; } return {p:y * 12 + mo - 1, due, late:due + d.late, miss:due + 5 * 1440}; }
+  }
+}
+function lastEv(id, T) { const a = EV[id]; let lo = 0, hi = a.length - 1, r = null; while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m].t <= T) { r = a[m]; lo = m + 1; } else hi = m - 1; } return r; }
+const memo = new Map();
+const upstream = id => { const s = new Set(); const q = [id]; while (q.length) { const x = q.pop(); T.filter(t => t.out.includes(x)).forEach(w => w.in.forEach(i => { if (!s.has(i)) { s.add(i); q.push(i); } })); } return s; };
+const UP = Object.fromEntries(D.map(d => [d.id, upstream(d.id)]));
+const BADS = new Set(["failed", "missing", "late", "stale", "missed", "behind"]);
+
+// =============================== commitments (plan 6.10) =====================
+const ROUTES = ["finance-data", "sales-data", "sales-bi", "risk-data", "fpa"];
+const CM = {
+  stg_orders: {by:"06:00", days:"Mon-Sun", tier:"critical", notify:"sales-data", owner:"Sales data", why:"Sales Daily is read at 08:00", ref:"DATA-1201 (example)", set:"Sales data · 1 Dec"},
+  fact_pay:   {by:"06:30", days:"Mon-Fri", tier:"critical", notify:"finance-data", owner:"Finance data", why:"Payments Recon is read at 08:30 by Finance ops", ref:"DATA-1234 (example)", set:"Finance data · 1 Dec"},
+  raw_pay:    {by:"05:00", days:"Mon-Sun", tier:"important", notify:"finance-data", owner:"Finance ops", why:"bank file must be loaded before the DW run", ref:"bank contract (example)", set:"Finance ops · 3 Nov"},
+  raw_auth:   {maxGap:15, tier:"critical", notify:"risk-data", owner:"Risk data", why:"fraud rules read the last 15 min", ref:"RISK-88 (example)", set:"Risk data · 10 Oct"},
+  stg_budget: {by:"12:00", bday:3, tier:"important", notify:"fpa", owner:"FP&A", why:"month-start budget vs actual", ref:"(example)", set:"FP&A · 2 Sep"},
+  r_sales:    {by:"08:00", days:"Mon-Sun", tier:"critical", notify:"sales-bi", owner:"BI", why:"Sales team morning meeting", ref:"report SLA", set:"BI · 1 Nov"},
+  r_recon:    {by:"08:30", days:"Mon-Sun", tier:"critical", notify:"finance-data", owner:"BI", why:"Finance ops daily reconciliation", ref:"report SLA", set:"BI · 1 Nov"},
+  r_exec:     {by:"09:00", days:"Mon-Sun", tier:"important", notify:"sales-bi", owner:"BI", why:"Leadership KPIs", ref:"report SLA", set:"BI · 1 Nov"},
+};
+const CHANGES = [];
+function cmAt(id, T) { // the commitment's position at T: off, pending, met, missed (or a gap rule for 5-minute data)
+  const c = CM[id]; if (!c || byId[id].lane === "report") return null;
+  const d = byId[id], last = lastEv(id, T);
+  if (c.maxGap) { const gap = last ? T - last.t : 1e9; return {gap:true, missed: gap > c.maxGap, gapM: gap, since: last ? last.t : null}; }
+  let p, byT;
+  if (d.cad === "1M") { const x = dt(T); p = monthId(T); byT = M(x.getUTCFullYear(), x.getUTCMonth() + 1, c.bday || 3) + hm(c.by); if (T < byT - 2 * 1440) return {off:true}; }
+  else { p = Math.floor(T / 1440); const dow = dt(p * 1440).getUTCDay(); if (c.days === "Mon-Fri" && (dow === 0 || dow === 6)) return {off:true}; byT = p * 1440 + hm(c.by); }
+  const first = EV[id].find(e => e.p === p && e.t <= T);
+  if (first) return {p, byT, met:true, lateBy: Math.max(0, first.t - byT)};
+  if (T >= byT) return {p, byT, missed:true, by: T - byT};
+  return {p, byT, pending:true};
+}
+const upBad = (id, T) => [...UP[id]].filter(u => ["failed", "missing", "missed"].includes(state(u, T).st));
+
+function state(id, T) {
+  const key = id + "@" + T; if (memo.has(key)) return memo.get(key);
+  const d = byId[id]; let r;
+  if (d.lane === "report") {
+    const tod = T - Math.floor(T / 1440) * 1440;
+    const ups = [...UP[id]].map(u => ({u, s: state(u, T)}));
+    const issues = ups.filter(x => BADS.has(x.s.st));
+    const notReady = ups.filter(x => x.s.st !== "fresh" && ["1d", "1w", "1M"].includes(byId[x.u].cad)); // hourly and 5-min inputs count only through issues
+    const daily = ups.filter(x => byId[x.u].cad === "1d" && x.s.last).map(x => x.s.last.p);
+    const asof = daily.length ? Math.min(...daily) : null;
+    let st = "ok";
+    if (issues.length) st = tod >= d.slaM ? "breached" : "risk";
+    else if (notReady.length && tod >= d.slaM && tod < d.slaM + 600) st = "breached";
+    r = {st, asof, issues: issues.map(x => x.u)};
+  } else {
+    const c = cur(d, T), last = lastEv(id, T), w = writerOf(id);
+    const rs = RBD[id] || [];
+    const run = w && rs.find(x => x.start <= T && T < x.end);
+    let bad = null;
+    if (w) for (let i = rs.length - 1; i >= 0; i--) { const x = rs[i]; if (x.end <= T && x.status !== "ok" && x.end >= c.due - 180 && periodOf(d, x.end) >= c.p) { bad = x; break; } }
+    let st;
+    if (d.cad === "5m") { // judged by the age of the newest file, not by slots
+      const gap = last ? T - last.t : 1e9;
+      st = gap <= d.late ? "fresh" : gap < 30 ? "late" : "missing";
+      c.gap = gap;
+    } else if (bad && bad.status === "fail" && (!last || periodOf(d, bad.end) > last.p)) st = "failed"; // today's run failed, even before the usual time
+    else if (last && last.p >= c.p) {
+      st = "fresh";
+      if (w && w.in.some(i => !["fresh"].includes(state(i, last.t - 1).st))) st = "stale";
+    } else if (bad && bad.status === "fail") st = "failed";
+    else if (run) st = "running";
+    else if (T >= c.miss) st = "missing";
+    else if (T >= c.late) st = "late";
+    else st = "waiting";
+    const k = cmAt(id, T);
+    if (k && k.missed && st !== "failed") st = "missed";
+    else if (k && k.pending && st === "late") st = "behind";
+    else if (k && k.pending && ["waiting", "fresh", "stale"].includes(st) && upBad(id, T).length) st = "atrisk"; // today's promise is in danger, even before the usual time
+    r = {st, last, c, run, bad, cm: k};
+  }
+  memo.set(key, r); return r;
+}
+function chipState(t, Tm) {
+  if (t.kind === "report") return {st:"ok"};
+  const run = RUNS.find(x => x.tr === t.id && x.start <= Tm && Tm < x.end);
+  if (run) return {st:"run", text:"running " + (Tm - run.start) + "m", run};
+  const o = byId[t.out[0]], c = cur(o, Tm);
+  const last = [...RUNS].reverse().find(x => x.tr === t.id && x.end <= Tm);
+  if (last && last.status !== "ok" && last.end >= c.due - 180 && periodOf(o, last.end) >= c.p)
+    return {st: last.status === "fail" ? "bad" : "skip", text: (last.status === "fail" ? "✕ " : "") + last.cat, run:last};
+  return {st:"ok", text: last ? (last.end - last.start) + "m · " + fClock(last.end) : "", run:last};
+}
+const CLS = {fresh:"ok", stale:"stale", failed:"bad", missing:"missing", late:"late", waiting:"waiting", running:"running", ok:"ok", risk:"risk", breached:"breached",
+             missed:"bad", behind:"late", atrisk:"risk"};
+const dueLabel = (d, c) => c.maxGap ? "gap ≤ " + c.maxGap + "m" : (c.bday ? "bd" + c.bday + " " : "by ") + c.by;
+function periodLabel(d, p) {
+  switch (d.cad) {
+    case "1d": return fDay(p * 1440);
+    case "1h": return fClock(p * 60).slice(0, 2) + ":00";
+    case "5m": return fClock(p * 5 + d.usual);
+    case "1w": return "W" + p2(52 + (p - weekId(M(2026,12,21))));
+    case "1M": return MON[p % 12];
+  }
+}
+function boxText(d, s, Tm) {
+  if (d.lane === "report") {
+    const asof = s.asof != null ? "data " + fDay(s.asof * 1440) : "";
+    if (s.st === "ok") return (asof ? asof + " · " : "") + "SLA " + d.sla + " · " + d.aud;
+    if (s.st === "risk") return "AT RISK · SLA " + d.sla + " · " + d.aud;
+    return "SLA " + d.sla + " MISSED · " + asof;
+  }
+  const c = s.c, k = s.cm, cm = CM[d.id];
+  if (d.cad === "5m" && ["late", "missing", "missed"].includes(s.st))
+    return s.st.toUpperCase() + " · no file for " + c.gap + "m";
+  switch (s.st) {
+    case "fresh": return (d.lane === "source" ? d.sys + " · " : "data " + periodLabel(d, s.last.p) + " · ") + fClock(s.last.t) + " (" + fAgo(Tm - s.last.t) + ")";
+    case "stale": return fClock(s.last.t) + " · from STALE input";
+    case "failed": return k && k.missed ? "MISSED " + cm.by + " · failed " + fClock(s.bad.end) : "FAILED " + fClock(s.bad.end) + " · " + s.bad.cat;
+    case "running": return "writing since " + fClock(s.run.start);
+    case "late": return "LATE " + (Tm - c.due) + "m · usual " + fClock(c.due);
+    case "missing": return "MISSING · no data for " + periodLabel(d, c.p);
+    case "waiting": return "waiting · usual " + fClock(c.due) + (k && k.pending ? " · due " + cm.by : "");
+    case "missed": return "MISSED " + cm.by + " · +" + fAgo(k.by).replace(" ago", "");
+    case "behind": return "later than usual · due " + cm.by;
+    case "atrisk": return "AT RISK for " + cm.by + " · input " + state(upBad(d.id, Tm)[0], Tm).st;
+  }
+}
+
+// =============================== pipeline tree status ========================
+const leafSteps = id => T.filter(t => t.kind !== "report" && leavesOf(id).includes(t.f));
+function nodeStatus(id, Tm) { // the worst of its children: failed > running > blocked > ok
+  const st = leafSteps(id).map(t => chipState(t, Tm).st);
+  return st.includes("bad") ? "bad" : st.includes("run") ? "run" : st.includes("skip") ? "skip" : "ok";
+}
+const datasetsOf = id => [...new Set(leafSteps(id).flatMap(t => t.out))];
+
+// =============================== alerts (plan 7.5) ===========================
+// The same state engine, replayed every 5 min: one alert per (commitment, day, kind); at-risk grouped by cause.
+function causeOf(id, t) {
+  const r = [...RUNS].reverse().find(x => x.status === "fail" && x.end <= t && t - x.end < 1440 && (x.ds === id || UP[id].has(x.ds)));
+  return r || null;
+}
+let ALERTS = null;
+function scanAlerts() {
+  const out = [], seen = new Set(), prev = {};
+  for (let t = START; t <= NOW; t += 5) {
+    const day = Math.floor(t / 1440);
+    for (const id of Object.keys(CM)) {
+      const d = byId[id], c = CM[id], s = state(id, t);
+      let kind = null;
+      if (d.lane === "report") kind = s.st === "breached" ? "missed" : s.st === "risk" ? "at-risk" : null;
+      else if (s.cm && s.cm.missed) kind = "missed";
+      else if (s.cm && s.cm.pending && ["failed", "atrisk", "behind", "late"].includes(s.st)) kind = "at-risk";
+      const ok = kind === null && (d.lane === "report" ? s.st === "ok" : ["fresh", "stale"].includes(s.st));
+      if (prev[id] === "missed" && ok) out.push({t, kind:"landed", items:[{id, t}], late: t - (out.slice().reverse().find(a => a.kind === "missed" && a.items[0].id === id) || {t}).t});
+      prev[id] = kind || (ok ? null : prev[id]);
+      if (!kind) continue;
+      if (kind === "at-risk" && c.tier !== "critical") continue;
+      const key = id + "|" + kind + "|" + (c.maxGap ? t : day);
+      if (seen.has(key) || (c.maxGap && seen.has(id + "|" + kind + "|open"))) continue;
+      seen.add(key); if (c.maxGap) seen.add(id + "|" + kind + "|open");
+      const cause = causeOf(id, t);
+      if (kind === "at-risk" && cause) {
+        const same = out.find(a => a.kind === "at-risk" && a.cause === cause);
+        if (same) { same.items.push({id, t}); continue; }
+      }
+      out.push({t, kind, items:[{id, t}], cause});
+    }
+    for (const id of Object.keys(CM)) if (CM[id].maxGap && state(id, t).st === "fresh") { seen.delete(id + "|missed|open"); }
+  }
+  out.forEach((a, i) => a.n = i + 1);
+  return out;
+}
+const alerts = () => ALERTS || (ALERTS = scanAlerts());
+const alertOpen = (a, T) => a.kind !== "landed" && a.t <= T && T - a.t < 1440 &&
+  a.items.some(x => { const s = state(x.id, T); return byId[x.id].lane === "report" ? s.st !== "ok" : !["fresh", "stale"].includes(s.st); });
+function alertTitle(a) {
+  const nm = x => byId[x.id].n + (CM[x.id].maxGap ? " (gap ≤ " + CM[x.id].maxGap + "m)" : " (due " + CM[x.id].by + ")");
+  if (a.kind === "landed") return "LANDED " + fClock(a.t) + " · " + byId[a.items[0].id].n + ", " + a.late + " min after the alert";
+  if (a.kind === "missed") return "MISSED · " + nm(a.items[0]);
+  return "AT RISK · " + a.items.map(nm).join(", ");
+}
+const causeText = r => r ? `${byId[r.ds].n} failed ${fClock(r.end)}, ${r.cat} (#${r.inc})` : "no failure upstream: late without an error";
+
+// =============================== rendering ===================================
+const svgNS = "http://www.w3.org/2000/svg";
+const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (parent) parent.appendChild(e); return e; };
+const txt = (parent, attrs, s) => { const e = el("text", attrs, parent); e.textContent = s; return e; };
+const curve = (x1, y1, x2, y2) => { const dx = Math.max(30, (x2 - x1) * 0.5); return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const chipW = t => t.kind === "report" ? 0 : Math.max(52, t.n.length * 6.4 + 22);
+T.forEach(t => { const outs = t.out.map(id => byId[id]); t.cy = outs.reduce((a, o) => a + o.y + H / 2, 0) / outs.length; t.cw = chipW(t); t.cx = outs[0].x - 78; });
+
+const ui = {T: NOW, live: true, group: "all", down: false, frames: true, issues: false, sel: null, selT: null, selP: null, playing: null, panel: null, col: null, selTab: null, view: "map", collapsed: new Set()};
+const hOf = d => d.lane === "semantic" && MT[d.id] && !ui.collapsed.has(d.id) ? 64 + (MT[d.id].length + 1) * 19 + 6 : H;
+const rowMid = (d, i) => d.y + 64 + i * 19 + 8;
+const svg = document.getElementById("map");
+const WIDTH = LX.report + W + 40, HEIGHT = 870;
+svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`);
+
+function scope() { // plan 6.9: members plus everything upstream (plus downstream when asked)
+  const g = GROUPS[ui.group];
+  if (!g.seeds.length) return {all: null, seeds: new Set()};
+  const all = new Set(g.seeds);
+  g.seeds.forEach(s => UP[s].forEach(u => all.add(u)));
+  if (ui.down) { const q = [...g.seeds]; while (q.length) { const x = q.pop(); T.filter(t => t.in.includes(x)).forEach(t => t.out.forEach(o => { if (!all.has(o)) { all.add(o); q.push(o); } })); } }
+  return {all, seeds: new Set(g.seeds)};
+}
+const groupsOf = id => Object.values(GROUPS).filter(g => g.seeds.length && (g.seeds.includes(id) || g.seeds.some(s => UP[s].has(id))));
+function lineage(id) {
+  const up = new Set([id, ...UP[id]]), down = new Set([id]);
+  const q = [id]; while (q.length) { const x = q.pop(); T.filter(t => t.in.includes(x)).forEach(t => t.out.forEach(o => { if (!down.has(o)) { down.add(o); q.push(o); } })); }
+  return new Set([...up, ...down]);
+}
+
+function render() {
+  const Tm = ui.T;
+  svg.innerHTML = "";
+  const defs = el("defs", {}, svg);
+  [["arr", "var(--ink3)"], ["arrBad", "var(--bad)"], ["arrRun", "var(--run)"]].forEach(([id, c]) => {
+    const m = el("marker", {id, viewBox:"0 0 10 10", refX:9, refY:5, markerWidth:7, markerHeight:7, orient:"auto-start-reverse"}, defs);
+    el("path", {d:"M0,0 L10,5 L0,10 z", fill:c}, m);
+  });
+  const pat = el("pattern", {id:"hatch", width:8, height:8, patternUnits:"userSpaceOnUse", patternTransform:"rotate(45)"}, defs);
+  el("rect", {width:8, height:8, fill:"var(--card)"}, pat); el("line", {x1:0, y1:0, x2:0, y2:8, stroke:"var(--bad-bg)", "stroke-width":6}, pat);
+
+  const sc = scope();
+  const S = Object.fromEntries(D.map(d => [d.id, state(d.id, Tm)]));
+  const problem = id => !["fresh", "ok", "waiting", "running"].includes(S[id].st);
+  const visD = new Set(D.filter(d => (!sc.all || sc.all.has(d.id))).map(d => d.id));
+  if (ui.issues) { // keep only problems and the problems that feed them
+    const keep = new Set([...visD].filter(problem));
+    [...keep].forEach(id => UP[id].forEach(u => { if (problem(u)) keep.add(u); }));
+    [...visD].forEach(id => { if (!keep.has(id)) visD.delete(id); });
+  }
+  const visT = T.filter(t => t.out.some(o => visD.has(o)) && t.in.some(i => visD.has(i)));
+  const lensF = ui.selP ? leavesOf(ui.selP) : null; // plan 9.3: the lens on a parent pipeline
+  const lensT = lensF ? T.filter(t => lensF.includes(t.f)) : null;
+  const colC = ui.col ? colClosure(ui.col) : null; // plan 6.13: column trace, only on click
+  const colHL = colC ? new Set([...colC].map(x => x.includes("[") ? colOwner(x) + "/#measures" : colTable(x)).filter(Boolean)) : new Set();
+  const lit = colC ? new Set([...colC].map(colOwner)) : lensF ? new Set(lensT.flatMap(t => [...t.in, ...t.out])) : ui.sel ? lineage(ui.sel) : ui.selT ? lineage(tById[ui.selT].out[0]) : ui.selTab ? lineage(ui.selTab.split("/")[0]) : null;
+  const dimD = id => lit && !lit.has(id);
+  const tLit = t => lensF ? lensF.includes(t.f) : colC ? CE.some(e => e.via === t.id && colC.has(e.to)) : !lit || (t.out.some(o => lit.has(o)) && t.in.some(i => lit.has(i)));
+  if (ui.view === "cols") return renderCols(S, sc);
+  svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`);
+
+  const gL = el("g", {}, svg), gF = el("g", {}, svg), gE = el("g", {}, svg), gC = el("g", {}, svg), gD = el("g", {}, svg);
+  LANES.forEach(l => { el("rect", {class:"lane-bg", x:l.x - 14, y:8, width:W + 28, height:HEIGHT - 16, rx:10}, gL); txt(gL, {class:"lane-t", x:l.x, y:28}, l.t); });
+
+  if (ui.frames) F.forEach(f => {
+    const ts = visT.filter(t => t.f === f.id); if (!ts.length) return;
+    const ds = [...new Set(ts.flatMap(t => t.out))].filter(id => visD.has(id)).map(id => byId[id]);
+    const cts = ts.filter(t => t.kind !== "refresh"); // a refresh has no chip: its arrows land on the model's tables
+    const x1 = Math.min(...cts.map(t => t.cx - t.cw / 2 - 6), ...ds.map(d => d.x - 12)), x2 = Math.max(...ds.map(d => d.x + W)) + 12;
+    const y1 = Math.min(...ds.map(d => d.y), ...cts.map(t => t.cy - 12)) - 30, y2 = Math.max(...ds.map(d => d.y + hOf(d)), ...cts.map(t => t.cy + 22)) + 12;
+    const failed = ts.some(t => chipState(t, Tm).st === "bad");
+    const inLens = lensF && lensF.includes(f.id);
+    const g = el("g", {class:`frame ${f.type}${failed ? " failed" : ""}${(lensF ? inLens : ts.some(tLit)) ? "" : " dim"}${inLens ? " lens" : ""}`}, gF);
+    el("rect", {class:"box", x:x1, y:y1, width:x2 - x1, height:y2 - y1, style: inLens ? `stroke:${colorOf(f.id)}` : ""}, g);
+    el("rect", {x:x1 + 4, y:y1 + 4, width:4, height:22, rx:2, fill:colorOf(f.id)}, g); // root colour tab
+    const anc = pathOf(f.id).slice(0, -1);
+    const crumb = anc.map(a => (nodeStatus(a, Tm) === "bad" ? "✕ " : "") + short(NODE[a].n)).join(" › ");
+    txt(g, {class:"h", x:x1 + 13, y:y1 + 13}, (failed ? "✕ " : "") + f.h + (NODE[f.id].order && anc.length ? " " + CIRC[NODE[f.id].order] : ""));
+    txt(g, {class:"h2", x:x1 + 13, y:y1 + 25}, (crumb ? crumb + " · " : "") + f.h2);
+    if (inLens) { const k = lensF.indexOf(f.id) + 1, bx = x2 - 14, by = y1 + 14;
+      el("circle", {cx:bx, cy:by, r:9, fill:colorOf(f.id)}, g); txt(g, {x:bx, y:by + 4, "text-anchor":"middle", class:"lensn"}, String(k)); }
+    const hit = el("rect", {x:x1, y:y1, width:x2 - x1, height:28, fill:"transparent", class:"fhit", tabindex:0, role:"button", "aria-label":`pipeline ${f.h}: show its parents`}, g);
+    const pick = () => { ui.sel = ui.selT = null; ui.selP = f.id; ui.panel = "pipes"; render(); };
+    hit.addEventListener("click", e => { e.stopPropagation(); pick(); });
+    hit.addEventListener("keydown", e => { if (e.key === "Enter") pick(); });
+  });
+
+  visT.forEach(t => {
+    const cs = chipState(t, Tm), on = tLit(t);
+    const cls = "edge" + (cs.st === "bad" ? " bad" : "") + (cs.st === "skip" ? " skip" : "") + (cs.st === "run" ? " run" : "") + (t.kind === "report" ? " report" : "");
+    const ins = t.in.filter(i => visD.has(i)), outs = t.out.filter(o => visD.has(o));
+    if (t.kind === "report") {
+      ins.forEach(i => { const a = byId[i], b = byId[outs[0]]; el("path", {class:cls + (on && !dimD(i) ? "" : " dim"), d:curve(a.x + W, a.y + (a.lane === "semantic" ? 32 : H / 2), b.x, b.y + H / 2), "marker-end":"url(#arr)"}, gE); });
+      return;
+    }
+    if (t.kind === "refresh") { // plan 6.3: each input lands on the table it feeds
+      const m = byId[outs[0]]; if (!m) return;
+      ins.forEach(i => { const a = byId[i], k = MT[m.id] ? MT[m.id].findIndex(tb => tb.src === i) : -1;
+        const ty = k >= 0 && !ui.collapsed.has(m.id) ? rowMid(m, k) : m.y + H / 2;
+        const lt = on && !dimD(i) && (!colC || colHL.has(`${m.id}/${MT[m.id][k] && MT[m.id][k].t}`));
+        el("path", {class:cls + (lt ? "" : " dim"), d:curve(a.x + W, a.y + H / 2, m.x, ty), "marker-end":"url(#arr)"}, gE); });
+      return;
+    }
+    const left = t.cx - t.cw / 2, right = t.cx + t.cw / 2;
+    ins.forEach(i => { const a = byId[i]; el("path", {class:cls + (on && !dimD(i) ? "" : " dim"), d:curve(a.x + W, a.y + H / 2, left, t.cy)}, gE); });
+    outs.forEach(o => { const b = byId[o]; el("path", {class:cls + (on ? "" : " dim"), d:curve(right, t.cy, b.x, b.y + H / 2), "marker-end":`url(#arr${cs.st === "bad" ? "Bad" : cs.st === "run" ? "Run" : ""})`}, gE); });
+    const g = el("g", {class:`chip ${cs.st}${on ? "" : " dim"}`, tabindex:0, role:"button", "aria-label":`step ${t.n}`}, gC);
+    el("rect", {x:left, y:t.cy - 11, width:t.cw, height:22}, g);
+    txt(g, {x:t.cx, y:t.cy + 4, "text-anchor":"middle"}, t.n);
+    txt(g, {class:"d", x:t.cx, y:t.cy + 24, "text-anchor":"middle"}, cs.text || "");
+    const pick = () => { ui.sel = null; ui.selT = t.id; render(); };
+    g.addEventListener("click", e => { e.stopPropagation(); pick(); });
+    g.addEventListener("keydown", e => { if (e.key === "Enter") pick(); });
+  });
+
+  D.filter(d => visD.has(d.id)).forEach(d => {
+    const s = S[d.id];
+    const roles = [d.lane === "source" ? "source" : "", d.lane === "report" ? "report" : "", CLS[s.st] || s.st, ui.sel === d.id ? "sel" : "", dimD(d.id) ? "dim" : ""];
+    const g = el("g", {class:"ds " + roles.join(" "), tabindex:0, role:"button", "aria-label":`${d.n}: ${boxText(d, s, Tm)}`}, gD);
+    el("rect", {class:"c", x:d.x, y:d.y, width:W, height:hOf(d)}, g);
+    if (d.lane === "source") el("rect", {class:"edgebar", x:d.x, y:d.y + 6, width:3.5, height:H - 12, rx:1.5}, g);
+    txt(g, {class:"k", x:d.x + 12, y:d.y + 16}, d.k);
+    if (d.cad) txt(g, {class:"cad", x:d.x + W - 22, y:d.y + 16, "text-anchor":"end"}, d.cad);
+    if (CM[d.id] && d.lane !== "report") txt(g, {class:"due" + (CM[d.id].tier === "critical" ? " crit" : "") + (["missed"].includes(s.st) || (s.cm && s.cm.missed) ? " miss" : ""), x:d.x + W - 42, y:d.y + 16, "text-anchor":"end"}, dueLabel(d, CM[d.id]));
+    el("circle", {class:"dot", cx:d.x + W - 12, cy:d.y + 12, r:4.5}, g);
+    txt(g, {class:"n", x:d.x + 12, y:d.y + 36}, d.n);
+    if (sc.seeds.has(d.id)) txt(g, {class:"star", x:d.x + W - 13, y:d.y + 38, "text-anchor":"middle"}, "★");
+    txt(g, {class:"s", x:d.x + 12, y:d.y + 53}, boxText(d, s, Tm));
+    if (d.lane === "semantic" && MT[d.id]) {
+      const open = !ui.collapsed.has(d.id);
+      const tg = txt(g, {class:"tog", x:d.x + W - 13, y:d.y + 39, "text-anchor":"middle"}, open ? "▾" : "▸");
+      tg.addEventListener("click", e => { e.stopPropagation(); ui.collapsed.has(d.id) ? ui.collapsed.delete(d.id) : ui.collapsed.add(d.id); render(); });
+      if (open) [...MT[d.id].map(tb => ({key: `${d.id}/${tb.t}`, l: "▦ " + tb.t, r: tb.calc ? "calculated" : tb.cols.length + " cols"})),
+                 {key: `${d.id}/#measures`, l: "Σ measures", r: String(MEAS[d.id].length)}].forEach((row, i) => {
+        const rg = el("g", {class: "trow" + (colHL.has(row.key) || ui.selTab === row.key ? " hl" : ""), tabindex:0, role:"button", "aria-label":`table ${row.l}`}, g);
+        el("rect", {x:d.x + 8, y:d.y + 64 + i * 19, width:W - 16, height:17, rx:4}, rg);
+        txt(rg, {x:d.x + 14, y:d.y + 76 + i * 19}, row.l); txt(rg, {class:"r", x:d.x + W - 14, y:d.y + 76 + i * 19, "text-anchor":"end"}, row.r);
+        const go = () => { ui.sel = ui.selT = ui.col = ui.selP = null; ui.selTab = row.key; render(); };
+        rg.addEventListener("click", e => { e.stopPropagation(); go(); }); rg.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+      });
+    }
+    if (colC && d.lane !== "semantic") { const cs = [...colC].filter(x => colOwner(x) === d.id).map(x => colLabel(x));
+      if (cs.length) { let tx = "◆ " + cs.join(", "); if (tx.length > 30) tx = tx.slice(0, 29) + "…";
+        const pg = el("g", {class:"pill"}, g); el("rect", {x:d.x + 6, y:d.y + H + 3, width: Math.min(W - 12, tx.length * 5.6 + 14), height:15, rx:7.5}, pg);
+        txt(pg, {x:d.x + 13, y:d.y + H + 14}, tx); } }
+    const pick = () => { ui.selT = ui.col = ui.selTab = null; ui.sel = d.id; render(); };
+    g.addEventListener("click", e => { e.stopPropagation(); pick(); });
+    g.addEventListener("keydown", e => { if (e.key === "Enter") pick(); });
+  });
+
+  renderTimebar(S, sc);
+  renderSide(S, sc);
+  renderTabs();
+}
+
+// =============================== the Columns tab (plan 6.13) ==================
+function renderCols(S, sc) {
+  if (!ui.col) ui.col = "r_sales|Overview|Revenue by day";
+  const C = colClosure(ui.col), up = colWalk(ui.col, "up");
+  const owners = [...new Set([...C].map(colOwner))].map(id => byId[id]).sort((a, b) => a.y - b.y);
+  const pos = {}, laneY = {}, CW = 200;
+  const lx = d => LX[d.lane] - 14;
+  owners.forEach(d => {
+    const rows = [...C].filter(x => colOwner(x) === d.id).sort((a, b) => colLabel(a).localeCompare(colLabel(b)));
+    const y0 = Math.max(laneY[d.lane] || 44, 44), h = 34 + rows.length * 20;
+    pos[d.id] = {x: lx(d), y: y0, h, rows}; laneY[d.lane] = y0 + h + 22;
+  });
+  const HT = Math.max(420, ...Object.values(laneY)) + 20;
+  svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HT}`);
+  const gL = el("g", {}, svg), gE = el("g", {}, svg), gN = el("g", {}, svg), gT = el("g", {}, svg);
+  LANES.forEach(l => { el("rect", {class:"lane-bg", x:l.x - 20, y:8, width:CW + 12, height:HT - 16, rx:10}, gL); txt(gL, {class:"lane-t", x:l.x - 10, y:28}, l.t); });
+  const at = {};
+  owners.forEach(d => { const P = pos[d.id];
+    const g = el("g", {class:"ccard"}, gN);
+    el("rect", {class:"cb", x:P.x, y:P.y, width:CW, height:P.h}, g);
+    txt(g, {class:"k", x:P.x + 10, y:P.y + 13}, d.k); txt(g, {class:"t", x:P.x + 10, y:P.y + 27}, d.n);
+    P.rows.forEach((r, i) => { const ry = P.y + 34 + i * 20; at[r] = {l: P.x, r: P.x + CW, y: ry + 8};
+      const rg = el("g", {class:"crow" + (r === ui.col ? " on" : ""), tabindex:0, role:"button", "aria-label":colLabel(r, true)}, g);
+      el("rect", {x:P.x + 6, y:ry, width:CW - 12, height:17}, rg);
+      txt(rg, {x:P.x + 12, y:ry + 12}, (r.includes("|") ? "▣ " : r.includes("[") ? "Σ " : "") + colLabel(r));
+      const go = () => { ui.col = r; render(); };
+      rg.addEventListener("click", e => { e.stopPropagation(); go(); }); rg.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+    });
+  });
+  // Edge labels: several edges often converge on one row (a join feeding a sum), so each label
+  // takes the first free spot along its own curve; a repeat of the same text on the same target
+  // row is dropped, and a label with no free spot is left to the edge's hover title.
+  const placed = [], seen = new Set();
+  const onCurve = (x1, y1, x2, y2, t) => { const dx = Math.max(30, (x2 - x1) * 0.5), u = 1 - t,
+    bz = (p0, p1, p2, p3) => u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3;
+    return [bz(x1, x1 + dx, x2 - dx, x2), bz(y1, y1, y2, y2)]; };
+  const free = (x, y, w) => !placed.some(p => Math.abs(p.y - y) < 11 && x - w / 2 < p.x + p.w / 2 + 4 && x + w / 2 > p.x - p.w / 2 - 4);
+  CE.filter(e => C.has(e.to)).forEach(e => e.from.filter(f => C.has(f)).forEach(f => {
+    const a = at[f], b = at[e.to]; if (!a || !b) return;
+    const hot = (e.to === ui.col || up.has(e.to)) && (up.has(f) || f === ui.col);
+    const tip = `${colLabel(f)} → ${colLabel(e.to)} · ${e.k}${e.e ? ": " + e.e : ""}${e.via ? " (" + (tById[e.via].act || tById[e.via].n) + ")" : ""}`;
+    const p = el("path", {class:`cedge ${e.k}${hot ? " hot" : ""}`, d:curve(a.r, a.y, b.l, b.y), "marker-end":"url(#arr)"}, gE);
+    el("title", {}, p).textContent = tip;
+    let lab = e.k === "copy" ? (e.e === "renamed" ? "rename" : "") : e.k === "visual" ? "" : e.e || e.k;
+    if (!lab || b.l - a.r <= 60 || seen.has(e.to + "\u0000" + lab)) return;
+    seen.add(e.to + "\u0000" + lab);
+    const fit = Math.min(26, Math.floor((b.l - a.r - 10) / 5.3));
+    if (lab.length > fit) lab = lab.slice(0, fit - 1) + "…";
+    const w = lab.length * 5.3;
+    for (const t of [0.5, 0.35, 0.65, 0.22, 0.78]) {
+      let [x, y] = onCurve(a.r, a.y, b.l, b.y, t);
+      x = Math.min(Math.max(x, a.r + 5 + w / 2), b.l - 5 - w / 2);
+      if (!free(x, y - 3, w)) continue;
+      placed.push({x, y: y - 3, w});
+      const tl = txt(gT, {class:"clab bg", x, y: y - 3, "text-anchor":"middle"}, lab);
+      el("title", {}, tl).textContent = tip;
+      break;
+    }
+  }));
+  renderTimebar(S, sc);
+  renderSide(S, sc);
+  renderTabs();
+}
+
+// =============================== time bar (plan 9.4) =========================
+const slider = document.getElementById("slider"), strip = document.getElementById("strip");
+slider.min = START; slider.max = NOW; slider.value = NOW;
+let STRIP = null, stripKey = "";
+function buildStrip(sc) {
+  const steps = [];
+  for (let t = START; t <= NOW; t += 10) {
+    let red = 0, amber = 0;
+    D.forEach(d => { if (sc.all && !sc.all.has(d.id)) return; const s = state(d.id, t).st;
+      if (["failed", "missing", "breached", "missed"].includes(s)) red++; else if (["late", "stale", "risk", "behind", "atrisk"].includes(s)) amber++; });
+    steps.push({t, red, amber});
+  }
+  const max = Math.max(4, ...steps.map(s => s.red + s.amber));
+  strip.setAttribute("viewBox", `0 0 ${NOW - START} 34`);
+  strip.innerHTML = "";
+  for (let day = 20; day <= 21; day++) el("line", {x1:M(2026, 12, day) - START, y1:0, x2:M(2026, 12, day) - START, y2:34, stroke:"var(--line)", "stroke-width":1.5, "vector-effect":"non-scaling-stroke"}, strip);
+  steps.forEach(s => { const h = (s.red + s.amber) / max * 20; if (h > 0) el("rect", {x:s.t - START, y:22 - h, width:10, height:h, fill: s.red ? "var(--bad)" : "var(--warn)", opacity:.85}, strip); });
+  D.forEach(d => { if (!["1d","1w","1M"].includes(d.cad) || (sc.all && !sc.all.has(d.id))) return;
+    EV[d.id].forEach(e => { if (e.t >= START) el("rect", {x:e.t - START, y:25, width:3, height:6, fill:"var(--ink3)", opacity:.55}, strip); }); });
+  RUNS.forEach(r => { if (r.status === "fail" && (!sc.all || sc.all.has(r.ds))) el("rect", {x:r.end - START - 3, y:24, width:8, height:9, fill:"var(--bad)"}, strip); });
+  alerts().forEach(a => { if (sc.all && !a.items.some(x => sc.all.has(x.id))) return;
+    el("rect", {x:a.t - START - 3, y:0, width:8, height:5, fill: a.kind === "missed" ? "var(--bad)" : a.kind === "landed" ? "var(--ok)" : "var(--warn)"}, strip); });
+  STRIP = el("line", {x1:0, y1:0, x2:0, y2:34, stroke:"var(--focus)", "stroke-width":2, "vector-effect":"non-scaling-stroke"}, strip);
+}
+strip.addEventListener("click", e => { const r = strip.getBoundingClientRect(); stopPlay(); setT(START + Math.round((e.clientX - r.left) / r.width * (NOW - START) / 5) * 5); });
+function renderTimebar(S, sc) {
+  const key = ui.group + "|" + ui.down;
+  if (key !== stripKey) { buildStrip(sc); stripKey = key; }
+  STRIP.setAttribute("x1", ui.T - START); STRIP.setAttribute("x2", ui.T - START);
+  slider.value = ui.T;
+  document.getElementById("asof").innerHTML = `As of ${fFull(ui.T)}<small>${ui.live ? "live · last data 08:10 (drive)" : "time travel · " + fAgo(NOW - ui.T).replace(" ago", "") + " before now"}</small>`;
+  document.getElementById("live").classList.toggle("on", ui.live);
+  const ids = D.filter(d => !sc.all || sc.all.has(d.id)).map(d => d.id);
+  const failed = ids.filter(id => ["failed", "missing", "missed"].includes(S[id].st)), late = ids.filter(id => ["late", "behind"].includes(S[id].st)),
+        stale = ids.filter(id => S[id].st === "stale"), risk = ids.filter(id => ["risk", "breached"].includes(S[id].st));
+  const open = alerts().filter(a => alertOpen(a, ui.T) && (!sc.all || a.items.some(x => sc.all.has(x.id))));
+  const incs = RUNS.filter(r => r.inc && r.end <= ui.T && ui.T - r.end < 1440 && (!sc.all || sc.all.has(r.ds)));
+  const b = document.getElementById("banner");
+  b.className = "banner" + (failed.length ? " bad" : late.length || risk.length || stale.length ? " warn" : "");
+  const parts = [`<span class="pill ${open.some(a => a.kind === "missed") ? "bad" : open.length ? "warn" : ""}" data-alerts="1" title="open alerts">🔔 ${open.length} open alert${open.length === 1 ? "" : "s"}</span>`];
+  incs.forEach(r => parts.push(`<span class="pill bad" data-t="${r.tr}">#${r.inc} ${esc(r.cat)} · ${esc(byId[r.ds].n)}</span>`));
+  failed.filter(id => !incs.some(r => r.ds === id)).forEach(id => parts.push(`<span class="pill bad" data-d="${id}">${esc(byId[id].n)} ${S[id].st}</span>`));
+  if (late.length) parts.push(`<span class="pill warn" data-d="${late[0]}">late: ${esc(late.map(i => byId[i].n).join(", "))}</span>`);
+  const br = risk.filter(i => S[i].st === "breached"), rk = risk.filter(i => S[i].st === "risk");
+  if (br.length) parts.push(`<span class="pill bad" data-d="${br[0]}">${br.length} report${br.length > 1 ? "s" : ""} missed SLA</span>`);
+  if (rk.length) parts.push(`<span class="pill warn" data-d="${rk[0]}">${rk.length} report${rk.length > 1 ? "s" : ""} at risk</span>`);
+  b.innerHTML = (ui.group === "all" ? "" : `<span class="grp">${esc(GROUPS[ui.group].name)}:</span>`) +
+    (parts.length > 1 ? parts.join("") : parts[0] + `<span class="st-ok">everything fresh at this time</span>`) +
+    `<span class="muted">· ${failed.length} failed or missing · ${stale.length} stale · ${late.length} late</span>`;
+  b.querySelectorAll(".pill").forEach(p => p.onclick = () => {
+    if (p.dataset.alerts) { ui.sel = ui.selT = null; ui.panel = "alerts"; }
+    else if (p.dataset.t) { ui.sel = null; ui.selT = p.dataset.t; } else { ui.selT = null; ui.sel = p.dataset.d; }
+    render(); });
+}
+function setT(t) { ui.T = Math.max(START, Math.min(NOW, t)); ui.live = ui.T === NOW; render(); }
+slider.oninput = () => { stopPlay(); setT(+slider.value); };
+document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => { stopPlay(); setT(ui.T + +b.dataset.step); });
+document.getElementById("live").onclick = () => { stopPlay(); setT(NOW); };
+const playBtn = document.getElementById("play");
+function stopPlay() { if (ui.playing) { clearInterval(ui.playing); ui.playing = null; playBtn.textContent = "▶ play"; } }
+playBtn.onclick = () => {
+  if (ui.playing) return stopPlay();
+  if (ui.T >= NOW) ui.T = M(2026, 12, 21, 3, 30);
+  playBtn.textContent = "❚❚ pause";
+  ui.playing = setInterval(() => { if (ui.T >= NOW) return stopPlay(); setT(ui.T + 5); }, 200);
+};
+document.getElementById("jump").innerHTML = "Jump to: " + [
+  ["now", NOW], ["today 04:05", M(2026,12,21,4,5)], ["today 05:20", M(2026,12,21,5,20)], ["today 06:40 (auth gap)", M(2026,12,21,6,40)],
+  ["08:00 · Sales Daily SLA", M(2026,12,21,8)], ["yesterday 05:45", M(2026,12,20,5,45)], ["Sun 02:25 (auth gap)", M(2026,12,20,2,25)],
+].map(([l, t]) => `<a data-j="${t}">${l}</a>`).join(" · ");
+document.querySelectorAll("[data-j]").forEach(a => a.onclick = () => { stopPlay(); setT(+a.dataset.j); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type === "search") return;
+  if (e.key === "Escape") { ui.sel = ui.selT = ui.selP = ui.panel = ui.col = ui.selTab = null; if (ui.view === "cols") { ui.view = "map"; svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`); } render(); }
+  if (e.key === "," || e.key === ".") { // previous / next update of a daily or slower dataset, or failure
+    stopPlay();
+    const all = D.filter(d => ["1d","1w","1M"].includes(d.cad)).flatMap(d => EV[d.id].map(x => x.t)).concat(RUNS.filter(r => r.status !== "ok").map(r => r.end)).sort((a, b) => a - b);
+    const t = e.key === "." ? all.find(x => x > ui.T) : [...all].reverse().find(x => x < ui.T);
+    if (t != null) setT(t);
+  }
+});
+
+// =============================== side panel ==================================
+const side = document.getElementById("side"), trace = document.getElementById("trace");
+const ST = {fresh:["fresh","st-ok"], stale:["stale input","st-warn"], failed:["failed","st-bad"], missing:["missing","st-bad"], late:["late","st-warn"],
+            waiting:["waiting","st-wait"], running:["writing","st-run"], ok:["ok","st-ok"], risk:["at risk","st-warn"], breached:["SLA missed","st-bad"],
+            missed:["missed commitment","st-bad"], behind:["later than usual","st-warn"], atrisk:["at risk","st-warn"]};
+const frameOf = t => F.find(f => f.id === t.f);
+const CADN = {"5m":"every 5 min", "1h":"hourly", "1d":"daily", "1w":"weekly", "1M":"monthly"};
+
+function history(d, Tm) { // update history chart, shaped by cadence
+  const Wd = 300, Hd = 120, L = 36, R = 8, top = 22, bot = 20, ink = "var(--ink3)";
+  const s = [`<svg viewBox="0 0 ${Wd} ${Hd}" role="img" aria-label="update history">`];
+  if (d.cad === "5m") {
+    const from = Tm - 180, xs = t => L + (t - from) / 180 * (Wd - L - R);
+    s.push(`<text x="0" y="12" font-size="10" fill="${ink}">last 3 hours · one tick per file · red = gap over 10 min</text>`);
+    const ev = EV[d.id].filter(e => e.t > from && e.t <= Tm);
+    ev.forEach(e => s.push(`<rect x="${xs(e.t)}" y="36" width="1.6" height="40" fill="var(--ok)"/>`));
+    let prev = from; ev.concat([{t: Tm}]).forEach(e => { if (e.t - prev > 10) s.push(`<rect x="${xs(prev + 5)}" y="36" width="${Math.max(2, xs(e.t) - xs(prev + 5))}" height="40" fill="var(--bad)" opacity=".3"/>`); prev = e.t; });
+    for (let k = 0; k <= 3; k++) { const t = from + k * 60; s.push(`<text x="${xs(t)}" y="${Hd - 6}" font-size="10" fill="${ink}" text-anchor="${k === 3 ? "end" : k === 0 ? "start" : "middle"}">${fClock(t)}</text>`); }
+  } else {
+    const n = {"1h":24, "1d":21, "1w":8, "1M":6}[d.cad], c = cur(d, Tm);
+    const cm = CM[d.id] && !CM[d.id].maxGap ? CM[d.id] : null, due = cm ? hm(cm.by) : null;
+    const base = d.cad === "1h" ? 0 : d.usual - 60;
+    const span = d.cad === "1h" ? 60 : Math.max(d.late, due != null ? due - d.usual : 0) + 120;
+    const y = off => top + (1 - Math.max(0, Math.min(span, off - base)) / span) * (Hd - top - bot);
+    const x = i => L + (i + 0.5) / n * (Wd - L - R);
+    const startOf = p => d.cad === "1h" ? p * 60 : d.cad === "1d" ? p * 1440 : d.cad === "1w" ? (p * 7 + 2) * 1440 : M(Math.floor(p / 12), p % 12 + 1, 3);
+    s.push(`<text x="0" y="12" font-size="10" fill="${ink}">${{"1h":"last 24 hours · minute of arrival", "1d":"last 21 days · time of arrival", "1w":"last 8 weeks · Monday arrival", "1M":"last 6 months · arrival on business day 3"}[d.cad]}</text>`);
+    const lim = due != null ? due : d.usual + d.late;
+    s.push(`<rect x="${L}" y="${y(lim)}" width="${Wd - L - R}" height="${y(d.usual) - y(lim)}" fill="var(--warn)" opacity=".12"/>`);
+    s.push(`<line x1="${L}" x2="${Wd - R}" y1="${y(d.usual)}" y2="${y(d.usual)}" stroke="${ink}" stroke-dasharray="3 3"/>`);
+    s.push(`<text x="${L - 4}" y="${y(d.usual) + 3}" font-size="9.5" fill="${ink}" text-anchor="end">${d.cad === "1h" ? ":" + p2(d.usual) : fClock(d.usual)}</text>`);
+    if (due != null) { s.push(`<line x1="${L}" x2="${Wd - R}" y1="${y(due)}" y2="${y(due)}" stroke="var(--bad)" stroke-dasharray="5 3"/>`);
+      s.push(`<text x="${Wd - R}" y="${y(due) - 3}" font-size="9.5" fill="var(--bad)" text-anchor="end">due ${cm.by}</text>`); }
+    else s.push(`<text x="${Wd - R}" y="${y(lim) - 3}" font-size="9.5" fill="var(--warn)" text-anchor="end">late after ${d.cad === "1h" ? ":" + p2(d.usual + d.late) : fClock(lim)}</text>`);
+    for (let i = 0; i < n; i++) {
+      const p = c.p - (n - 1 - i), e = EV[d.id].find(x => x.p === p && x.t <= Tm);
+      if (e) { const off = e.t - startOf(p); s.push(`<circle cx="${x(i)}" cy="${y(off)}" r="3.6" fill="${off > lim ? (due != null ? "var(--bad)" : "var(--warn)") : "var(--ok)"}"><title>${periodLabel(d, p)}: ${fClock(e.t)}</title></circle>`); }
+      else if (Tm >= startOf(p) + lim) s.push(`<circle cx="${x(i)}" cy="${top + 2}" r="3.6" fill="none" stroke="var(--bad)" stroke-width="1.6"><title>${periodLabel(d, p)}: no update</title></circle>`);
+      if (i === n - 1 || n <= 8 || (n > 10 && (n - 1 - i) % 7 === 0)) s.push(`<text x="${x(i)}" y="${Hd - 6}" font-size="9.5" fill="${ink}" text-anchor="middle">${periodLabel(d, p).replace(" Dec", "").replace(" Nov", "")}</text>`);
+    }
+  }
+  s.push("</svg>");
+  return s.join("");
+}
+
+function renderSide(S, sc) {
+  trace.style.display = "none";
+  if (ui.col) return sideCol();
+  if (ui.selTab) return sideTab();
+  if (ui.selT) return sideT(tById[ui.selT]);
+  if (!ui.sel && ui.panel === "alerts") return sideAlerts(sc);
+  if (!ui.sel && ui.panel === "pipes") return sidePipes();
+  if (!ui.sel) return sideHome(sc);
+  const d = byId[ui.sel], s = S[d.id], [stt, stc] = ST[s.st];
+  const w = writerOf(d.id), readers = T.filter(t => t.in.includes(d.id));
+  const sources = [...UP[d.id]].map(id => byId[id]).filter(x => x.lane === "source");
+  const reports = [...lineage(d.id)].map(id => byId[id]).filter(x => x.lane === "report" && x !== d);
+  const gs = groupsOf(d.id);
+  side.innerHTML = `
+    <span class="chipk">${esc(d.k)}</span>${d.cad ? `<span class="chipk">${esc(CADN[d.cad])}</span>` : ""}
+    <h2>${esc(d.n)}</h2>
+    <div class="${stc}">${(() => { const bt = boxText(d, s, ui.T); return bt.toLowerCase().startsWith(stt.split(" ")[0]) ? esc(bt) : esc(stt) + ` · <span class="muted">${esc(bt)}</span>`; })()}</div>
+    <div class="muted" style="font-size:11px">as of ${esc(fFull(ui.T))}</div>
+    ${cmSection(d, s)}
+    ${d.cad ? `<h3>Update history</h3><div class="hist">${history(d, ui.T)}</div>` : ""}
+    ${d.lane === "report" ? `<h3>Data as of</h3><div>${s.asof != null ? fDay(s.asof * 1440) : "-"}${s.issues.length ? ` <span class="st-warn">· held back by ${esc(s.issues.map(i => byId[i].n).join(", "))}</span>` : ""}</div>` : ""}
+    ${columnsSection(d)}
+    <h3>Where it is</h3>
+    <div class="kv"><div>Location</div><div>${esc(d.loc)}</div><div>Layer</div><div>${esc(d.lane)}</div><div>Owner</div><div>${esc(d.owner)}</div>${d.aud ? `<div>Audience</div><div>${esc(d.aud)}</div>` : ""}</div>
+    <h3>Business groups</h3><div>${gs.length ? gs.map(g => g.seeds.includes(d.id) ? `★ ${esc(g.name)} <span class="muted">· member</span>` : `${esc(g.name)} <span class="muted">· a dependency</span>`).join("<br>") : "<span class='muted'>none</span>"}</div>
+    <h3>Comes from (sources)</h3>
+    <ul>${sources.length ? sources.map(x => `<li><a href="#" data-d="${x.id}">${esc(x.n)}</a> <span class="muted">· ${esc(x.sys)}</span></li>`).join("") : "<li class='muted'>this is a source</li>"}</ul>
+    ${d.lane === "report" ? `<h3>Built on</h3><ul>${T.filter(t => t.out.includes(d.id)).flatMap(t => t.in).map(i => `<li><a href="#" data-d="${i}">${esc(byId[i].n)}</a></li>`).join("")}</ul>` :
+      `<h3>Written by</h3><ul>${w ? `<li><a href="#" data-t="${w.id}">${esc(w.kind === "copy" ? w.act : w.n)}</a> <span class="muted">in</span> ${pathHtml(w.f)}</li>` : "<li class='muted'>outside the map (source system)</li>"}</ul>
+       <h3>Read by</h3><ul>${readers.length ? readers.map(t => t.kind === "report" ? `<li>report ${esc(byId[t.out[0]].n)}</li>` : `<li><a href="#" data-t="${t.id}">${esc(t.kind === "copy" ? t.act : t.n)}</a> → ${esc(t.out.map(o => byId[o].n).join(", "))}</li>`).join("") : "<li class='muted'>nothing</li>"}</ul>
+       <h3>Shown in</h3><ul>${reports.length ? reports.map(x => `<li><a href="#" data-d="${x.id}">${esc(x.n)}</a></li>`).join("") : "<li class='muted'>no report</li>"}</ul>`}`;
+  wire(); wireCm(d);
+  if (["report", "semantic", "curated"].includes(d.lane)) showTrace(d, S);
+}
+
+// ---- commitments in the side panel (plan 9.5)
+function periodsFor(id, k) { // the last k periods with their due time
+  const c = CM[id], d = byId[id], out = [];
+  if (d.cad === "1M") { const x = dt(ui.T); for (let i = k - 1; i >= 0; i--) { let y = x.getUTCFullYear(), mo = x.getUTCMonth() + 1 - i; while (mo < 1) { mo += 12; y--; }
+      out.push({p: y * 12 + mo - 1, byT: M(y, mo, c.bday || 3) + hm(c.by), label: MON[mo - 1]}); } }
+  else { const day0 = Math.floor(ui.T / 1440); for (let p = day0 - k + 1; p <= day0; p++) { const dow = dt(p * 1440).getUTCDay();
+      out.push({p, byT: p * 1440 + hm(c.by), label: fDay(p * 1440), off: c.days === "Mon-Fri" && (dow === 0 || dow === 6)}); } }
+  return out.filter(x => x.byT <= ui.T);
+}
+function record(id) {
+  const c = CM[id], d = byId[id];
+  if (c.maxGap) { const n = alerts().filter(a => a.kind === "missed" && a.items[0].id === id && a.t <= ui.T && ui.T - a.t < 3 * 1440).length;
+    return `<div class="muted">${n} gap${n === 1 ? "" : "s"} over ${c.maxGap} min in the last 3 days</div>`; }
+  let met = 0, late = 0, miss = 0;
+  const dots = periodsFor(id, d.cad === "1M" ? 6 : 14).map(x => {
+    if (x.off) return `<i class="off" title="${x.label}: no commitment that day"></i>`;
+    let ok, lateBy = 0;
+    if (d.lane === "report") ok = state(id, x.byT).st === "ok";
+    else { const e = EV[id].find(v => v.p === x.p && v.t <= ui.T); ok = e && e.t <= x.byT; if (e && !ok) lateBy = e.t - x.byT; }
+    if (ok) { met++; return `<i title="${x.label}: met"></i>`; }
+    if (lateBy) { late++; return `<i class="late" title="${x.label}: met late, +${lateBy}m"></i>`; }
+    miss++; return `<i class="miss" title="${x.label}: missed"></i>`;
+  }).join("");
+  return `<div class="rec">${dots}</div><div class="muted" style="font-size:11.5px">${d.cad === "1M" ? "last 6 months" : "last 14 days"}: met ${met} · late ${late} · missed ${miss}</div>`;
+}
+function neededBy(id) { // the earliest time a downstream commitment needs this data (daily chains only)
+  let best = null;
+  const walk = (x, slack, path) => T.filter(t => t.in.includes(x)).forEach(t => t.out.forEach(o => {
+    const s2 = slack + (t.dur || 0);
+    if (CM[o] && !CM[o].maxGap && !CM[o].bday) { const need = hm(CM[o].by) - s2; if (!best || need < best.need) best = {need, by: o}; }
+    walk(o, s2, path);
+  }));
+  if (byId[id].cad === "1d" || byId[id].lane === "semantic") walk(id, 0);
+  return best;
+}
+function suggest(id) {
+  const d = byId[id]; if (d.cad !== "1d") return null;
+  const day0 = Math.floor(ui.T / 1440);
+  const offs = EV[id].filter(e => e.p > day0 - 22 && e.p < day0 && e.t <= ui.T).map(e => e.t - e.p * 1440).sort((a, b) => a - b);
+  if (offs.length < 10) return null;
+  const p95 = offs[Math.min(offs.length - 1, Math.floor(offs.length * 0.95))];
+  const by = Math.ceil((p95 + 15) / 5) * 5;
+  return {by: fClock(by), met: offs.filter(o => o <= by).length, n: offs.length};
+}
+function cmSection(d, s) {
+  const c = CM[d.id], nb = neededBy(d.id), ch = CHANGES.filter(x => x.id === d.id);
+  const nbHtml = nb ? `<div class="muted" style="margin-top:4px">Needed by <b>${fClock(nb.need)}</b> for ${esc(byId[nb.by].n)} (due ${CM[nb.by].by}), from the usual step times downstream.</div>` : "";
+  const chHtml = ch.length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">${ch.map(x => `changed by you · ${fDay(x.at)} ${fClock(x.at)} · ${esc(x.what)} · “${esc(x.reason)}”`).join("<br>")}</div>` : "";
+  if (!c) {
+    const sg = suggest(d.id);
+    return `<h3>Commitment</h3><div class="muted">No commitment: Radar only knows the usual time${d.usual != null && d.cad !== "5m" ? " (" + (d.cad === "1h" ? ":" + p2(d.usual) : fClock(d.usual)) + ", learned from history)" : ""}.</div>
+      ${sg ? `<div style="margin-top:6px">Suggest: <b>by ${sg.by}</b> · met on ${sg.met} of the last ${sg.n} days. <a href="#" id="cmUse" data-by="${sg.by}">Use</a> · <a href="#" id="cmEdit">Set…</a></div>` : `<div style="margin-top:6px"><a href="#" id="cmEdit">Set a commitment…</a></div>`}
+      ${nbHtml}<div id="cmForm"></div>${chHtml}`;
+  }
+  const k = s.cm, now = d.lane === "report" ? (s.st === "breached" ? `<span class="st-bad">missed</span>` : s.st === "risk" ? `<span class="st-warn">at risk</span>` : "on track")
+    : !k || k.off ? "no commitment today" : k.gap ? (k.missed ? `<span class="st-bad">missed: no file for ${k.gapM} min</span>` : "on track")
+    : k.met ? (k.lateBy ? `<span class="st-warn">met late, +${k.lateBy}m</span>` : `<span class="st-ok">met</span>`) : k.missed ? `<span class="st-bad">missed by ${k.by}m</span>` : s.st === "atrisk" || s.st === "failed" || s.st === "behind" ? `<span class="st-warn">at risk</span>` : "pending";
+  return `<h3>Commitment</h3>
+    <div class="kv">
+      <div>Due</div><div><b>${esc(c.maxGap ? "a new file at least every " + c.maxGap + " min" : (c.bday ? "business day " + c.bday + ", " : "") + "by " + c.by)}</b>${c.days ? " · " + esc(c.days) : ""}</div>
+      <div>Now</div><div>${now}</div>
+      ${d.usual != null && !c.maxGap && d.cad !== "1h" ? `<div>Usual</div><div>${fClock(d.usual)} <span class="muted">· learned from 60 days</span></div>` : ""}
+      <div>Tier</div><div>${esc(c.tier)}${c.tier === "critical" ? " <span class='muted'>· alerts when at risk and when missed</span>" : c.tier === "important" ? " <span class='muted'>· alerts when missed</span>" : ""}</div>
+      <div>Alerts to</div><div>${esc(c.notify)} <span class="muted">(team route)</span></div>
+      <div>Owner</div><div>${esc(c.owner)}</div><div>Why</div><div>${esc(c.why)}</div><div>Agreed</div><div>${esc(c.ref)}</div><div>Set by</div><div>${esc(c.set)}</div>
+    </div>
+    ${record(d.id)}${nbHtml}
+    <div class="actions"><button id="cmEdit">Edit commitment</button></div>
+    <div id="cmForm"></div>${chHtml}`;
+}
+function wireCm(d) {
+  const ed = document.getElementById("cmEdit"), use = document.getElementById("cmUse");
+  if (use) use.onclick = e => { e.preventDefault(); openForm(d, {by: use.dataset.by, days: "Mon-Sun", tier: "important", notify: ROUTES[0]}); };
+  if (ed) ed.onclick = e => { e.preventDefault(); openForm(d, CM[d.id] || {by: "06:00", days: "Mon-Sun", tier: "important", notify: ROUTES[0]}); };
+}
+function openForm(d, c) {
+  const gap = byId[d.id].cad === "5m";
+  document.getElementById("cmForm").innerHTML = `<div class="cmform">
+    ${gap ? `<label for="f_gap">Max gap</label><span><input id="f_gap" type="number" min="5" step="5" value="${c.maxGap || 15}" style="width:70px"> min</span>`
+          : `<label for="f_by">Due by</label><input id="f_by" type="time" value="${c.by}">`}
+    ${gap || byId[d.id].cad === "1M" ? "" : `<label for="f_days">Days</label><select id="f_days">${["Mon-Sun", "Mon-Fri"].map(x => `<option${x === c.days ? " selected" : ""}>${x}</option>`).join("")}</select>`}
+    <label for="f_tier">Tier</label><select id="f_tier">${["critical", "important", "watch"].map(x => `<option${x === c.tier ? " selected" : ""}>${x}</option>`).join("")}</select>
+    <label for="f_route">Alert to</label><select id="f_route">${ROUTES.map(x => `<option${x === c.notify ? " selected" : ""}>${x}</option>`).join("")}</select>
+    <label for="f_why">Reason</label><input id="f_why" placeholder="required: why this change">
+    <div class="full"><button id="f_save" class="on">Save</button> <button id="f_cancel">Cancel</button> <span id="f_msg" class="st-bad"></span></div>
+    <div class="full muted" style="font-size:11px">Saved to config\\commitments.json. The change is logged with your name, the old and new values and the reason (plan 6.5). Mockup: kept in this page only.</div></div>`;
+  document.getElementById("f_cancel").onclick = () => { document.getElementById("cmForm").innerHTML = ""; };
+  document.getElementById("f_save").onclick = () => {
+    const why = document.getElementById("f_why").value.trim();
+    if (!why) { document.getElementById("f_msg").textContent = "a reason is required"; return; }
+    const old = CM[d.id], n = Object.assign({}, old || {owner: byId[d.id].owner, why, ref: "(set in Radar)"},
+      {tier: document.getElementById("f_tier").value, notify: document.getElementById("f_route").value, set: "you · " + fDay(NOW)});
+    if (gap) n.maxGap = +document.getElementById("f_gap").value; else n.by = document.getElementById("f_by").value;
+    const fd = document.getElementById("f_days"); if (fd) n.days = fd.value;
+    const what = old ? (gap ? `gap ${old.maxGap}→${n.maxGap}m` : `by ${old.by}→${n.by}`) + (old.tier !== n.tier ? `, ${old.tier}→${n.tier}` : "") : `new: ${dueLabel(byId[d.id], n)}, ${n.tier}`;
+    CM[d.id] = n; CHANGES.push({id: d.id, at: NOW, what, reason: why});
+    memo.clear(); ALERTS = null; stripKey = ""; render();
+  };
+}
+
+// ---- columns, model tables and measures (plan 6.3, 6.13)
+const KINDN = {copy:"copy", expr:"computed", agg:"aggregate", filter:"filter / join", measure:"measure", visual:"visual"};
+const stepName = via => via ? (tById[via].kind === "copy" ? tById[via].act : tById[via].n) : "";
+function upTree(x, depth, seen) {
+  if (depth > 8) return "";
+  const es = CE.filter(e => e.to === x); if (!es.length) return "";
+  return `<ul>${es.map(e => `<li><span class="kindt">${KINDN[e.k]}</span> ${e.e && e.k !== "visual" ? `<code>${esc(e.e)}</code>` : ""} ${e.via ? `<span class="muted">· ${esc(stepName(e.via))}</span>` : ""}
+    <ul>${e.from.map(f => `<li><a href="#" data-col="${esc(f)}">${esc(colLabel(f, true))}</a>${seen.has(f) ? "" : (seen.add(f), upTree(f, depth + 1, seen))}</li>`).join("")}</ul></li>`).join("")}</ul>`;
+}
+function colsLinks(ids) { return ids.map(x => `<a href="#" data-col="${esc(x)}">${esc(colLabel(x))}</a>`).join(", "); }
+function sideCol() {
+  const id = ui.col, own = byId[colOwner(id)], down = [...colWalk(id, "down")];
+  const vis = down.filter(x => x.includes("|")), mid = down.filter(x => !x.includes("|"));
+  const kind = id.includes("|") ? "visual" : id.includes("[") ? "measure" : id.includes("/") ? "model column" : "column";
+  side.innerHTML = `<span class="chipk">${kind.toUpperCase()}</span><h2>${esc(colLabel(id))}</h2>
+    <div class="muted">in <a href="#" data-d="${own.id}">${esc(own.n)}</a></div>
+    <div class="actions"><button id="toCols">${ui.view === "cols" ? "Back to the flow map" : "Open in the Columns tab"}</button><button id="colOff">Clear</button></div>
+    <h3>Comes from</h3>${upTree(id, 0, new Set()) || "<div class='muted'>a source column (nothing upstream)</div>"}
+    <h3>Reaches (${vis.length} visual${vis.length === 1 ? "" : "s"})</h3>
+    ${vis.length ? `<ul>${vis.map(v => `<li><a href="#" data-col="${esc(v)}">${esc(colLabel(v, true))}</a></li>`).join("")}</ul>` : "<div class='muted'>no visual</div>"}
+    ${mid.length ? `<h3>Through</h3><div style="font-size:12px">${mid.map(x => `<a href="#" data-col="${esc(x)}">${esc(colLabel(x, true))}</a>`).join(" · ")}</div>` : ""}
+    <p class="muted" style="font-size:11px;margin-top:12px">Dashed edges are filters and joins: they change which rows count, not the values. Column lineage comes from copy mappings, Unity Catalog, SQL parsing, DAX and report definitions (plan 6.13).</p>`;
+  wire();
+  document.getElementById("toCols").onclick = () => { ui.view = ui.view === "cols" ? "map" : "cols"; svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`); render(); };
+  document.getElementById("colOff").onclick = () => { ui.col = null; if (ui.view === "cols") { ui.view = "map"; svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`); } render(); };
+}
+function sideTab() {
+  const [m, tn] = ui.selTab.split("/"), md = byId[m];
+  if (tn === "#measures") {
+    side.innerHTML = `<span class="chipk">MEASURES</span><h2>${esc(md.n)}</h2><div class="muted">${MEAS[m].length} measures. Click one to trace it to its source columns and to the visuals that show it.</div>
+      <ul style="margin-top:8px">${MEAS[m].map(x => `<li><a href="#" data-col="${m}/[${esc(x.n)}]">[${esc(x.n)}]</a> <code>${esc(x.e)}</code></li>`).join("")}</ul>`;
+    return wire();
+  }
+  const tb = MT[m].find(x => x.t === tn), key = `${m}/${tn}`;
+  const usedBy = [...new Set(tb.cols.flatMap(c => [...colWalk(`${key}:${c}`, "down")]).filter(x => x.includes("|")))];
+  side.innerHTML = `<span class="chipk">MODEL TABLE</span><h2>${esc(tn)}</h2><div class="muted">in <a href="#" data-d="${m}">${esc(md.n)}</a></div>
+    <div class="kv" style="margin-top:8px"><div>Fed by</div><div>${tb.calc ? "calculated in the model (no source)" : `<a href="#" data-d="${tb.src}">${esc(byId[tb.src].n)}</a>`}</div>
+    <div>Refresh</div><div>with the model (${esc(F.find(f => f.id === (m === "m_sales" ? "F10" : "F11")).h2)})</div></div>
+    <h3>Columns</h3><div>${colsLinks(tb.cols.map(c => `${key}:${c}`))}</div>
+    <h3>Used by visuals (${usedBy.length})</h3>${usedBy.length ? `<ul>${usedBy.map(v => `<li><a href="#" data-col="${esc(v)}">${esc(colLabel(v, true))}</a></li>`).join("")}</ul>` : "<div class='muted'>none</div>"}`;
+  wire();
+}
+function columnsSection(d) {
+  if (d.lane === "report" && VIS[d.id]) return `<h3>Pages and visuals</h3><ul>${VIS[d.id].map(v => `<li><a href="#" data-col="${esc(`${d.id}|${v.p}|${v.v}`)}">${esc(v.p + " › " + v.v)}</a> <span class="muted">(${v.k}) · ${esc(v.f.map(f => colLabel(f)).join(", "))}</span></li>`).join("")}</ul>`;
+  if (d.lane === "semantic" && MT[d.id]) return `<h3>Tables</h3><ul>${MT[d.id].map(tb => `<li><b>${esc(tb.t)}</b> <span class="muted">${tb.calc ? "calculated" : "← " + esc(byId[tb.src].n)}</span><br>${colsLinks(tb.cols.map(c => `${d.id}/${tb.t}:${c}`))}</li>`).join("")}
+    <li><b>Measures</b><br>${colsLinks(MEAS[d.id].map(x => `${d.id}/[${x.n}]`))}</li></ul>`;
+  if (DCOLS[d.id]) return `<h3>Columns</h3><div>${colsLinks(DCOLS[d.id].map(c => `${d.id}:${c}`))}</div><div class="muted" style="font-size:11px">Click a column to trace it through the map.</div>`;
+  return "";
+}
+
+// ---- the pipeline tree (plan 6.1.3, 9.3)
+const pathHtml = id => pathOf(id).map(x => `<a href="#" data-p="${x}">${esc(NODE[x].n)}</a>${NODE[x].order && NODE[x].parent ? " " + CIRC[NODE[x].order] : ""}`).join(" <span class='muted'>›</span> ");
+const ICON = {bad: ["✕", "st-bad"], run: ["◐", "st-run"], skip: ["○", "st-warn"], ok: ["●", "st-ok"]};
+function treeHtml(id) {
+  const n = NODE[id], st = nodeStatus(id, ui.T), [ic, cl] = ICON[st], nds = datasetsOf(id).length;
+  const kids = n.kids.length ? `<ul>${n.kids.map(treeHtml).join("")}</ul>` : "";
+  return `<li><span class="node${ui.selP === id ? " on" : ""}" data-node="${id}" tabindex="0" role="button">
+    ${n.parent ? "" : `<i class="sw" style="background:${colorOf(id)}"></i>`}<span class="${cl}">${ic}</span>
+    ${n.order && n.parent ? CIRC[n.order] + " " : ""}${esc(n.n)} <span class="muted">· ${nds} dataset${nds === 1 ? "" : "s"}${st === "bad" ? " · failed" : st === "skip" ? " · blocked" : st === "run" ? " · running" : ""}</span></span>${kids}</li>`;
+}
+function sidePipes() {
+  const sel = ui.selP && NODE[ui.selP];
+  let head = `<h2>Pipelines</h2><div class="muted">Who calls whom, as of ${esc(fFull(ui.T))}. A parent shows the worst status of its children. Click a pipeline to light up the frames of every sub-pipeline under it, numbered in run order.</div>`;
+  if (sel) {
+    const leaves = leavesOf(ui.selP), ds = datasetsOf(ui.selP), st = nodeStatus(ui.selP, ui.T);
+    const trs = new Set(leafSteps(ui.selP).map(t => t.id)), day0 = Math.floor(ui.T / 1440) * 1440;
+    const inDay = d0 => RUNS.filter(r => trs.has(r.tr) && r.start >= d0 && r.start < d0 + 1440 && r.start <= ui.T);
+    const runs = inDay(day0).length ? inDay(day0) : inDay(day0 - 1440); // this business day's runs, else the day before
+    const t0 = runs.length ? Math.min(...runs.map(r => r.start)) : null, t1 = runs.length ? Math.max(...runs.map(r => Math.min(r.end, ui.T))) : null;
+    head += `<h3>Selected</h3><div>${pathHtml(ui.selP)}</div>
+      <div class="kv" style="margin-top:6px"><div>Status</div><div class="${ICON[st][1]}">${{bad: "failed", run: "running", skip: "blocked", ok: "ok"}[st]}</div>
+      ${sel.trig ? `<div>Trigger</div><div>${esc(sel.trig)}</div>` : ""}
+      <div>Sub-pipelines</div><div>${leaves.length} leaf frame${leaves.length === 1 ? "" : "s"} lit on the map</div>
+      ${t0 != null ? `<div>Runs</div><div>${fDay(t0)} ${fClock(t0)} → ${fClock(t1)} (${t1 - t0}m, first start to last end)</div>` : ""}</div>
+      <h3>Produces</h3><ul>${ds.map(d => `<li><a href="#" data-d="${d}">${esc(byId[d].n)}</a> <span class="muted">· via ${esc(NODE[writerOf(d).f].n)}</span></li>`).join("")}</ul>
+      <div class="actions"><button id="lensOff">Clear lens</button></div>`;
+  }
+  side.innerHTML = head + `<h3>Tree</h3><ul class="tree">${ROOTS.map(treeHtml).join("")}</ul>`;
+  wire();
+  side.querySelectorAll("[data-node]").forEach(x => { const go = () => { ui.selP = ui.selP === x.dataset.node ? null : x.dataset.node; render(); };
+    x.onclick = go; x.onkeydown = e => { if (e.key === "Enter") go(); }; });
+  const off = document.getElementById("lensOff"); if (off) off.onclick = () => { ui.selP = null; render(); };
+}
+
+// ---- alerts in the side panel (plan 7.5, 9.5)
+function draftText(a) {
+  const id = a.items[0].id, c = CM[id];
+  const reps = [...new Set(a.items.flatMap(x => [...lineage(x.id)]))].filter(r => byId[r].lane === "report" && !a.items.some(x => x.id === r)).map(r => byId[r].n + " (" + byId[r].aud + ")");
+  return [alertTitle(a), "When:   " + fFull(a.t),
+    a.kind !== "landed" ? "Cause:  " + causeText(a.cause) : null,
+    reps.length ? "Impact: " + reps.join(", ") : null,
+    "Owner:  " + c.owner + " · agreed: " + c.ref, "Why:    " + c.why,
+    "Link:   radar-flow.html#at=" + new Date(ORIGIN + a.t * 60000).toISOString().slice(0, 16) + "&d=" + id].filter(Boolean).join("\n");
+}
+function sideAlerts(sc) {
+  const list = alerts().filter(a => a.t <= ui.T && ui.T - a.t < 2 * 1440 && (!sc.all || a.items.some(x => sc.all.has(x.id))));
+  const open = list.filter(a => alertOpen(a, ui.T)).reverse(), closed = list.filter(a => !alertOpen(a, ui.T)).reverse();
+  const card = a => { const isOpen = alertOpen(a, ui.T), c = CM[a.items[0].id];
+    return `<div class="al ${a.kind === "missed" ? "missed" : a.kind === "landed" ? "landed" : ""}${isOpen ? "" : " closed"}">
+      <b>${esc(alertTitle(a))}</b>
+      <div class="muted">${fDay(a.t)} ${fClock(a.t)} · ${isOpen ? "open" : "closed"} · ${esc(c.tier)} · to ${esc([...new Set(a.items.map(x => CM[x.id].notify))].join(", "))}</div>
+      ${a.kind !== "landed" ? `<div class="muted">Cause: ${esc(causeText(a.cause))}</div>` : ""}
+      ${a.items.length > 1 ? `<div class="muted">${a.items.map(x => `${esc(byId[x.id].n)} from ${fClock(x.t)}`).join(" · ")}</div>` : ""}
+      <div class="muted" style="margin-top:3px"><a href="#" data-d="${a.items[0].id}">show on map</a> · <a href="#" data-j2="${a.t}">go to ${fClock(a.t)}</a> · <a href="#" data-draft="${a.n}">draft message</a></div>
+      <div id="draft${a.n}"></div></div>`; };
+  side.innerHTML = `<h2>🔔 Alerts</h2>
+    <div class="muted">as of ${esc(fFull(ui.T))}${ui.group !== "all" ? " · group " + esc(GROUPS[ui.group].name) : ""}. Alerts come from commitments, not from every failure, and one cause gives one alert.</div>
+    <h3>Open (${open.length})</h3>${open.map(card).join("") || "<div class='muted'>none</div>"}
+    <h3>Earlier, last 2 days (${closed.length})</h3>${closed.map(card).join("") || "<div class='muted'>none</div>"}`;
+  wire();
+  side.querySelectorAll("a[data-draft]").forEach(x => x.onclick = e => { e.preventDefault(); const a = alerts().find(v => v.n === +x.dataset.draft);
+    document.getElementById("draft" + a.n).innerHTML = `<pre class="draft">${esc(draftText(a))}</pre><div class="muted" style="font-size:11px">Sending is a separate step: you review it and press Send (OR Tech rule, plan 10.8). Mockup: nothing is sent.</div>`; });
+}
+
+function sideT(t) {
+  const cs = chipState(t, ui.T), f = frameOf(t), r = cs.run;
+  const st = cs.st === "bad" ? ["failed", "st-bad"] : cs.st === "skip" ? ["not run · " + r.cat, "st-warn"] : cs.st === "run" ? ["running", "st-run"] : ["ok", "st-ok"];
+  side.innerHTML = `
+    <span class="chipk">${esc(t.kind.toUpperCase())}</span>
+    <h2>${esc(t.kind === "copy" ? t.act : t.n)}</h2>
+    <div class="${st[1]}">${esc(st[0])}</div>
+    <div class="muted" style="font-size:11px">as of ${esc(fFull(ui.T))}</div>
+    ${cs.st === "bad" ? `<div class="err">${esc(r.err)}</div>` : ""}
+    <h3>Moves</h3>
+    <ul>${t.in.map(i => `<li>from <a href="#" data-d="${i}">${esc(byId[i].n)}</a></li>`).join("")}${t.out.map(o => `<li>to <a href="#" data-d="${o}">${esc(byId[o].n)}</a></li>`).join("")}</ul>
+    <h3>Run by</h3>
+    <div class="kv"><div>Path</div><div>${pathHtml(f.id)}</div><div>Container</div><div>${esc(f.h)}</div><div>Schedule</div><div>${esc(f.h2)}</div><div>Step</div><div>${esc(t.act)}</div>
+      <div>Last run</div><div>${r ? fClock(r.start) + " → " + fClock(r.end) + " (" + (r.end - r.start) + "m)" : "-"}</div></div>
+    ${cs.st === "bad" ? `<h3>Next step (runbook)</h3><div class="muted">${r.cat === "lease" ? "Break the lease on raw/payments/20261221.csv (preview first), then rerun PL_FINANCE_EXT." : "Find the duplicate OrderId in today's source batch, dedupe, then rerun PL_STAGE_ORDERS."}</div>
+      <div class="actions"><button>Open in ADF</button>${r.cat === "lease" ? "<button>Preview lease break</button>" : "<button>Check duplicates (counts)</button>"}<button>Ask Claude</button></div>` : ""}`;
+  wire();
+}
+
+function sideHome(sc) {
+  const g = GROUPS[ui.group];
+  side.innerHTML = `<h2>Flow map</h2>
+    <p class="muted">Boxes are <b>datasets</b>, arrows are the <b>steps</b> that move data, and frames are the <b>pipelines and jobs</b> that produce what is inside them.
+    The <b>time bar</b> shows everything as it was at any moment; the strip above the slider shows when things were broken.</p>
+    ${sc.all ? `<h3>Group: ${esc(g.name)}</h3><p class="muted">★ marks the ${g.seeds.length} dataset${g.seeds.length > 1 ? "s" : ""} the group lists. Everything else on the map is what they <b>depend on</b>, back to the sources: ${sc.all.size} datasets in all.</p>` : ""}
+    <h3>Try</h3><ul>
+    <li>Press <b>▶ play</b> to replay Monday morning from 03:30.</li>
+    <li>Pick group <a href="#" data-g="finance">Finance</a>: 3 members, plus the datasets they depend on.</li>
+    <li>Jump to <a href="#" data-j2="${M(2026,12,21,5,20)}">today 05:20</a> and click <a href="#" data-d="stg_orders">stg.Orders</a>.</li>
+    <li>Click <a href="#" data-d="raw_fx">raw/fx/</a> (hourly), <a href="#" data-d="raw_auth">raw/auth_events/</a> (5 min) or <a href="#" data-d="stg_budget">stg.Budget</a> (monthly) for their update history.</li>
+    <li>Click <a href="#" data-d="fact_pay">dw.FactPayments</a>: its <b>commitment</b> (due 06:30, critical), the on-time record, and <b>Edit</b>.</li>
+    <li>Click <a href="#" data-d="gold_c360">gold.customer_360</a>: no commitment yet; Radar <b>suggests</b> one from its history.</li>
+    <li>Open the <a href="#" data-alerts="1">🔔 alerts</a>, then press ▶ play from 03:30 and watch them appear on the time bar.</li>
+    <li>Open <a href="#" data-p="P_DAILY">Pipelines › PL_MASTER_DAILY</a>: the frames of all its sub-pipelines light up in run order. Click any frame header for its parents.</li>
+    <li>In <a href="#" data-d="m_sales">Sales model</a>, click a <b>table row</b> (Sales, Customer) or a column: the map traces that column; the <b>Columns</b> tab shows it column by column, from <a href="#" data-col="r_sales|Overview|Revenue by day">Revenue by day</a> back to the APIs.</li>
+    <li>Keys: <b>,</b> and <b>.</b> step to the previous or next update; Esc clears.</li></ul>
+    <h3>Legend</h3>
+    <div class="legend"><span><i></i>fresh</span><span><i class="wait"></i>waiting</span><span><i class="run"></i>writing</span><span><i class="warn"></i>late / stale / at risk</span><span><i class="bad"></i>failed / missing</span><span><i class="fr"></i>pipeline frame</span></div>
+    <p class="muted" style="font-size:12px"><b style="color:var(--ink)">by 06:30</b> on a box = a commitment (bold = critical). The coloured tab on a frame = its top-level pipeline; ① ② = run order in its parent. Marks above the time bar = alerts (amber at risk, red missed, green landed).</p>
+    <p class="muted" style="font-size:11px;margin-top:14px">Mockup · made-up names and events, no real data.</p>`;
+  wire();
+}
+
+function showTrace(d, S) {
+  const order = {failed:0, missing:0, breached:0, late:1, stale:2, risk:3, running:4, waiting:4, fresh:5, ok:5};
+  const chain = [d]; let c = d;
+  for (let i = 0; i < 10; i++) {
+    const w = T.find(t => t.out.includes(c.id)); if (!w) break;
+    c = w.in.map(id => byId[id]).sort((a, b) => order[S[a.id].st] - order[S[b.id].st])[0]; chain.unshift(c);
+  }
+  trace.innerHTML = `<b>Why is ${esc(d.n)} like this at ${fClock(ui.T)}?</b>&nbsp; ` + chain.map(x => {
+    const st = S[x.id].st, cls = ["failed", "missing", "breached", "missed"].includes(st) ? "bad" : ["fresh", "ok"].includes(st) ? "" : "warn";
+    return `<span class="t ${cls}">${esc(x.n)} <span class="muted">${esc(boxText(x, S[x.id], ui.T))}</span></span>`;
+  }).join('<span class="arrow">→</span>');
+  trace.style.display = "flex";
+}
+
+function wire() {
+  side.querySelectorAll("a[data-d]").forEach(a => a.onclick = e => { e.preventDefault(); ui.selT = ui.col = ui.selTab = null; ui.sel = a.dataset.d;
+    if (ui.view === "cols") { ui.view = "map"; svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`); } render(); });
+  side.querySelectorAll("a[data-col]").forEach(a => a.onclick = e => { e.preventDefault(); ui.sel = ui.selT = ui.selTab = ui.selP = null; ui.col = a.dataset.col; render(); });
+  side.querySelectorAll("a[data-t]").forEach(a => a.onclick = e => { e.preventDefault(); ui.sel = null; ui.selT = a.dataset.t; render(); });
+  side.querySelectorAll("a[data-g]").forEach(a => a.onclick = e => { e.preventDefault(); grp.value = ui.group = a.dataset.g; render(); });
+  side.querySelectorAll("a[data-j2]").forEach(a => a.onclick = e => { e.preventDefault(); stopPlay(); setT(+a.dataset.j2); });
+  side.querySelectorAll("a[data-p]").forEach(a => a.onclick = e => { e.preventDefault(); ui.sel = ui.selT = null; ui.selP = a.dataset.p; ui.panel = "pipes"; render(); });
+  side.querySelectorAll("a[data-alerts]").forEach(a => a.onclick = e => { e.preventDefault(); ui.sel = ui.selT = null; ui.panel = "alerts"; render(); });
+}
+
+// =============================== controls ====================================
+function renderTabs() {
+  const tabs = [["Today"], ["Flow map", "map"], ["Columns", "cols"], ["Timeline"], ["Reports"], ["History"]];
+  document.getElementById("tabs").innerHTML = tabs.map(([n, v]) => v === ui.view ? `<b>${n}</b>` : `<a href="#"${v ? ` data-view="${v}"` : ` title="not in this mockup"`}>${n}</a>`).join("");
+  document.querySelectorAll("#tabs a[data-view]").forEach(a => a.onclick = e => { e.preventDefault(); ui.view = a.dataset.view;
+    if (ui.view === "map") svg.setAttribute("viewBox", `0 0 ${WIDTH} ${HEIGHT}`); render(); });
+}
+const grp = document.getElementById("group");
+grp.innerHTML = Object.entries(GROUPS).map(([k, g]) => `<option value="${k}">${esc(g.name)}</option>`).join("");
+grp.onchange = () => { ui.group = grp.value; render(); };
+document.getElementById("down").onchange = e => { ui.down = e.target.checked; render(); };
+document.getElementById("frames").onchange = e => { ui.frames = e.target.value === "on"; render(); };
+document.getElementById("issues").onchange = e => { ui.issues = e.target.checked; render(); };
+document.getElementById("q").oninput = e => { const q = e.target.value.trim().toLowerCase(); const hit = q && D.find(d => d.n.toLowerCase().includes(q)); ui.selT = null; ui.sel = hit ? hit.id : null; render(); };
+document.getElementById("pipesBtn").onclick = () => { ui.sel = ui.selT = null; ui.panel = ui.panel === "pipes" ? null : "pipes"; if (!ui.panel) ui.selP = null; render(); };
+document.getElementById("theme").onclick = () => document.documentElement.classList.toggle("dark");
+if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
+svg.addEventListener("click", () => { if (ui.view === "cols") return; ui.sel = ui.selT = ui.selP = ui.col = ui.selTab = null; render(); });
+
+// Deep links: #at=2026-12-21T05:20  &d=<dataset>  &t=<step>  &g=<group>  &p=<pipeline>  &col=<column>  &tab=<model/table>  &view=cols  &alerts  &light  &dark  &play
+const hp = new URLSearchParams(location.hash.slice(1));
+if (hp.has("light")) document.documentElement.classList.remove("dark");
+if (hp.has("dark")) document.documentElement.classList.add("dark");
+if (GROUPS[hp.get("g")]) { ui.group = hp.get("g"); grp.value = ui.group; }
+if (hp.get("at")) { const [dd, tt] = hp.get("at").split("T"); const [y, mo, da] = dd.split("-").map(Number); ui.T = Math.min(NOW, M(y, mo, da) + hm(tt || "00:00")); ui.live = ui.T === NOW; }
+if (byId[hp.get("d")]) ui.sel = hp.get("d");
+if (tById[hp.get("t")]) ui.selT = hp.get("t");
+if (hp.has("alerts")) ui.panel = "alerts";
+if (NODE[hp.get("p")]) { ui.selP = hp.get("p"); ui.panel = "pipes"; }
+if (hp.get("col")) ui.col = hp.get("col");
+if (hp.get("tab")) ui.selTab = hp.get("tab");
+if (hp.get("view") === "cols") ui.view = "cols";
+render();
+if (hp.has("play")) playBtn.click();
+</script>
+</body>
+</html>
