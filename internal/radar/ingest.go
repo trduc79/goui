@@ -88,7 +88,9 @@ func IngestObserved(g *Graph, rows []MapRow, at time.Time) int {
 			// A node with no edge yet (a Power BI workspace, model or report).
 			n := Node{Key: from, Name: r.str("name"), Kind: r.str("type"), Src: src, Conf: conf}
 			if m := r.str("meta"); m != "" {
-				json.Unmarshal([]byte(m), &n.Meta)
+				if err := json.Unmarshal([]byte(m), &n.Meta); err != nil {
+					continue // a bad meta row is dropped, not half-ingested
+				}
 			}
 			g.UpsertNode(n, at)
 			used++

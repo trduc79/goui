@@ -41,6 +41,9 @@ type Alert struct {
 
 // Triage is the loop's state: the incidents, the commitments, the map (to know
 // what a failure affects) and the alert keys already raised in this process.
+//
+// It has no lock: the hub is its one owner and serializes access, exactly like
+// the Graph and the Store.
 type Triage struct {
 	Incidents   *Incidents
 	Commitments []Commit
@@ -93,8 +96,12 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 	inc, ok := t.Incidents.Get(id)
 	if !ok {
 		inc = Incident{ID: id, Day: day, State: IncOpen, First: at}
+	} else if inc.State == IncRecovered {
+		inc.State = IncOpen // it failed again: the incident is open again
 	}
-	inc.Last = now
+	if at.After(inc.Last) {
+		inc.Last = at
+	}
 	if p.Sig != "" {
 		inc.Sig = p.Sig
 	}
@@ -117,7 +124,7 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 	impact := 0.0
 	var alerts []Alert
 	for _, c := range t.Commitments {
-		if !affected[c.DS] {
+		if !affected[c.DS] || c.Tier == "watch" {
 			continue
 		}
 		impact += tierWeight(c.Tier)
@@ -128,6 +135,9 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 		}
 		if due, ok := c.DueOn(now, loc); ok && !now.Before(due.Add(grace)) {
 			kind = "missed"
+		}
+		if kind == "at-risk" && c.Tier != "critical" {
+			continue // at-risk interrupts only for critical promises (7.5)
 		}
 		period := c.requiredPeriod(now, loc)
 		key := c.ID + "|" + period + "|" + kind
