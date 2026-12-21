@@ -50,14 +50,15 @@ the data, not from the pipeline.
   sources.
 - Downstream: `radar_lineage {node, direction: "down"}` and `radar_impact` for
   the reports and commitments.
-- Show the confidence and source of an edge when the map says it (a `code` or
-  `ai` edge is weaker than `run`).
+- The lineage tool returns node keys; the dashboard shows each edge's source
+  and confidence, so say when a link is only a suggestion.
 
 ## Incident state
 
 `radar_ack`, `radar_note` and `radar_resolve` write only to Radar's incident
-log. Use them when the user asks to acknowledge, annotate or close an incident,
-and put the Jira key in `resolve` when there is one.
+log. When you can write, use them for acknowledge, annotate or close, and put
+the Jira key in `resolve` when there is one. They take the hub's lock: while
+`goui radar serve` is running they are refused, so say that instead of retrying.
 
 ## Drafts
 

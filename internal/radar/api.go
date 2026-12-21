@@ -52,8 +52,8 @@ func (a *API) Close() error { return a.store.Close() }
 // Store is the writer (for the command that serves the API).
 func (a *API) Store() *Store { return a.store }
 
-// Handler serves the API. With a token, every request must carry it in the
-// X-Radar-Token header or the token query parameter.
+// Handler serves the API. Every request must carry the token in the
+// X-Radar-Token header.
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/radar/health", a.health)
@@ -70,7 +70,7 @@ func (a *API) Handler() http.Handler {
 func (a *API) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := r.Header.Get("X-Radar-Token")
-		if a.token != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) != 1 {
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) != 1 {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -120,10 +120,7 @@ func (a *API) changeIncident(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "no incident %q", id)
 		return
 	}
-	who := body.Who
-	if who == "" {
-		who = userName()
-	}
+	who := userName()
 	next, err := Transition(cur, op, who, body.Text, body.Jira, time.Now())
 	if err != nil {
 		fail(w, http.StatusBadRequest, "%v", err)
@@ -254,16 +251,17 @@ func (a *API) putConfig(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old := configTargets()[r.PathValue("name")]()
-	_ = LoadConfig(path, old) // a missing or bad old file is not fatal
+	if err := LoadConfig(path, old); err != nil {
+		old = map[string]string{"unreadable": err.Error()}
+	}
 	if err := SaveConfig(path, v); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
 	if err := appendConfigChange(a.store.Dir(), userName(), r.PathValue("name"), body.Reason, body.Who, old, v); err != nil {
-		// The change is already on disk: say so instead of a 500 that would make
-		// the caller retry and audit it twice.
-		writeJSON(w, http.StatusOK, map[string]any{"saved": true, "value": v, "audit_error": err.Error()})
-		return
+		// The change is already on disk: warn in a header instead of a 500 that
+		// would make the caller retry and audit it twice.
+		w.Header().Set("X-Radar-Audit-Error", err.Error())
 	}
 	writeJSON(w, http.StatusOK, v)
 }

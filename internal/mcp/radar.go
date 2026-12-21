@@ -107,7 +107,11 @@ func radarTools() []tool {
 				if err != nil {
 					return nil, err
 				}
-				return inc.List(a.str("day")), nil
+				day := a.str("day")
+				if day == "" {
+					day = time.Now().Format("2006-01-02")
+				}
+				return inc.List(day), nil
 			},
 		},
 		{

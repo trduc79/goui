@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"goui/internal/appsnap"
-	"goui/internal/plugin"
 	"goui/internal/disktalk"
+	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/shellx"

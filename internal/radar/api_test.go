@@ -131,8 +131,20 @@ func TestAPI(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
-	if cur, ok := api.inc.Get("12"); !ok || len(cur.Notes) != 10 {
+	api.mu.Lock()
+	cur, ok := api.inc.Get("12")
+	api.mu.Unlock()
+	if !ok || len(cur.Notes) != 10 {
 		t.Errorf("concurrent notes: %+v", cur.Notes)
+	}
+	seen := map[string]bool{}
+	for _, n := range cur.Notes {
+		seen[n.Text] = true
+	}
+	for i := 0; i < 8; i++ {
+		if !seen[fmt.Sprintf("n%d", i)] {
+			t.Errorf("note n%d was lost", i)
+		}
 	}
 
 	// The incident changes are in the log, not only in memory.
