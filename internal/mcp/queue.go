@@ -227,7 +227,11 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 		Resources: resources,
 		Priority:  int(a.num("priority", 0)),
 	}
-	if batchArg != "" {
+	stream := a.boolean("stream")
+	switch {
+	case batchArg != "" && stream:
+		return jobs.Spec{}, errors.New("stream and batch_argument are mutually exclusive")
+	case batchArg != "":
 		schemaType, ok := argType(t, batchArg)
 		if !ok && len(t.InputSchema) > 0 {
 			return jobs.Spec{}, fmt.Errorf("tool %q has no argument %q", name, batchArg)
@@ -285,7 +289,15 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 				}
 			}
 		}
-	} else {
+	case stream:
+		if t.runInput == nil {
+			return jobs.Spec{}, fmt.Errorf("tool %q does not support streaming input", name)
+		}
+		spec.InputSafe = true
+		spec.Run = func(_ context.Context, in <-chan jobs.Input) (any, error) {
+			return t.runInput(jobArgs, in)
+		}
+	default:
 		spec.Run = func(context.Context, <-chan jobs.Input) (any, error) {
 			// Tool calls do not take a context: a cancelled running job stops
 			// being marked running only once the current call returns.
@@ -558,6 +570,7 @@ func queueTools(q *queueState) []tool {
 				"priority":       desc(pInt, "Higher runs first within a lane (FIFO on ties)."),
 				"batch_argument": desc(pStr, "Run the tool once per input line (sent with goui_queue_input), passing the line as this argument; makes the job input-safe. Batching over hwnd/control_hwnd/window requires explicit resources."),
 				"batch_end":      desc(pStr, `Input line that finishes the batch (default "END").`),
+				"stream":         desc(pBool, "Run the tool once and forward goui_queue_input lines to its stdin (only tools that support streaming, e.g. goui_remote_ps)."),
 			}, "tool"),
 			run: func(a args) (any, error) { return q.submit(a) },
 		},

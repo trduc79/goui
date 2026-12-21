@@ -632,3 +632,50 @@ func TestQueueBatchArgValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueStreamInput(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	reg := map[string]tool{
+		"streamy": {Name: "streamy",
+			run: func(args) (any, error) { return nil, errors.New("run must not be used for a stream job") },
+			runInput: func(_ args, in <-chan jobs.Input) (any, error) {
+				for v := range in {
+					mu.Lock()
+					got = append(got, v.Data)
+					mu.Unlock()
+				}
+				return "drained", nil
+			}},
+		"plain": {Name: "plain", run: func(args) (any, error) { return nil, nil }},
+	}
+	q := testQueue(t, 1, reg)
+	if _, err := q.submit(args{"tool": "plain", "stream": true}); err == nil {
+		t.Fatal("stream on a non-stream tool accepted")
+	}
+	if _, err := q.submit(args{"tool": "streamy", "stream": true, "batch_argument": "x"}); err == nil {
+		t.Fatal("stream with batch_argument accepted")
+	}
+	out, err := q.submit(args{"tool": "streamy", "stream": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := jobByID(t, q, out.(map[string]any)["job_id"].(uint64))
+	if err := j.SendInput("a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SendInput("b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.sched.Cancel(j.ID()); err != nil { // closes input; the job drains it and returns
+		t.Fatal(err)
+	}
+	if _, err := j.Wait(context.Background()); err == nil {
+		t.Fatal("expected cancellation error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("stream saw %v", got)
+	}
+}

@@ -4,7 +4,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,5 +128,93 @@ func TestHubInputBufferFull(t *testing.T) {
 	}
 	if rep := h.handleInput(hubRequest{Data: "overflow"}); rep.OK {
 		t.Fatal("overflow accepted")
+	}
+}
+
+func TestStdinIsPiped(t *testing.T) {
+	f, err := os.CreateTemp("", "goui-stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if !stdinIsPiped(f) { // a regular file is redirected input
+		t.Error("regular file should look piped")
+	}
+	dev, err := os.OpenFile("NUL", os.O_RDONLY, 0)
+	if err != nil {
+		t.Skipf("cannot open NUL: %v", err)
+	}
+	defer dev.Close()
+	if stdinIsPiped(dev) {
+		t.Error("console device should not look piped")
+	}
+}
+
+func TestStdinLines(t *testing.T) {
+	var got []string
+	for line := range stdinLines(strings.NewReader("a\nb\n")) {
+		got = append(got, line)
+	}
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("lines = %v", got)
+	}
+}
+
+func TestForwardInput(t *testing.T) {
+	lines := make(chan string, 3)
+	lines <- "a"
+	lines <- "b"
+	close(lines)
+	var got []string
+	forwardInput(context.Background(), lines, func(line string, eof bool) error {
+		if eof {
+			got = append(got, "EOF")
+		} else {
+			got = append(got, line)
+		}
+		return nil
+	})
+	want := []string{"a", "b", "EOF"}
+	if len(got) != len(want) {
+		t.Fatalf("sent = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sent = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestForwardInputStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	lines := make(chan string)
+	sent := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		forwardInput(ctx, lines, func(line string, _ bool) error { sent <- line; return nil })
+	}()
+	lines <- "x"
+	<-sent
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("forwarder ignored cancellation")
+	}
+}
+
+func TestForwardInputStopsOnSendError(t *testing.T) {
+	lines := make(chan string, 2)
+	lines <- "a"
+	lines <- "b"
+	calls := 0
+	forwardInput(context.Background(), lines, func(string, bool) error {
+		calls++
+		return errors.New("hub gone")
+	})
+	if calls != 1 {
+		t.Fatalf("kept sending after an error: %d calls", calls)
 	}
 }

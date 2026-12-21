@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/jobs"
 )
 
 const protocolVersion = "2025-06-18"
@@ -142,6 +143,9 @@ type tool struct {
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	run         func(a args) (any, error)
+	// runInput, when set, runs the tool once with a live input mailbox, for
+	// long jobs whose extra input (goui_queue_input) streams into it.
+	runInput func(a args, in <-chan jobs.Input) (any, error)
 }
 
 // ImageResult is returned by screenshot-like tools: a text metadata block plus

@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"goui/internal/jobs"
 )
 
 // The shell tools run goui's own "remote az|adf|sql|ps|job|ctx" commands with -json,
@@ -22,6 +25,13 @@ import (
 
 // runRemoteShell runs `goui remote <sub> -json <flags> -- <positional...>`.
 func runRemoteShell(sub string, flags, positional []string, secs int) (any, error) {
+	return runRemoteShellStream(sub, flags, positional, secs, nil)
+}
+
+// runRemoteShellStream is runRemoteShell with stdin: when in is non-nil the
+// child's stdin is fed from it and closed at the end, so `goui remote` can
+// forward the lines to the running command.
+func runRemoteShellStream(sub string, flags, positional []string, secs int, in <-chan jobs.Input) (any, error) {
 	secs = max(10, min(secs, 1800))
 	exe, err := os.Executable()
 	if err != nil {
@@ -36,7 +46,27 @@ func runRemoteShell(sub string, flags, positional []string, secs int) (any, erro
 	cmd := exec.CommandContext(ctx, exe, argv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
+	var runErr error
+	if in == nil {
+		runErr = cmd.Run()
+	} else {
+		stdin, perr := cmd.StdinPipe()
+		if perr != nil {
+			return nil, perr
+		}
+		if serr := cmd.Start(); serr != nil {
+			return nil, serr
+		}
+		go func() {
+			defer stdin.Close()
+			for v := range in {
+				if _, werr := io.WriteString(stdin, v.Data+"\n"); werr != nil {
+					return
+				}
+			}
+		}()
+		runErr = cmd.Wait()
+	}
 	out := bytes.TrimSpace(stdout.Bytes())
 	if runErr != nil {
 		msg := strings.TrimSpace(stderr.String())
@@ -83,6 +113,31 @@ func shellOptionFlags(a args) []string {
 }
 
 func shellSecs(a args) int { return int(a.num("timeout_seconds", 150)) }
+
+// psCall builds the flags of a goui_remote_ps call.
+func psCall(a args) ([]string, error) {
+	s := a.str("script")
+	if strings.TrimSpace(s) == "" {
+		return nil, fmt.Errorf("script: give the PowerShell script")
+	}
+	fl := shellOptionFlags(a)
+	if as := a.str("as"); as != "" {
+		fl = append(fl, "-as", as)
+	}
+	if m, ok := a["params"].(map[string]any); ok {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if v, ok := m[k].(string); ok {
+				fl = append(fl, "-p", k+"="+v)
+			}
+		}
+	}
+	return append(fl, "-c", s), nil
+}
 
 func remoteShellTools() []tool {
 	return []tool{
@@ -177,28 +232,18 @@ func remoteShellTools() []tool {
 				"as":     map[string]any{"type": "string", "enum": []string{"text", "table", "json"}, "description": "How output comes back (default text)."},
 			}), "script"),
 			run: func(a args) (any, error) {
-				s := a.str("script")
-				if strings.TrimSpace(s) == "" {
-					return nil, fmt.Errorf("script: give the PowerShell script")
+				fl, err := psCall(a)
+				if err != nil {
+					return nil, err
 				}
-				fl := shellOptionFlags(a)
-				if as := a.str("as"); as != "" {
-					fl = append(fl, "-as", as)
-				}
-				if m, ok := a["params"].(map[string]any); ok {
-					keys := make([]string, 0, len(m))
-					for k := range m {
-						keys = append(keys, k)
-					}
-					sort.Strings(keys)
-					for _, k := range keys {
-						if v, ok := m[k].(string); ok {
-							fl = append(fl, "-p", k+"="+v)
-						}
-					}
-				}
-				fl = append(fl, "-c", s)
 				return runRemoteShell("ps", fl, nil, shellSecs(a))
+			},
+			runInput: func(a args, in <-chan jobs.Input) (any, error) {
+				fl, err := psCall(a)
+				if err != nil {
+					return nil, err
+				}
+				return runRemoteShellStream("ps", fl, nil, shellSecs(a), in)
 			},
 		},
 		{

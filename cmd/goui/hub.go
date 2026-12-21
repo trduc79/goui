@@ -599,6 +599,29 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 		return err
 	}
 	req.Cmd, req.Auth, req.Op, req.Arg = "call", rdpbridge.LinkAuth(key), call.op, call.arg
+	// Piped stdin is forwarded to the running remote command as input
+	// requests; EOF is sent when stdin closes. The hub buffers lines that
+	// arrive before the command starts.
+	inCtx, inCancel := context.WithCancel(context.Background())
+	defer inCancel()
+	if stdinIsPiped(os.Stdin) {
+		auth := req.Auth
+		go forwardInput(inCtx, stdinLines(os.Stdin), func(line string, eof bool) error {
+			var err error
+			for attempt := 0; attempt < 5; attempt++ {
+				_, err = hubExchange(hubRequest{Cmd: "input", Auth: auth, Data: line, EOF: eof}, 10*time.Second)
+				if err == nil {
+					return nil
+				}
+				select {
+				case <-inCtx.Done():
+					return inCtx.Err()
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			return err
+		})
+	}
 	wait := time.Duration(req.TimeoutMs)*time.Millisecond + 30*time.Second
 	rep, err := hubExchange(req, wait)
 	if err != nil {
