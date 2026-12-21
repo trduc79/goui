@@ -593,7 +593,8 @@ func decodeCtx(b []byte) (string, error) {
 //	1 status [id]        2 probe
 //	3 export id fmt      4 resend id, ranges
 //	5 cancel id          6 resume id
-var diskSubs = []string{"", shellreq.DiskStatus, shellreq.DiskProbe, shellreq.DiskExport, shellreq.DiskResend, shellreq.DiskCancel, shellreq.DiskResume}
+//	7 ack id upto
+var diskSubs = []string{"", shellreq.DiskStatus, shellreq.DiskProbe, shellreq.DiskExport, shellreq.DiskResend, shellreq.DiskCancel, shellreq.DiskResume, shellreq.DiskAck}
 
 // chunkRange is one "a" or "a-b" item of a resend list.
 type chunkRange struct{ start, n int }
@@ -684,6 +685,12 @@ func encodeDisk(arg string) ([]byte, bool) {
 			b = binary.AppendUvarint(b, uint64(rg.start))
 			b = binary.AppendUvarint(b, uint64(rg.n))
 		}
+	case shellreq.DiskAck:
+		if a.ID == 0 || a.Chunks != "" || a.Fmt != "" || a.Upto < 0 {
+			return nil, false
+		}
+		b = binary.AppendUvarint(b, uint64(a.ID))
+		b = binary.AppendUvarint(b, uint64(a.Upto))
 	default: // cancel, resume
 		if a.ID == 0 || a.Chunks != "" || a.Fmt != "" {
 			return nil, false
@@ -693,8 +700,9 @@ func encodeDisk(arg string) ([]byte, bool) {
 	return b, true
 }
 
-// diskID reads a job number, bounded so the conversion cannot wrap.
-func (r *reader) diskID() int {
+// boundedInt reads a uvarint that has to fit an int32 (a job number or a chunk
+// index), so the conversion cannot wrap to a negative int.
+func (r *reader) boundedInt() int {
 	n := r.uvarint()
 	if n > 1<<31-1 {
 		r.fail()
@@ -712,17 +720,17 @@ func decodeDisk(b []byte) (string, error) {
 	a.Op = diskSubs[sub]
 	switch a.Op {
 	case shellreq.DiskStatus:
-		a.ID = r.diskID()
+		a.ID = r.boundedInt()
 	case shellreq.DiskProbe:
 	case shellreq.DiskExport:
-		a.ID = r.diskID()
+		a.ID = r.boundedInt()
 		c, _ := r.byte()
 		if int(c) >= len(diskFmts) {
 			r.fail()
 		}
 		a.Fmt = diskFmtFromCode(c)
 	case shellreq.DiskResend:
-		a.ID = r.diskID()
+		a.ID = r.boundedInt()
 		n := r.uvarint()
 		if n > maxChunkList {
 			return "", errTruncated
@@ -736,8 +744,11 @@ func decodeDisk(b []byte) (string, error) {
 			rs = append(rs, chunkRange{start: int(start), n: int(ln)})
 		}
 		a.Chunks = formatChunks(rs)
+	case shellreq.DiskAck:
+		a.ID = r.boundedInt()
+		a.Upto = r.boundedInt()
 	default:
-		a.ID = r.diskID()
+		a.ID = r.boundedInt()
 	}
 	if r.err != nil || len(r.b) != 0 {
 		return "", errTruncated

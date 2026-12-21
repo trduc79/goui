@@ -245,6 +245,56 @@ func TestWindowAndHostSilenceMakeATransferWait(t *testing.T) {
 	e.waitDone(3, 20*time.Second)
 }
 
+// An ack can also come over the screen link (disk ack): it moves the sending
+// window without waiting for the host's ack file.
+func TestLinkAckMovesTheWindow(t *testing.T) {
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Window = 8 << 10
+		c.Sizing = Sizing{Target: time.Second, Min: 4 << 10, Max: 4 << 10}
+	})
+	e.c.Close() // no ack file: only the link ack can move the window
+	e.h.Start()
+	if _, err := e.h.Export(Source{Job: 3, Family: "sql", Format: FmtCSV, Cols: []string{"id", "name", "hash"}, Rows: testRows(5000)}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if st, _ := e.h.Get(3); st.XS == XWaitHost {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the transfer never waited for the host")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	count := func() int {
+		f, _ := filepath.Glob(filepath.Join(e.share, e.ns, "out", "x*.gdk"))
+		return len(f)
+	}
+	e.h.mu.Lock()
+	last := -1
+	for i, c := range e.h.newestLocked(3).Chunks {
+		if c.State == CWritten || c.State == CAcked {
+			last = i
+		}
+	}
+	e.h.mu.Unlock()
+	if last < 0 {
+		t.Fatal("no chunk was written")
+	}
+	before := count()
+	if err := e.h.AckUpto(3, last); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for count() <= before {
+		if time.Now().After(deadline) {
+			t.Fatalf("the sender did not resume after the link ack (%d files before)", before)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestHelperRestartTurnsWritingBackToStaged(t *testing.T) {
 	e := newE2E(t, OSFS{}, nil)
 	tr, err := e.h.Export(Source{Job: 4, Family: "sql", Format: FmtCSV, Cols: []string{"id", "name", "hash"}, Rows: testRows(3000)})

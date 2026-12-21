@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -346,7 +347,7 @@ func copyResult(src, dst string, gunzip bool) error {
 func planDiskCall(args []string, c shellCLI) (remoteCall, error) {
 	render := diskRenderer(c)
 	if len(args) == 0 {
-		return remoteCall{}, errors.New("usage: goui remote disk status [job] | probe | resend <job> <chunks> | cancel <job> | resume <job>")
+		return remoteCall{}, errors.New("usage: goui remote disk status [job] | probe | export <job> [-fmt ...] | resend <job> <chunks> | cancel <job> | resume <job> | ack <job> <upto>")
 	}
 	req := shellreq.DiskReq{Op: args[0], Fmt: c.fmtName}
 	num := func(s string) (int, error) {
@@ -381,8 +382,20 @@ func planDiskCall(args []string, c shellCLI) (remoteCall, error) {
 			return remoteCall{}, fmt.Errorf("usage: goui remote disk %s <job>", req.Op)
 		}
 		req.ID, err = num(args[1])
+	case shellreq.DiskAck:
+		if len(args) != 3 {
+			return remoteCall{}, errors.New("usage: goui remote disk ack <job> <upto>")
+		}
+		if req.ID, err = num(args[1]); err == nil {
+			var n int
+			if n, err = strconv.Atoi(args[2]); err != nil || n < 0 {
+				err = fmt.Errorf("%q is not a chunk index", args[2])
+			} else {
+				req.Upto = n
+			}
+		}
 	default:
-		return remoteCall{}, fmt.Errorf("unknown disk command %q (status, probe, resend, cancel, resume)", req.Op)
+		return remoteCall{}, fmt.Errorf("unknown disk command %q (status, probe, export, resend, cancel, resume, ack)", req.Op)
 	}
 	if err != nil {
 		return remoteCall{}, err
