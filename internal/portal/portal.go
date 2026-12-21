@@ -8,6 +8,8 @@
 package portal
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -98,6 +100,33 @@ const (
 // ErrNotFound marks a source error for a missing resource: the handler answers
 // 404 instead of 400.
 var ErrNotFound = errors.New("not found")
+
+// TokenAuth wraps h and requires "Authorization: Bearer <token>" for every
+// request that changes something (anything but GET and HEAD); reads stay open,
+// so the page and status keep working without it. An empty (or blank) token
+// disables the check. The token is compared in constant time over its hash, so
+// its length does not leak either.
+func TokenAuth(token string, h http.Handler) http.Handler {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return h
+	}
+	want := sha256.Sum256([]byte(token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			h.ServeHTTP(w, r)
+			return
+		}
+		scheme, cred, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		got := sha256.Sum256([]byte(strings.TrimSpace(cred)))
+		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="goui portal"`)
+			writeError(w, http.StatusUnauthorized, errors.New("a valid bearer token is required for this action"))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
 
 // Register mounts the portal's JSON API on mux. The page itself is served by
 // New, or by the caller at "/" when it wants its own routes beside the API.

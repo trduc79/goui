@@ -518,8 +518,9 @@ and errors go to stderr, stdout is protocol-only.
 
 `goui mcp -portal localhost:8788` (or `GOUI_PORTAL_ADDR`) also serves the web
 portal beside the agent: the live job queue (watch, submit, cancel), status,
-plugins, logs and hub control. `goui dashboard` serves the same page as a
-standalone process. See [docs/portal.md](docs/portal.md).
+plugins, logs and hub control. `-token` (or `GOUI_PORTAL_TOKEN`) requires a
+bearer token for actions. `goui dashboard` serves the same page as a standalone
+process. See [docs/portal.md](docs/portal.md).
 
 ### OpenCode (configured in this repo)
 

@@ -371,6 +371,8 @@ type ServeOptions struct {
 	// PortalAddr, when set, serves the web portal on this address while the
 	// MCP server runs (for example "localhost:8788").
 	PortalAddr string
+	// Token, when set, is required as a bearer token for portal actions.
+	Token string
 	// PortalSources are extra portal data the caller provides (hub state,
 	// plugins, logs). The job endpoints always come from the live queue.
 	PortalSources portal.Sources

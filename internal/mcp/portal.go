@@ -60,13 +60,17 @@ func (q *queueState) portalSources(opts ServeOptions) portal.Sources {
 func (q *queueState) servePortal(opts ServeOptions) (func(), error) {
 	mux := portal.New(q.portalSources(opts))
 	if !portal.Loopback(opts.PortalAddr) {
-		fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", opts.PortalAddr)
+		if opts.Token == "" {
+			fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", opts.PortalAddr)
+		} else {
+			fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines; actions need the token, but reads are unauthenticated and the connection is plain HTTP\n", opts.PortalAddr)
+		}
 	}
 	ln, err := net.Listen("tcp", opts.PortalAddr)
 	if err != nil {
 		return nil, fmt.Errorf("portal: %w", err)
 	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: portal.TokenAuth(opts.Token, mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "goui portal: %v\n", err)
