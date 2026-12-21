@@ -237,6 +237,8 @@ func recipeList() []*recipe {
 			run: mapADF},
 		{Name: "map.observed", Doc: "resolved data edges from the window's activity runs, deduplicated: since=24h", Needs: factoryNeeds,
 			Params: []recipeParam{sinceParam()}, run: mapObserved},
+		{Name: "map.sql", Doc: "reads/writes edges of the procedures the pipelines call (sql.refs), one row per edge", Needs: factoryNeeds,
+			Params: sqlHostParams(), run: mapSQL},
 	}
 }
 
@@ -440,6 +442,9 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	}
 	if strings.HasPrefix(r.Name, "map.") && !s.cfg.Has("az") {
 		return nil, errors.New("the map recipes need the az family: start the helper with -shell az")
+	}
+	if r.Name == "map.sql" && !s.cfg.Has("sql") {
+		return nil, errors.New("map.sql needs the sql family too: start the helper with -shell az,sql")
 	}
 	if r.Write {
 		if !s.cfg.ADFWrite {
