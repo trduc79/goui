@@ -477,7 +477,9 @@ func TestDiskCompactFallsBack(t *testing.T) {
 		`{"op":"probe","id":1}`,
 		`{"op":"export","chunks":"1"}`,
 		`{"op":"export","fmt":"xml"}`,
-		`{"op":"resend","id":7,"chunks":"018"}`, // not canonical
+		`{"op":"resend","id":7,"chunks":"018"}`,        // not canonical
+		`{"op":"resend","id":7,"chunks":"16777216"}`,   // last index out of range
+		`{"op":"resend","id":7,"chunks":"0-16777216"}`, // same, as a range
 		`{"op":"resend","id":7,"chunks":"18, 20"}`,
 		`{"op":"resend","id":7,"chunks":"22-20"}`,
 		`{"op":"cancel"}`,
@@ -499,7 +501,8 @@ func TestDiskExpandRejectsGarbage(t *testing.T) {
 		{3, 7, 9},       // unknown fmt code
 		{4, 7, 1, 5},    // a range promises a length
 		{4, 7, 1, 5, 0}, // a zero length range
-		{2, 0},          // probe has no fields
+		{2, 0},                          // probe has no fields
+		{1, 0x80, 0x80, 0x80, 0x80, 0x10}, // a job number that would wrap
 	} {
 		if _, err := expandArg(ExecDisk, b); err == nil {
 			t.Errorf("expandArg accepted % x", b)

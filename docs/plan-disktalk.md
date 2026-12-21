@@ -608,12 +608,13 @@ checked, used only when shorter):
 ```
 ExecDisk:  sub byte (1 status, 2 probe, 3 export, 4 resend, 5 cancel, 6 resume, 7 ack, 8 pull) |
            [id uvarint] | sub-specific:
-             export: fmt byte (0 csv, 1 jsonl, 2 text)
+             export: fmt byte (0 none, 1 csv, 2 jsonl, 3 text)
              resend: count uvarint, then (start uvarint, len uvarint) ranges
              ack:    upto uvarint
              pull:   uid 8 bytes, sha256 prefix 8 bytes
-Opts byte: bit 0x80 (free today) = "extended options" byte follows:
-             bit0 to disk, bits1-2 fmt, others reserved
+Opts: the flags byte is full (0x80 is wait), so the as byte carries 0x40
+      "extended options byte follows" (with 0x80 changed); the byte follows the
+      options block: bit0 to disk, bits1-2 fmt, others reserved
 ```
 
 Sizes: `disk status 7` is 3 bytes. `job export 7` is 4 bytes. `sql -to disk`

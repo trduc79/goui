@@ -100,7 +100,8 @@ const (
 )
 
 // diskFmts are the export formats of the disk path. Append only: an entry's
-// position is its code (0 is no format, the helper's default).
+// position is its code (0 is no format, the helper's default). The extended
+// options byte holds the code in two bits, so at most four entries fit.
 var diskFmts = []string{"", "csv", "jsonl", "text"}
 
 func diskFmtCode(f string) (byte, bool) {
@@ -611,7 +612,8 @@ func parseChunks(s string) ([]chunkRange, bool) {
 		}
 		a, err1 := strconv.Atoi(lo)
 		b, err2 := strconv.Atoi(hi)
-		if err1 != nil || err2 != nil || a < 0 || b < a || b > 1<<24 {
+		// The decoder checks start+length <= 1<<24, so the last index is 1<<24-1.
+		if err1 != nil || err2 != nil || a < 0 || b < a || b >= 1<<24 {
 			return nil, false
 		}
 		out = append(out, chunkRange{start: a, n: b - a + 1})
@@ -691,6 +693,15 @@ func encodeDisk(arg string) ([]byte, bool) {
 	return b, true
 }
 
+// diskID reads a job number, bounded so the conversion cannot wrap.
+func (r *reader) diskID() int {
+	n := r.uvarint()
+	if n > 1<<31-1 {
+		r.fail()
+	}
+	return int(n)
+}
+
 func decodeDisk(b []byte) (string, error) {
 	r := reader{b: b}
 	sub, _ := r.byte()
@@ -701,17 +712,17 @@ func decodeDisk(b []byte) (string, error) {
 	a.Op = diskSubs[sub]
 	switch a.Op {
 	case shellreq.DiskStatus:
-		a.ID = int(r.uvarint())
+		a.ID = r.diskID()
 	case shellreq.DiskProbe:
 	case shellreq.DiskExport:
-		a.ID = int(r.uvarint())
+		a.ID = r.diskID()
 		c, _ := r.byte()
 		if int(c) >= len(diskFmts) {
 			r.fail()
 		}
 		a.Fmt = diskFmtFromCode(c)
 	case shellreq.DiskResend:
-		a.ID = int(r.uvarint())
+		a.ID = r.diskID()
 		n := r.uvarint()
 		if n > maxChunkList {
 			return "", errTruncated
@@ -726,7 +737,7 @@ func decodeDisk(b []byte) (string, error) {
 		}
 		a.Chunks = formatChunks(rs)
 	default:
-		a.ID = int(r.uvarint())
+		a.ID = r.diskID()
 	}
 	if r.err != nil || len(r.b) != 0 {
 		return "", errTruncated
