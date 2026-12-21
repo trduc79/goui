@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"goui/internal/audit"
 	"goui/internal/jobs"
 	"goui/internal/jobstore"
 )
@@ -397,6 +398,61 @@ func TestPluginCheckAndToggle(t *testing.T) {
 	mux.ServeHTTP(rr, req)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("foreign origin = %d", rr.Code)
+	}
+}
+
+func TestEveryMutationIsAudited(t *testing.T) {
+	var got []string
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Control: func(a string) (any, error) {
+			if a == "hub-stop" {
+				return "stopped", nil
+			}
+			return nil, errors.New("bad action")
+		},
+		Submit:    func(map[string]any) (any, error) { return map[string]any{"job_id": 1}, nil },
+		Cancel:    func(id uint64) (any, error) { return map[string]any{"job_id": id}, nil },
+		PluginSet: func(string, bool) error { return nil },
+		Audit:     func(e audit.Entry) { got = append(got, fmt.Sprintf("%s:%s:%s", e.Action, e.Target, e.Outcome)) },
+	})
+	postControl(mux, `{"action":"hub-stop"}`, nil)
+	postControl(mux, `{"action":"explode"}`, nil)
+	postJSON(mux, "/api/jobs", `{"tool":"echo"}`)
+	postJSON(mux, "/api/jobs/7/cancel", `{}`)
+	postJSON(mux, "/api/plugins/edge/disable", `{}`)
+	postJSON(mux, "/api/plugins/edge/enable", `{}`)
+	want := []string{
+		"hub-stop::ok",
+		"explode::bad action",
+		"job.submit:echo:ok",
+		"job.cancel:7:ok",
+		"plugin.disable:edge:ok",
+		"plugin.enable:edge:ok",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("audit = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("audit[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestAuditEndpoint(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{AuditLog: func(limit int) []audit.Entry {
+		if limit != 5 {
+			t.Errorf("limit = %d, want 5", limit)
+		}
+		return []audit.Entry{{Action: "hub-stop", Outcome: "ok"}}
+	}})
+	rr := do(mux, "GET", "/api/audit?limit=5", nil)
+	var es []audit.Entry
+	decode(t, rr, &es)
+	if len(es) != 1 || es[0].Action != "hub-stop" {
+		t.Fatalf("audit = %+v", es)
 	}
 }
 

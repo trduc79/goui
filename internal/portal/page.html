@@ -79,6 +79,7 @@
   <button data-tab="jobs">Jobs</button>
   <button data-tab="history">History</button>
   <button data-tab="plugins">Plugins</button>
+  <button data-tab="audit">Audit</button>
   <button data-tab="metrics">Metrics</button>
   <button data-tab="logs">Logs</button>
 </nav>
@@ -109,7 +110,7 @@ const dur = j => j.started && j.finished ? fmtDur(new Date(j.finished) - new Dat
 
 // mounted is the endpoint list from /api: the same page runs in the dashboard
 // and in the agent, which mount different sources.
-const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", metrics: "/api/metrics", logs: "/api/logs" };
+const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", audit: "/api/audit", metrics: "/api/metrics", logs: "/api/logs" };
 let mounted = new Set(), controlMsg = "";
 async function loadEndpoints() {
   try { mounted = new Set((await api("/api")).endpoints); } catch (e) { mounted = new Set(); }
@@ -227,6 +228,17 @@ async function pluginsView() {
   }).join("") + `</div>`;
 }
 
+async function auditView() {
+  const es = await api("/api/audit?limit=200");
+  const rows = es.slice().reverse().map(e => `<tr>
+    <td class="num">${esc(new Date(e.time).toLocaleString())}</td>
+    <td>${esc(e.remote || "")}</td>
+    <td>${esc(e.action)}</td>
+    <td>${esc(e.target || "")}</td>
+    <td class="wrap ${e.outcome && e.outcome !== "ok" ? "e" : ""}">${esc(e.outcome || "")}</td></tr>`);
+  return table(["time","from","action","target","outcome"], rows, "No portal actions recorded yet.");
+}
+
 const PHASES = [
   ["connect","Connect","host"], ["call.send","Send request","host"], ["call.wait","Wait result","host"], ["goodbye","Goodbye","host"],
   ["helper.task","Task","helper"], ["helper.render","Draw codes","helper"], ["helper.dwell","Code dwell","helper"]
@@ -287,7 +299,7 @@ async function logsView() {
     </div><pre>${esc(content)}</pre>`;
 }
 
-const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, metrics: metricsView, logs: logsView };
+const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, metrics: metricsView, logs: logsView };
 let tab = "overview", renderedTab = "", generation = 0;
 
 async function refresh() {

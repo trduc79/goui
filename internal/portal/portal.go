@@ -20,7 +20,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
+	"goui/internal/audit"
 	"goui/internal/jobstore"
 )
 
@@ -88,6 +90,10 @@ type Sources struct {
 	Submit func(args map[string]any) (any, error)
 	// Cancel stops one job.
 	Cancel func(id uint64) (any, error)
+	// Audit receives one entry for every mutation, after it is attempted.
+	Audit func(audit.Entry)
+	// AuditLog reports the newest recorded entries, oldest first.
+	AuditLog func(limit int) []audit.Entry
 }
 
 const (
@@ -170,6 +176,9 @@ func Register(mux *http.ServeMux, s Sources) {
 	}
 	if s.Cancel != nil {
 		mux.HandleFunc("POST /api/jobs/{id}/cancel", h.guarded(h.cancel))
+	}
+	if s.AuditLog != nil {
+		mux.HandleFunc("/api/audit", h.get(h.auditLog))
 	}
 }
 
@@ -260,6 +269,7 @@ func (h handler) routes(w http.ResponseWriter, r *http.Request) {
 	add(h.s.Metrics != nil, "/api/metrics")
 	add(h.s.Submit != nil, "POST /api/jobs")
 	add(h.s.Cancel != nil, "POST /api/jobs/{id}/cancel")
+	add(h.s.AuditLog != nil, "/api/audit")
 	if out == nil {
 		out = []string{}
 	}
@@ -307,11 +317,42 @@ func (h handler) pluginSet(enabled bool) http.HandlerFunc {
 			if errors.Is(err, ErrNotFound) {
 				code = http.StatusNotFound
 			}
+			h.record(r, pluginAction(enabled), name, err)
 			writeError(w, code, err)
 			return
 		}
+		h.record(r, pluginAction(enabled), name, nil)
 		writeJSON(w, map[string]any{"name": name, "enabled": enabled})
 	}
+}
+
+func pluginAction(enabled bool) string {
+	if enabled {
+		return "plugin.enable"
+	}
+	return "plugin.disable"
+}
+
+func (h handler) auditLog(w http.ResponseWriter, r *http.Request) {
+	limit := queryInt(r, "limit", 200, 1, 5000)
+	es := h.s.AuditLog(limit)
+	if es == nil {
+		es = []audit.Entry{}
+	}
+	writeJSON(w, es)
+}
+
+// record notes one mutation in the caller's audit log, if it has one. It never
+// fails the request.
+func (h handler) record(r *http.Request, action, target string, err error) {
+	if h.s.Audit == nil {
+		return
+	}
+	e := audit.Entry{Time: time.Now(), Remote: r.RemoteAddr, Action: action, Target: target, Outcome: "ok"}
+	if err != nil {
+		e.Outcome = err.Error()
+	}
+	h.s.Audit(e)
 }
 
 func (h handler) logs(w http.ResponseWriter, r *http.Request) {
@@ -346,6 +387,7 @@ func (h handler) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.s.Control(action)
+	h.record(r, action, "", err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -383,6 +425,8 @@ func (h handler) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.s.Submit(body)
+	target, _ := body["tool"].(string)
+	h.record(r, "job.submit", target, err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -397,6 +441,7 @@ func (h handler) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.s.Cancel(id)
+	h.record(r, "job.cancel", strconv.FormatUint(id, 10), err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return

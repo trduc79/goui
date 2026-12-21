@@ -32,6 +32,7 @@ provides them from the job store, plugin registry, hub and run records.
 | `GET /api/metrics` | the host/helper performance records |
 | `POST /api/jobs` | submit a tool call as a job (`tool`, `arguments`, `mode`, `resources`, ...) |
 | `POST /api/jobs/{id}/cancel` | cancel a queued or running job |
+| `GET /api/audit?limit=` | the newest recorded actions (time, remote, action, target, outcome) |
 
 `GET /` serves the page (`internal/portal/page.html`); it hides the tabs whose
 endpoints are not mounted, so the same page works in both places.
@@ -161,5 +162,6 @@ refuse a foreign `Origin`.
 5. Plugin management: enable/disable and checks are done; editing manifests
    and restarting a plugin's hub from the page are not.
 6. Radar, disk collector and session views.
-7. Auth and audit: an optional action token is done; per-user accounts, an
-   audit log and alerts are not.
+7. Auth and audit: an optional action token and an audit log of every
+   mutation (in `audit.jsonl`, shown in the Audit tab) are done; per-user
+   accounts and alerts are not.
