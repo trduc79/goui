@@ -86,6 +86,7 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const api = async path => { const r = await fetch(path, {cache:"no-store"}); if (!r.ok) throw new Error((await r.json().catch(()=>({error:r.statusText}))).error || r.statusText); return r.json(); };
 const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (ms/1000).toFixed(1)+" s" : Math.round(ms)+" ms";
+const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
 const ago = iso => { if (!iso) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
 const uptime = sec => { const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.round(sec%60)}s`; };
 const statePill = s => `<span class="state ${esc(s)}">${esc(s)}</span>`;
@@ -183,6 +184,10 @@ function metricCard(s) {
   if (lk && lk.n) h += `<div class="stat"><b>${fmtDur(lk.ms/lk.n)}</b><span>screen look avg (${lk.n})</span></div>`;
   if (rd && rd.n) h += `<div class="stat"><b>${fmtDur(rd.ms/rd.n)}</b><span>code read avg (${rd.n})</span></div>`;
   h += `</div>`;
+  if (sn.disk) {
+    const d = sn.disk;
+    h += `<div class="sub">disk ${esc(d.state||"?")}${d.kbs?` · ${d.kbs} KB/s`:""} · ${d.xfers} transfer${d.xfers==1?"":"s"} · ${d.chunks} chunks · ${bytes(d.bytes)}${d.stuck?` · ${d.stuck} stuck`:""}${d.err?` · ${esc(d.err)}`:""}</div>`;
+  }
   h += sn.hints && sn.hints.length ? `<div class="hints">${sn.hints.map(x=>`<div>• ${esc(x)}</div>`).join("")}</div>` : `<div class="ok">Nothing stands out.</div>`;
   const logs = (s.logs||[]).slice(-60).map(l => {
     const t = new Date(l.t).toLocaleTimeString(), m = esc(l.m);
