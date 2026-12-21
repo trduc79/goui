@@ -18,6 +18,7 @@ at the end.
 | `adf.deps`: static check activities, what they read, dependsOn order, `waitOnCompletion`; with a run, the Lookup row/columns and the Fail message | `internal/shellx/deps.go` | `deps_test.go` |
 | SQL triage: `sql.pk`, `sql.dups`, `sql.refs`, `sql.fresh`, `ssis.errors`, `ssis.recent` | `internal/shellx/sql_recipes.go` | `sql_recipes_test.go` |
 | Host storage: append-only monthly JSONL with torn-line recovery, gob snapshots + log tail, atomic JSON config with line-numbered errors and last-good fallback, one-writer hub lock | `internal/radar/store.go`, `snapshot.go`, `config.go`, `lock_windows.go` | `internal/radar/store_test.go` |
+| Cadence inference (5m, 1h, 1d with weekends, 1w, 1M with business day, in the business time zone across DST) and `overrides.json` rules that win over it | `internal/radar/cadence.go` | `internal/radar/cadence_test.go` |
 
 Everything is read-only and goes through the existing families, allowlists,
 guards and byte budgets. No new dependency was added.
@@ -59,15 +60,18 @@ guards and byte budgets. No new dependency was added.
    what the run saw, but mapping a control-table row or file path to the upstream
    pipeline (and that pipeline's status today) needs the Map (R3). The Fail
    dependency heuristic of `adf.why` applies here too.
-10. **The host store is the record layer only.** The graph store, the timing
-    model, cadence inference, the state engine and commitments (R3) are not on
-    top of it yet. The hub lock is `LockFileEx` on Windows (released by the
-    system on a crash) and `flock` elsewhere.
-11. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
+10. **The host store and cadence inference are in place.** The graph store,
+    timing model, state engine and commitments (R3) are not on top of them yet.
+    The hub lock is `LockFileEx` on Windows (released by the system on a crash)
+    and `flock` elsewhere.
+11. **Holidays are not in the business-day count yet.** `bday` counts Mon-Fri;
+    the holiday calendar (`holidays.json`) is a later step, and so is turning a
+    cadence into `late`/`missing` states at a time T.
+12. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
     `rules.json`: the recipes use the compiled-in defaults. The plan wants the
     file next to `goui.exe` (or a flag), which belongs with the helper flags in
     `cmd/goui/remote.go`.
-12. **Power BI, Databricks, blob, the watch, the map, the dashboard and the AI
+13. **Power BI, Databricks, blob, the watch, the map, the dashboard and the AI
     layer are not touched here.** They are R1's other families and R3-R6.
 
 ## Next steps, in the plan's order
