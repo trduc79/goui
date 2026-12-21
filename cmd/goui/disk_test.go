@@ -112,8 +112,14 @@ func TestJobWaitReplies(t *testing.T) {
 	if _, err := jobStillRunning([]byte("nope")); err == nil {
 		t.Error("bad JSON accepted")
 	}
+	if _, err := jobStillRunning([]byte(`{"job":7,"state":"dropped"}`)); err == nil {
+		t.Error("an unknown state was accepted")
+	}
 	if xs, e, err := transferState([]byte(`{"job":7,"xs":"send","xc":2,"err":"x"}`)); err != nil || xs != "send" || e != "x" {
 		t.Errorf("transfer state %q %q %v", xs, e, err)
+	}
+	if _, _, err := transferState([]byte(`{"job":7}`)); err == nil {
+		t.Error("a disk reply without xs was accepted")
 	}
 }
 

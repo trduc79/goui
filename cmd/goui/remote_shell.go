@@ -48,21 +48,22 @@ type shellCLI struct {
 	asCSV  bool
 	out    string
 
-	wait    int // seconds before the call becomes a job
-	where   []string
-	sort    string
-	from    int
-	sum     string
-	host    string // sql: server alias
-	db      string
-	timeout int    // sql: seconds
-	query   string // az
-	list    bool   // az: print the allowlist and stop
-	script  string // ps
-	file    string
-	as      string
-	params  []string
-	stream  bool // ps: serve stdin lines to the script (ExecPSStream)
+	wait     int // seconds before the call becomes a job
+	where    []string
+	sort     string
+	from     int
+	sum      string
+	host     string // sql: server alias
+	db       string
+	timeout  int    // sql: seconds
+	query    string // az
+	list     bool   // az: print the allowlist and stop
+	script   string // ps
+	file     string
+	as       string
+	params   []string
+	stream   bool   // ps: serve stdin lines to the script (ExecPSStream)
+	diskRecv string // job wait: the host's receive area
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.
@@ -462,6 +463,9 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.StringVar(&cli.fmtName, "fmt", "", "export format: csv (default for tables), jsonl or text")
 	}
 	if sub == "job" {
+		fs.StringVar(&cli.diskRecv, "disk-recv", "", "where received results are kept, for job wait (default %LOCALAPPDATA%\\goui\\disk\\recv)")
+	}
+	if sub == "job" {
 		fs.Func("where", "keep rows where column=value, column!=value, column~text, column>n or column<n; repeatable", func(v string) error {
 			cli.where = append(cli.where, v)
 			return nil
@@ -521,7 +525,7 @@ func cmdRemoteShell(sub string, args []string) error {
 	// where the result is. It is a loop of ordinary calls, not one request.
 	if sub == "job" && len(fs.Args()) > 0 && fs.Args()[0] == "wait" {
 		if len(fs.Args()) != 2 {
-			return errors.New("usage: goui remote job wait <id>")
+			return errors.New("usage: goui remote job [options] wait <id>  (options before wait)")
 		}
 		return waitJob(fs.Args()[1], cli, c)
 	}

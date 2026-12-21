@@ -527,8 +527,14 @@ func jobStillRunning(data []byte) (bool, error) {
 	if m["cols"] != nil || m["text"] != nil {
 		return false, nil
 	}
-	_, hasState := m["state"]
-	return hasState, nil
+	switch st, _ := m["state"].(string); st {
+	case "wait", "run":
+		return true, nil
+	case "":
+		return false, errors.New("job reply: no state and no result")
+	default:
+		return false, fmt.Errorf("job %v is %v", m["job"], st)
+	}
 }
 
 // transferState reads the state (and error) of a disk status reply.
@@ -538,8 +544,30 @@ func transferState(data []byte) (string, string, error) {
 		return "", "", fmt.Errorf("disk reply: %w", err)
 	}
 	xs, _ := m["xs"].(string)
+	if xs == "" {
+		return "", "", errors.New("disk reply: no transfer state (xs)")
+	}
 	e, _ := m["err"].(string)
 	return xs, e, nil
+}
+
+// transferProgress is the short progress text of a disk status reply.
+func transferProgress(data []byte) string {
+	var m map[string]any
+	if json.Unmarshal(data, &m) != nil {
+		return ""
+	}
+	s := ""
+	if xn, _ := m["xn"].(float64); xn > 0 {
+		s += fmt.Sprintf(", chunk %v/%v", m["xc"], m["xn"])
+	}
+	if k, _ := m["kbs"].(float64); k > 0 {
+		s += fmt.Sprintf(", %v KB/s", k)
+	}
+	if eta, _ := m["eta"].(float64); eta > 0 {
+		s += fmt.Sprintf(", about %ds left", int(eta))
+	}
+	return s
 }
 
 // waitJob follows a job over the screen link, then its disk transfer (when it
@@ -556,8 +584,8 @@ func waitJob(id string, cli shellCLI, c remoteConn) error {
 	var last remoteCall
 	var lastData []byte
 	for {
-		call, err := planShellCall("job", []string{"get", strconv.Itoa(n)},
-			shellCLI{wait: 100, maxBytes: cli.maxBytes, maxRows: cli.maxRows, asJSON: cli.asJSON})
+		cli.wait = 100
+		call, err := planShellCall("job", []string{"get", strconv.Itoa(n)}, cli)
 		if err != nil {
 			return err
 		}
@@ -574,7 +602,10 @@ func waitJob(id string, cli shellCLI, c remoteConn) error {
 			break
 		}
 	}
-	// The transfer goes on after the job: follow it too, when there is one.
+	// The transfer goes on after the job: follow it too, when there is one. The
+	// local receive area is read as well, so a finished result is found even
+	// when the helper has not seen the ack yet.
+	col := hostCollector(cli.diskRecv)
 	for {
 		call, err := planDiskCall([]string{"status", strconv.Itoa(n)}, shellCLI{})
 		if err != nil {
@@ -595,33 +626,56 @@ func waitJob(id string, cli shellCLI, c remoteConn) error {
 		}
 		switch xs {
 		case "done":
-			return printReceived(n)
+			return printReceived(n, col)
 		case "failed", "cancel", "expired":
 			return fmt.Errorf("the transfer of job %d is %s: %s", n, xs, xerr)
+		case "cut", "send", "waitHost", "sent":
+		default:
+			return fmt.Errorf("disk status of job %d: unknown state %q (did the helper restart?)", n, xs)
 		}
+		if col != nil {
+			if r, err := col.Find(strconv.Itoa(n)); err == nil && r.Done {
+				fmt.Println(r.Output)
+				return nil
+			}
+		}
+		fmt.Fprintf(os.Stderr, "job %d: %s%s\n", n, xs, transferProgress(data))
 		time.Sleep(3 * time.Second)
 	}
 }
 
-// printReceived prints the file the host collector made for a job.
-func printReceived(job int) error {
+// hostCollector opens the receive area for the local view (nil when it cannot).
+func hostCollector(recv string) *disktalk.Collector {
 	key, err := linkKey()
 	if err != nil {
-		return err
+		return nil
 	}
-	col, err := openCollector(key, "", "")
+	col, err := openCollector(key, "", recv)
 	if err != nil {
-		return err
+		return nil
 	}
-	r, err := col.Find(strconv.Itoa(job))
-	if err != nil {
-		return err
+	return col
+}
+
+// printReceived prints the file the host collector made for a job.
+func printReceived(job int, col *disktalk.Collector) error {
+	if col == nil {
+		return fmt.Errorf("job %d is done on the helper, but the receive area could not be opened (goui disk ls)", job)
 	}
-	if !r.Done {
-		return fmt.Errorf("the helper says job %d is done but the host has not finished it yet (goui disk ls)", job)
+	for i := 0; ; i++ {
+		r, err := col.Find(strconv.Itoa(job))
+		if err != nil {
+			return err
+		}
+		if r.Done {
+			fmt.Println(r.Output)
+			return nil
+		}
+		if i >= 10 {
+			return fmt.Errorf("the helper says job %d is done but the host has not finished it yet (goui disk ls)", job)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	fmt.Println(r.Output)
-	return nil
 }
 
 func num0(v any) int64 {
