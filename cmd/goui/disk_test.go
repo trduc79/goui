@@ -53,10 +53,14 @@ func TestDiskRawFlag(t *testing.T) {
 	var d diskFlags
 	fs := flag.NewFlagSet("t", flag.ContinueOnError)
 	d.register(fs)
+	var c shellx.Config
+	d.apply(&c)
+	if c.DiskRaw {
+		t.Error("raw is on by default")
+	}
 	if err := fs.Parse([]string{"-disk-raw"}); err != nil {
 		t.Fatal(err)
 	}
-	var c shellx.Config
 	d.apply(&c)
 	if !c.DiskRaw {
 		t.Error("-disk-raw did not reach the shell config")

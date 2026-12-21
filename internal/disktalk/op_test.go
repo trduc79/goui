@@ -3,6 +3,8 @@ package disktalk
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +24,11 @@ func TestParseRanges(t *testing.T) {
 	}
 }
 
-// The operator's -disk-raw is what the manifest records for a job export.
+// The operator's -disk-raw is what the transfer and its manifest record for a
+// job export.
 func TestJobExportRaw(t *testing.T) {
 	e := newE2E(t, OSFS{}, func(c *Config) { c.Raw = true })
+	e.c.Close() // no collector: the manifest stays on the share to be read
 	jobs := func(id int) (JobData, error) {
 		return JobData{Family: "sql", Cols: []string{"id"}, Rows: [][]any{{1}}}, nil
 	}
@@ -32,8 +36,37 @@ func TestJobExportRaw(t *testing.T) {
 	if _, err := e.h.Handler(jobs)(context.Background(), string(b)); err != nil {
 		t.Fatal(err)
 	}
-	if tr := e.h.newestOf(5); tr == nil || tr.Redact {
-		t.Errorf("-disk-raw: the export should say redact=false: %+v", tr)
+	tr := e.h.newestOf(5)
+	if tr == nil || tr.Redact {
+		t.Fatalf("-disk-raw: the export should say redact=false: %+v", tr)
+	}
+	e.h.Start()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		files, _ := filepath.Glob(filepath.Join(e.share, e.ns, "out", "*-man-*.gdk"))
+		if len(files) > 0 {
+			raw, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			xid, _ := ParseXID(tr.XID)
+			if _, pt, err := Open(e.keys.Transfer(xid), raw); err != nil {
+				t.Fatal(err)
+			} else {
+				var man map[string]any
+				if err := json.Unmarshal(pt, &man); err != nil {
+					t.Fatal(err)
+				}
+				if man["redact"] != false {
+					t.Errorf("the manifest says redact=%v", man["redact"])
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the manifest was never written")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

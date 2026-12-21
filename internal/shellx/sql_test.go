@@ -84,7 +84,7 @@ func TestDiskRawKeepsRepliesRedacted(t *testing.T) {
 	if strings.Contains(string(out), "alice@example.com") {
 		t.Errorf("a reply leaked the address: %s", out)
 	}
-	if !strings.Contains(string(out), "***@example.com") {
+	if !strings.Contains(string(out), "a***@example.com") {
 		t.Errorf("expected the masked address: %s", out)
 	}
 }
