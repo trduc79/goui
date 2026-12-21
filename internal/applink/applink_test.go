@@ -121,6 +121,33 @@ func TestValidateRejects(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsDuplicateThroughAlias(t *testing.T) {
+	_, err := New(
+		[]App{{Name: "x", Aliases: []string{"ex"}, Native: "X desktop"}},
+		[]Support{
+			sup("x", Native, CapRead, inputmode.Background, ""),
+			sup("EX", Native, CapRead, inputmode.Brief, ""),
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "duplicate support") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestMarkdownEscapesPipes(t *testing.T) {
+	r, err := New(
+		[]App{{Name: "x", Native: "X|desktop"}},
+		[]Support{sup("x", Native, CapRead, inputmode.Background, "a|b")},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := r.Matrix().Markdown()
+	if strings.Contains(md, "a|b") || !strings.Contains(md, "a/b") {
+		t.Errorf("markdown not escaped:\n%s", md)
+	}
+}
+
 func TestNewAcceptsConsistentTable(t *testing.T) {
 	r, err := New(
 		[]App{{Name: "x", Aliases: []string{"ex"}, Native: "X desktop", Web: "X web"}},

@@ -142,9 +142,17 @@ func (r *Registry) Plan(req Request) (Plan, error) {
 		}
 	}
 	for _, b := range backendOrder {
-		if !supported[b] {
-			p.Skipped = append(p.Skipped, Skip{Backend: b, Reason: "does not support " + capability})
+		if supported[b] {
+			continue
 		}
+		reason := "does not support " + capability
+		switch {
+		case b == Native && app.Native == "":
+			reason = "no native variant"
+		case b == Web && app.Web == "":
+			reason = "no web variant"
+		}
+		p.Skipped = append(p.Skipped, Skip{Backend: b, Reason: reason})
 	}
 	if len(p.Candidates) == 0 {
 		return p, fmt.Errorf("no backend for %s %s: %s", app.Name, capability, skipSummary(p.Skipped))
@@ -235,6 +243,8 @@ type RunResult struct {
 // Run plans req and executes the candidates in order. It falls back after an
 // error only for a non-mutating capability, unless FallbackOnError is set. A
 // backend without an executor is skipped. A canceled context always stops.
+// Fallback needs a second candidate, so set AllowFallback (or a preference
+// that leaves several) when the runner should try the other backend.
 func (r *Registry) Run(ctx context.Context, req Request, execs map[Backend]Executor) (RunResult, error) {
 	plan, err := r.Plan(req)
 	if err != nil {

@@ -44,6 +44,7 @@ func TestAppLinkToolErrors(t *testing.T) {
 	tl := appLinkTool()
 	for _, a := range []args{
 		{"app": "nope"},
+		{"mode": "background"},
 		{"app": "slack", "capability": "read", "mode": "loud"},
 		{"app": "slack", "capability": "read", "prefer": "cloud"},
 		{"app": "slack", "capability": "read", "unavailable": []any{"cloud"}},
@@ -51,5 +52,9 @@ func TestAppLinkToolErrors(t *testing.T) {
 		if _, err := tl.run(a); err == nil {
 			t.Errorf("run(%v) did not fail", a)
 		}
+	}
+	// An empty entry in unavailable means nothing, not an unknown backend.
+	if _, err := tl.run(args{"app": "slack", "capability": "read", "unavailable": []any{""}}); err != nil {
+		t.Errorf("empty unavailable entry: %v", err)
 	}
 }

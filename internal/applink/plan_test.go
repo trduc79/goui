@@ -219,12 +219,35 @@ func TestRunSkipsMissingExecutor(t *testing.T) {
 	execs := map[Backend]Executor{
 		Web: func(ctx context.Context, c Candidate) (any, error) { return "ok", nil },
 	}
-	res, err := r.Run(context.Background(), Request{App: "slack", Capability: CapRead, MaxMode: inputmode.Background}, execs)
+	// Both backends are candidates; native has no executor, so web runs.
+	res, err := r.Run(context.Background(), Request{App: "slack", Capability: CapRead, Prefer: Native, AllowFallback: true}, execs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Backend != Web {
+	if res.Backend != Web || len(res.Attempts) != 2 || res.Attempts[0].Skipped != "no executor" {
 		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestPlanNoVariantSkipReason(t *testing.T) {
+	r := Default()
+	p, err := r.Plan(Request{App: "powerbi", Capability: CapRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(skipSummary(p.Skipped), "native no native variant") {
+		t.Errorf("skipped = %+v", p.Skipped)
+	}
+	_, err = r.Plan(Request{App: "powerbi", Capability: CapRead, Prefer: Native})
+	if err == nil || !strings.Contains(err.Error(), "preferred backend native") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestActIsMutating(t *testing.T) {
+	s, ok := Default().Support("slack", Native, CapAct)
+	if !ok || !s.Mutating {
+		t.Fatalf("act = %+v, %v; want mutating", s, ok)
 	}
 }
 

@@ -119,12 +119,12 @@ var defaultSupports = []Support{
 	sup("slack", Native, CapSearch, inputmode.Brief, "UIA SetValue/Invoke in the search UI"),
 	sup("slack", Native, CapThreads, inputmode.Background, "Threads view read"),
 	sup("slack", Native, CapSnapshot, inputmode.Background, "raw UIA tree (appsnap)"),
-	sup("slack", Native, CapAct, inputmode.Brief, "UIA patterns; posted Win32 input where possible"),
+	mutating("slack", Native, CapAct, inputmode.Brief, "UIA patterns; posted Win32 input where possible"),
 	sup("slack", Web, CapList, inputmode.Background, "edgeai slack channels"),
 	sup("slack", Web, CapOpen, inputmode.Brief, "edgeai slack open brings the tab forward"),
 	sup("slack", Web, CapRead, inputmode.Background, "edgeai slack read over CDP"),
 	sup("slack", Web, CapSearch, inputmode.Background, "edgeai slack search/find over CDP"),
-	sup("slack", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("slack", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
 	mutating("slack", Web, CapSend, inputmode.Background, "click/type in the composer over CDP; the caller must confirm"),
 
 	// Teams.
@@ -134,12 +134,12 @@ var defaultSupports = []Support{
 	sup("teams", Native, CapRead, inputmode.Background, "UIA read of the open conversation"),
 	sup("teams", Native, CapSearch, inputmode.Background, "posted click/characters/Enter by default (auto mode)"),
 	sup("teams", Native, CapSnapshot, inputmode.Background, "raw UIA tree (appsnap)"),
-	sup("teams", Native, CapAct, inputmode.Brief, "UIA patterns; posted input to the web view"),
+	mutating("teams", Native, CapAct, inputmode.Brief, "UIA patterns; posted input to the web view"),
 	sup("teams", Web, CapList, inputmode.Background, "edgeai teams chats"),
 	sup("teams", Web, CapOpen, inputmode.Brief, "edgeai teams open brings the tab forward"),
 	sup("teams", Web, CapRead, inputmode.Background, "edgeai teams read over CDP"),
 	sup("teams", Web, CapSearch, inputmode.Background, "edgeai teams search/find over CDP"),
-	sup("teams", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("teams", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
 	mutating("teams", Web, CapSend, inputmode.Background, "click/type in the compose box over CDP; the caller must confirm"),
 
 	// Outlook (web only in this repository; the edge plugin calls it "mail").
@@ -147,27 +147,27 @@ var defaultSupports = []Support{
 	sup("outlook", Web, CapOpen, inputmode.Brief, "edgeai mail open brings the tab forward"),
 	sup("outlook", Web, CapRead, inputmode.Background, "edgeai mail read over CDP"),
 	sup("outlook", Web, CapSearch, inputmode.Background, "edgeai mail search over CDP"),
-	sup("outlook", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("outlook", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
 	mutating("outlook", Web, CapSend, inputmode.Background, "click/type in the compose window over CDP; the caller must confirm"),
 
 	// Power BI (web only).
 	sup("powerbi", Web, CapOpen, inputmode.Brief, "edgeai powerbi open brings the tab forward"),
 	sup("powerbi", Web, CapRead, inputmode.Background, "edgeai powerbi pages/read over CDP"),
 	sup("powerbi", Web, CapModel, inputmode.Background, "edgeai powerbi model/measures/lineage"),
-	sup("powerbi", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("powerbi", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
 
 	// OneNote (native only).
 	sup("onenote", Native, CapStatus, inputmode.Background, "UIA read"),
 	sup("onenote", Native, CapOpen, inputmode.Background, "UIA selection"),
 	sup("onenote", Native, CapRead, inputmode.Background, "UIA read"),
 	mutating("onenote", Native, CapWrite, inputmode.Background, "SetValue into the page; needs a [W] tab and caller confirmation"),
-	sup("onenote", Native, CapAct, inputmode.Brief, "UIA patterns; posted input where possible"),
+	mutating("onenote", Native, CapAct, inputmode.Brief, "UIA patterns; posted input where possible"),
 
 	// Azure Storage Explorer (native only).
 	sup("storageexplorer", Native, CapStatus, inputmode.Background, "UIA read"),
 	sup("storageexplorer", Native, CapList, inputmode.Background, "resource tree and blob grid"),
 	sup("storageexplorer", Native, CapOpen, inputmode.Background, "open-container reuses or opens a tab"),
-	sup("storageexplorer", Native, CapAct, inputmode.Background, "navigate/filter/sort through posted input"),
+	mutating("storageexplorer", Native, CapAct, inputmode.Background, "navigate/filter/sort through posted input"),
 	mutating("storageexplorer", Native, CapBreakLease, inputmode.Background, "needs confirm=true after the user agrees"),
 }
 

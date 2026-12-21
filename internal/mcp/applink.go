@@ -1,6 +1,10 @@
 package mcp
 
-import "goui/internal/applink"
+import (
+	"fmt"
+
+	"goui/internal/applink"
+)
 
 // appLinkTool exposes the native/web app link table and its planner. It is
 // read-only: it never starts an app, Edge or a remote session.
@@ -13,17 +17,19 @@ func appLinkTool() tool {
 			"Use it to decide whether to read Slack in the background through Edge (web) instead of the native app, or to fall back when one variant cannot do something. " +
 			"Read-only; takes no action and does not check whether an app is running (pass `unavailable` if you know it is not reachable).",
 		InputSchema: schema(map[string]any{
-			"app":               desc(pStr, "App name or alias, e.g. slack, teams, outlook or mail. Optional for the full table."),
-			"capability":        desc(pStr, "Plan this purpose, e.g. read, open, search, list, act, send, threads, snapshot. Omit for the table."),
-			"mode":              desc(pStr, "Maximum input mode allowed: background, brief or foreground (default: no limit)."),
-			"prefer":            desc(pStr, "Preferred backend: native or web."),
-			"fallback":          desc(pBool, "Keep the other backend as a fallback instead of only one candidate."),
-			"fallback_on_error": desc(pBool, "Also retry on another backend after a mutating capability failed (could repeat a side effect)."),
-			"unavailable":       map[string]any{"type": "array", "items": pStr, "description": "Backends that cannot be reached now, e.g. [\"web\"] when Edge or the remote session is not available."},
+			"app":         desc(pStr, "App name or alias, e.g. slack, teams, outlook or mail. Optional for the full table."),
+			"capability":  desc(pStr, "Plan this purpose, e.g. read, open, search, list, act, send, threads, snapshot. Omit for the table."),
+			"mode":        desc(pStr, "Maximum input mode allowed: background, brief or foreground (default: no limit)."),
+			"prefer":      desc(pStr, "Preferred backend: native or web."),
+			"fallback":    desc(pBool, "Keep the other backend as a fallback instead of only one candidate."),
+			"unavailable": map[string]any{"type": "array", "items": pStr, "description": "Backends that cannot be reached now, e.g. [\"web\"] when Edge or the remote session is not available."},
 		}),
 		run: func(a args) (any, error) {
 			reg := applink.Default()
 			if a.str("capability") == "" {
+				if a.str("mode") != "" || a.str("prefer") != "" || a.boolean("fallback") || len(a.strs("unavailable")) > 0 {
+					return nil, fmt.Errorf("mode, prefer, fallback and unavailable need capability")
+				}
 				m := reg.Matrix()
 				if name := a.str("app"); name != "" {
 					var err error
@@ -43,6 +49,9 @@ func appLinkTool() tool {
 			}
 			var unavailable []applink.Backend
 			for _, name := range a.strs("unavailable") {
+				if name == "" {
+					continue
+				}
 				b, err := applink.ParseBackend(name)
 				if err != nil {
 					return nil, err

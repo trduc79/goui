@@ -77,6 +77,8 @@ func TestAppLinkPlanJSONFallback(t *testing.T) {
 func TestAppLinkErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"-json", "-markdown"},
+		{"-mode", "background"},
+		{"-app", "slack", "-prefer", "native"},
 		{"-capability", "read", "-markdown"},
 		{"-capability", "read", "-mode", "loud"},
 		{"-capability", "read", "-prefer", "cloud"},

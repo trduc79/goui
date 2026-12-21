@@ -122,10 +122,10 @@ Native-only extras: Slack `status`, `threads`, `snapshot`; Teams `status`,
 `snapshot`; OneNote `act`; Storage Explorer `act`.
 Web-only extras: Slack `send`; Teams `send`; Outlook `send`; Power BI `act`.
 
-A `send` entry is marked `mutating`. So is `write` (OneNote) and `break-lease`
-(Storage Explorer). "Open" is treated as non-mutating even though navigating a
-sidebar can mark an item read; that is documented in the Slack/Teams README
-sections.
+A `send` entry is marked `mutating`. So are `act` (a click or typed key can
+submit a form), `write` (OneNote) and `break-lease` (Storage Explorer). "Open"
+is treated as non-mutating even though navigating a sidebar can mark an item
+read; that is documented in the Slack/Teams README sections.
 
 ## Planning rules
 
@@ -142,8 +142,9 @@ Request{App, Capability, Prefer, MaxMode, AllowFallback, FallbackOnError, Unavai
    remote session, app not running).
 4. If `MaxMode` is set, skip entries that need a more intrusive mode. Order is
    background < brief < foreground.
-5. If `AllowFallback` is false, keep at most one candidate: the preferred
-   backend if it survived, else the best remaining one.
+5. If `AllowFallback` is false, keep exactly one candidate: the best one. If a
+   preferred backend was given but did not survive the filters, return an
+   error instead of silently using the other backend.
 6. Order the candidates:
    - a preferred backend first,
    - then by mode (least intrusive first),
@@ -175,7 +176,9 @@ Examples:
 - If everything failed, return one error that includes each attempt.
 
 `FallbackOnError` is deliberately opt-in for mutating capabilities: retrying a
-half-done "send" on another backend could send twice.
+half-done "send" on another backend could send twice. A fallback needs a second
+candidate, so `Run` only tries the other backend when `AllowFallback` was set
+(or the request left several candidates through a preference).
 
 ## Integration
 
@@ -185,8 +188,8 @@ half-done "send" on another backend could send twice.
   - tests next to them.
 - CLI `goui applink`:
   - no `-capability`: the link matrix (text, `-json` or `-markdown`);
-  - `-app`, `-capability`, `-mode`, `-prefer`, `-fallback`,
-    `-fallback-on-error`, `-unavailable`: one plan;
+  - `-app`, `-capability`, `-mode`, `-prefer`, `-fallback`, `-unavailable`:
+    one plan (`-fallback-on-error` is a runner option, not a CLI flag);
   - read-only, never starts an app.
 - MCP `goui_app_link`: the same matrix or plan as structured JSON. Read-only.
 - Docs: this plan, `docs/README.md` index, README CLI/MCP tables.

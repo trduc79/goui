@@ -21,7 +21,6 @@ func runAppLink(args []string, w io.Writer) error {
 	maxMode := fs.String("mode", "", "maximum input mode allowed: background, brief or foreground")
 	prefer := fs.String("prefer", "", "preferred backend: native or web")
 	fallback := fs.Bool("fallback", false, "keep the other backend as a fallback")
-	fallbackOnError := fs.Bool("fallback-on-error", false, "fall back even after a mutating capability fails")
 	unavailable := fs.String("unavailable", "", "comma-separated backends that cannot be reached now (native,web)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	asMarkdown := fs.Bool("markdown", false, "print the link table as Markdown (no -capability)")
@@ -34,6 +33,9 @@ func runAppLink(args []string, w io.Writer) error {
 
 	reg := applink.Default()
 	if *capability == "" {
+		if *maxMode != "" || *prefer != "" || *fallback || *unavailable != "" {
+			return fmt.Errorf("-mode, -prefer, -fallback and -unavailable need -capability")
+		}
 		m := reg.Matrix()
 		if *app != "" {
 			var err error
@@ -75,13 +77,12 @@ func runAppLink(args []string, w io.Writer) error {
 		off = append(off, b)
 	}
 	plan, err := reg.Plan(applink.Request{
-		App:             *app,
-		Capability:      *capability,
-		Prefer:          pref,
-		MaxMode:         mode,
-		AllowFallback:   *fallback,
-		FallbackOnError: *fallbackOnError,
-		Unavailable:     off,
+		App:           *app,
+		Capability:    *capability,
+		Prefer:        pref,
+		MaxMode:       mode,
+		AllowFallback: *fallback,
+		Unavailable:   off,
 	})
 	if err != nil {
 		return err
