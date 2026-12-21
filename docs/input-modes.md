@@ -37,6 +37,10 @@ and not measured.
 | slack | open, read, open-thread, read-thread, scroll-thread, search, open-result, open-*-window | **brief** | UI Automation Invoke/Select/SetValue on an Electron window | code |
 | onenote | status, read | **background** | UI Automation reads | measured |
 | onenote | open, write | **background** | UI Automation selection and SetValue; write needs confirmation by the caller | code |
+| excel (native) | status, sheets, read, snapshot | **background** | UI Automation reads; Excel may be minimized and is restored without activation | code |
+| excel (native) | open sheet, select cell | **brief** | UI Automation SelectionItem on a tab or cell; Excel may activate briefly | code |
+| excel (web, edge plugin) | read, act | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
+| excel (web, edge plugin) | open | **brief** | brings the Excel tab to the front inside Edge | code |
 | storageexplorer | status, nodes, properties, blobs, select, open-container | **background** | UI Automation | code |
 | storageexplorer | navigate, tree, filter, sort, break-lease | **background** | posted mouse clicks, characters and keys to the window | code |
 | windowsapp | status, devices | **background** | UI Automation reads | code |

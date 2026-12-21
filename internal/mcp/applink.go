@@ -11,7 +11,7 @@ import (
 func appLinkTool() tool {
 	return tool{
 		Name: "goui_app_link",
-		Description: "Link the native desktop variant and the web variant (Edge through edgeai) of the same app (slack, teams, outlook, powerbi, onenote, storageexplorer). " +
+		Description: "Link the native desktop variant and the web variant (Edge through edgeai) of the same app (slack, teams, outlook, powerbi, excel, onenote, storageexplorer). " +
 			"Without `capability` it returns the table: which backend supports which capability and in which input mode (background, brief, foreground). " +
 			"With `capability` it returns a plan: the backends to try, in order, honoring `mode` (maximum allowed intrusiveness), `prefer`, `fallback` and `unavailable`. " +
 			"Use it to decide whether to read Slack in the background through Edge (web) instead of the native app, or to fall back when one variant cannot do something. " +

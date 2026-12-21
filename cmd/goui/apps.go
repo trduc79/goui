@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"goui/internal/appsnap"
+	"goui/internal/excel"
 	"goui/internal/onenote"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
@@ -17,6 +18,7 @@ var remoteApps = map[string]appsnap.Finder{
 	"teams":           teams.FindWindow,
 	"slack":           slack.FindWindow,
 	"onenote":         onenote.FindWindow,
+	"excel":           excel.FindWindow,
 	"storageexplorer": storageexplorer.FindWindow,
 }
 

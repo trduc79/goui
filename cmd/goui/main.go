@@ -24,6 +24,7 @@ import (
 	"goui/internal/automation"
 	"goui/internal/dotenv"
 	"goui/internal/edge"
+	"goui/internal/excel"
 	"goui/internal/mcp"
 	"goui/internal/onenote"
 	"goui/internal/remotedesktop"
@@ -169,6 +170,8 @@ AI / MCP:
                                select, properties, blobs, open-container,
                                navigate, tree, filter, sort, break-lease
   onenote <subcommand>         OneNote UIA actions: status, open, read, write
+  excel <subcommand>           Excel UIA actions: status, sheets, open, read,
+                               select, snapshot
 
 Other:
   version | --version          print version and commit
@@ -282,6 +285,8 @@ func run() error {
 		return cmdStorageExplorer(rest)
 	case "onenote":
 		return cmdOneNote(rest)
+	case "excel":
+		return cmdExcel(rest)
 	default:
 		return fmt.Errorf("unknown command %q (run 'goui help')", cmd)
 	}
@@ -511,6 +516,79 @@ func cmdOneNote(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown onenote subcommand %q", sub)
+	}
+}
+
+func cmdExcel(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui excel <status|sheets|open|read|select|snapshot> [options]")
+	}
+	var hwnd uint64
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("excel " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Excel top-level window handle")
+	var sheet, cellRange, address string
+	var limit, max int
+	fs.StringVar(&sheet, "sheet", "", "worksheet name (read opens it first)")
+	fs.StringVar(&cellRange, "range", "", "cell range to read, e.g. A1:C10")
+	fs.StringVar(&address, "cell", "", "cell address to select, e.g. B7")
+	fs.IntVar(&limit, "limit", 200, "maximum cells to read (0 = 200, cap 5000)")
+	fs.IntVar(&max, "max", 0, "maximum snapshot nodes (0 = all)")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	client, err := excel.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "sheets":
+		v, err := client.Sheets()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open":
+		if sheet == "" {
+			return errors.New("--sheet is required")
+		}
+		v, err := client.Open(sheet)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "read":
+		v, err := client.Read(sheet, cellRange, limit)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "select":
+		if address == "" {
+			return errors.New("--cell is required")
+		}
+		v, err := client.Select(address)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "snapshot":
+		v, err := client.Snapshot(max)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown excel subcommand %q", sub)
 	}
 }
 

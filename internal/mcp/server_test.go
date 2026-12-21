@@ -65,8 +65,8 @@ func TestServeProtocol(t *testing.T) {
 	}
 
 	tools, _ := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 96 {
-		t.Errorf("got %d tools, want 96", len(tools))
+	if len(tools) != 102 {
+		t.Errorf("got %d tools, want 102", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tv := range tools {
@@ -94,6 +94,11 @@ func TestServeProtocol(t *testing.T) {
 	for _, want := range []string{"goui_onenote_status", "goui_onenote_open", "goui_onenote_read", "goui_onenote_write"} {
 		if !names[want] {
 			t.Errorf("missing OneNote tool %s", want)
+		}
+	}
+	for _, want := range []string{"goui_excel_status", "goui_excel_sheets", "goui_excel_open", "goui_excel_read", "goui_excel_select", "goui_excel_snapshot"} {
+		if !names[want] {
+			t.Errorf("missing Excel tool %s", want)
 		}
 	}
 
