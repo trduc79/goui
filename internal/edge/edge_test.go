@@ -32,6 +32,8 @@ func TestBrowserWindowSelection(t *testing.T) {
 		{"Chrome_WidgetWin_0", true, "Bing", false},  // helper window
 		{"Chrome_WidgetWin_10", true, "Bing", false}, // not exactly _1
 		{"Chrome_WidgetWin_1", true, "DevTools - Bing", false},
+		{"Chrome_WidgetWin_1", true, "  devtools - page", false},
+		{"Chrome_WidgetWin_1", true, "DevTools - Chrome for Developers - Microsoft Edge", true}, // a page about DevTools
 		{"", true, "Bing", false},
 	}
 	for _, tt := range tests {
@@ -42,33 +44,42 @@ func TestBrowserWindowSelection(t *testing.T) {
 }
 
 func TestFilterWindows(t *testing.T) {
+	if got := filterWindows(nil); got == nil || len(got) != 0 {
+		t.Fatalf("empty input = %#v, want non-nil empty", got)
+	}
 	in := []appwin.Window{
-		{HWND: 1, Class: "Chrome_WidgetWin_1", Visible: true, Title: "Bing"},
+		{HWND: 1, Class: "Chrome_WidgetWin_1", Visible: true, Title: "Bing", PID: 1234},
 		{HWND: 2, Class: "Chrome_WidgetWin_1", Visible: false, Title: "Hidden"},
 		{HWND: 3, Class: "Chrome_WidgetWin_0", Visible: true},
 		{HWND: 4, Class: "Chrome_WidgetWin_1", Visible: true, Title: "DevTools - Bing"},
 		{HWND: 5, Class: "Chrome_WidgetWin_1", Visible: true, Title: "PWA"},
+		{HWND: 6, Class: "Chrome_WidgetWin_1", Visible: true, Title: "Docs"},
 	}
 	out := filterWindows(in)
-	if len(out) != 2 || out[0].HWND != 1 || out[1].HWND != 5 {
+	if len(out) != 3 || out[0].HWND != 1 || out[1].HWND != 5 || out[2].HWND != 6 {
 		t.Fatalf("filtered = %+v", out)
+	}
+	if got := filterWindows(in[1:4]); got == nil || len(got) != 0 {
+		t.Fatalf("all dropped = %#v, want non-nil empty", got)
 	}
 	b, err := json.Marshal(out[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"hwnd"`, `"title"`, `"class"`, `"exe"`, `"visible"`, `"minimized"`, `"foreground"`} {
+	for _, key := range []string{`"hwnd"`, `"title"`, `"class"`, `"exe"`, `"pid"`, `"visible"`, `"minimized"`, `"foreground"`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("JSON %s lacks %s", b, key)
 		}
 	}
 }
 
-// edgeRunning reports whether any msedge.exe top-level window exists.
+// edgeRunning reports whether a visible Edge browser window exists (not just
+// background msedge/webview2 processes).
 func edgeRunning() bool {
 	found := false
 	w32.EnumTopLevel(func(h uintptr) bool {
-		if strings.Contains(strings.ToLower(w32.ProcessName(w32.WindowPID(h))), "msedge") {
+		if strings.EqualFold(w32.ProcessName(w32.WindowPID(h)), "msedge.exe") &&
+			w32.IsWindowVisible(h) && strings.EqualFold(w32.ClassName(h), "Chrome_WidgetWin_1") {
 			found = true
 			return false
 		}

@@ -26,13 +26,19 @@ var browser = appwin.Match{
 
 // browserWindow reports whether a window is a usable Edge browser window:
 // visible, class Chrome_WidgetWin_1 exactly, and not the undocked DevTools
-// window (which is also a visible Chrome_WidgetWin_1). Extension popups and
-// PWA windows are Edge windows and are kept.
+// window. DevTools is only excluded when its title has no browser suffix
+// ("DevTools - <page>"), so a normal Edge window showing a page whose title
+// starts with "DevTools" is kept. Extension popups and PWA windows are Edge
+// windows and are kept too.
 func browserWindow(class string, visible bool, title string) bool {
 	if !visible || !strings.EqualFold(class, "Chrome_WidgetWin_1") {
 		return false
 	}
-	return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "devtools")
+	low := strings.ToLower(strings.TrimSpace(title))
+	if strings.HasPrefix(low, "devtools") && !strings.Contains(low, "microsoft edge") {
+		return false
+	}
+	return true
 }
 
 // filterWindows keeps the browser windows of in, preserving its order.

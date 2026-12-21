@@ -233,11 +233,13 @@ started manually; goui only finds running processes.
 ### Edge windows
 
 `goui edge windows` / `goui_edge_windows` list the local Edge browser windows
-(hwnd, title, class, exe, pid) best first, so parallel tasks can target
-separate windows with the generic window tools. Edge control through edgeai
-(`goui remote edge`) is separate: it targets a profile/tab over CDP, not an
-hwnd, and when Edge runs in a remote session this discovery lists nothing
-locally.
+(hwnd, title, class, exe, pid, visible, minimized, foreground) best first, so
+parallel tasks can target separate windows with the generic window tools. Only
+visible `Chrome_WidgetWin_1` windows are listed (the undocked DevTools window is
+excluded; extension popups and PWA windows are kept). Edge control through
+edgeai (`goui remote edge`) is separate: it targets a profile/tab over CDP, not
+an hwnd. Edge windows living in a remote session are not visible to this local
+enumeration.
 
 ### Windows App support
 
