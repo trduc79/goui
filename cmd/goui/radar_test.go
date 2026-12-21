@@ -25,4 +25,11 @@ func TestRadarPage(t *testing.T) {
 	if len(radarJS) == 0 || len(radarHTML) == 0 {
 		t.Error("the assets are not embedded")
 	}
+	// A hostile token cannot break out of the meta tag.
+	rec = httptest.NewRecorder()
+	radarPage(`"><script>alert(1)</script>`).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	hostile := rec.Body.String()
+	if strings.Contains(hostile, `content=""><script>`) || !strings.Contains(hostile, "&lt;script&gt;") {
+		t.Errorf("the token was not escaped: %s", hostile[:min(200, len(hostile))])
+	}
 }

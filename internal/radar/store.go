@@ -26,9 +26,10 @@ import (
 // Store is the one writer of a Radar folder. A second hub is refused by the
 // lock.
 type Store struct {
-	dir  string
-	lock *fileLock
-	mu   sync.Mutex
+	dir      string
+	lock     *fileLock
+	readOnly bool // a reader never truncates a torn line: the hub owns recovery
+	mu       sync.Mutex
 }
 
 // Pos names a place in a log: a file relative to the Radar folder and a byte
@@ -237,6 +238,10 @@ func (s *Store) replayFile(rel string, off int64, last bool, fn func([]byte) err
 			}
 			if !last {
 				return fmt.Errorf("%s: a partial line at %d in a file that is not the last", rel, pos)
+			}
+			if s.readOnly {
+				// The hub is probably writing it right now: skip it, never cut it.
+				return nil
 			}
 			return s.cutTorn(rel, pos, int64(len(line)))
 		}

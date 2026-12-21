@@ -1,7 +1,10 @@
 package radar
 
 import (
+	"bytes"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +31,9 @@ type API struct {
 
 // NewAPI takes the folder's lock and loads the incident set.
 func NewAPI(dir, token string) (*API, error) {
+	if token == "" {
+		return nil, errors.New("radar: the API needs a token")
+	}
 	st, err := Open(dir)
 	if err != nil {
 		return nil, err
@@ -63,7 +69,8 @@ func (a *API) Handler() http.Handler {
 
 func (a *API) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.token != "" && r.Header.Get("X-Radar-Token") != a.token && r.URL.Query().Get("token") != a.token {
+		tok := r.Header.Get("X-Radar-Token")
+		if a.token != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) != 1 {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -240,31 +247,50 @@ func (a *API) putConfig(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "value: %v", err)
 		return
 	}
-	old := configTargets()[r.PathValue("name")]()
-	_ = LoadConfig(path, old) // a missing or bad old file is not fatal
+	if err := validateConfigValue(r.PathValue("name"), v); err != nil {
+		fail(w, http.StatusBadRequest, "value: %v", err)
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	old := configTargets()[r.PathValue("name")]()
+	_ = LoadConfig(path, old) // a missing or bad old file is not fatal
 	if err := SaveConfig(path, v); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	who := body.Who
-	if who == "" {
-		who = userName()
-	}
-	if err := appendConfigChange(a.store.Dir(), who, r.PathValue("name"), body.Reason, old, v); err != nil {
+	if err := appendConfigChange(a.store.Dir(), userName(), r.PathValue("name"), body.Reason, body.Who, old, v); err != nil {
 		fail(w, http.StatusInternalServerError, "saved, but the audit trail failed: %v", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
 }
 
-// appendConfigChange adds one line to config/changes.jsonl: who, when, what,
-// before, after, why.
-func appendConfigChange(dir, who, name, reason string, before, after any) error {
+// validateConfigValue checks the typed value, not only that it is JSON.
+func validateConfigValue(name string, v any) error {
+	switch x := v.(type) {
+	case *CommitFile:
+		for _, c := range x.Commitments {
+			if err := c.Validate(); err != nil {
+				return err
+			}
+		}
+	case *Overrides:
+		return x.Validate()
+	}
+	return nil
+}
+
+// appendConfigChange adds one line to config/changes.jsonl: who really did it
+// (the Windows user), when, what, before, after, and why. A claim in the body is
+// kept apart as claimed_by.
+func appendConfigChange(dir, who, name, reason, claimed string, before, after any) error {
 	rec := map[string]any{
 		"who": who, "at": time.Now().UTC().Format(time.RFC3339), "file": name + ".json",
 		"reason": reason, "before": before, "after": after,
+	}
+	if claimed != "" && claimed != who {
+		rec["claimed_by"] = claimed
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
@@ -285,12 +311,22 @@ func appendConfigChange(dir, who, name, reason string, before, after any) error 
 	return cerr
 }
 
-// decodeBody reads one small JSON body.
+// decodeBody reads one small JSON body, and refuses trailing data.
 func decodeBody(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > 1<<20 {
+		return fmt.Errorf("the body is larger than 1 MB")
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("the body is not the expected JSON: %v", err)
+	}
+	if dec.More() {
+		return fmt.Errorf("unexpected data after the JSON body")
 	}
 	return nil
 }

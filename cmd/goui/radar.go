@@ -46,18 +46,30 @@ func cmdRadar(args []string) error {
 		}
 		*dir = filepath.Join(base, "goui", "radar")
 	}
-	if *token == "" {
-		*token = randomToken()
+	host, _, err := net.SplitHostPort(*addr)
+	if err != nil {
+		return fmt.Errorf("radar: %q is not host:port", *addr)
 	}
-	if host, _, err := net.SplitHostPort(*addr); err == nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+	default:
 		return fmt.Errorf("radar: listen on localhost only, not %q", host)
+	}
+	if *token == "" {
+		tok, err := randomToken()
+		if err != nil {
+			return err
+		}
+		*token = tok
 	}
 	api, err := radar.NewAPI(*dir, *token)
 	if err != nil {
 		return err
 	}
 	defer api.Close()
-	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute}
 	fmt.Printf("radar: serving %s on http://%s (token %s)\n", *dir, *addr, *token)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -70,10 +82,12 @@ func cmdRadar(args []string) error {
 	return srv.Close()
 }
 
-func randomToken() string {
+func randomToken() (string, error) {
 	b := make([]byte, 16)
-	rand.Read(b)
-	return hex.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("radar: no random source for the token: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // radarMux serves the API and the dashboard page on one localhost origin.

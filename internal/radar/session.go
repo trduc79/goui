@@ -11,7 +11,7 @@ import (
 // may be writing while an MCP tool or the dashboard reads. The logs are
 // append-only, so a reader never sees a half-written record as valid (the torn
 // last line is cut by Replay).
-func OpenRead(dir string) (*Store, error) { return &Store{dir: dir}, nil }
+func OpenRead(dir string) (*Store, error) { return &Store{dir: dir, readOnly: true}, nil }
 
 // Session is what a query tool needs: the map, the timing model and the config.
 type Session struct {

@@ -90,11 +90,15 @@ func TestAPI(t *testing.T) {
 		t.Errorf("get config = %s", body)
 	}
 	changes, _ := os.ReadFile(filepath.Join(dir, "config", "changes.jsonl"))
-	if !strings.Contains(string(changes), `"reason":"first"`) || !strings.Contains(string(changes), `"who":"me"`) {
+	if !strings.Contains(string(changes), `"reason":"first"`) || !strings.Contains(string(changes), `"claimed_by":"me"`) || !strings.Contains(string(changes), `"who":`) {
 		t.Errorf("audit = %s", changes)
 	}
 	if code, _ := req("POST", "/api/radar/config/commitments", `{"value":{}}`); code != 400 {
 		t.Errorf("without a reason = %d", code)
+	}
+	// The typed value is validated, not only the JSON.
+	if code, _ := req("POST", "/api/radar/config/commitments", `{"value":{"commitments":[{"id":"x","ds":"d"}]},"reason":"bad"}`); code != 400 {
+		t.Errorf("an invalid commitment = %d", code)
 	}
 	if code, _ := req("GET", "/api/radar/config/nope", ""); code != 404 {
 		t.Errorf("unknown config = %d", code)
