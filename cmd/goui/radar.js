@@ -26,7 +26,8 @@ function show(tab) {
 async function load(tab) {
   $("#status").textContent = "";
   if (tab === "today") {
-    const list = await api("/api/radar/incidents");
+    await loadIssues();
+    const list = incidents;
     $("#incidents").innerHTML = list.length
       ? list
           .map(
@@ -89,7 +90,82 @@ document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => show
 
 $("#mapNow").onclick = () => {
   $("#mapAt").value = "";
+  link();
+  if ($("#mapNode").value.trim()) $("#mapGo").click();
 };
+
+// ---- time travel: as-of value, stepping, play and the issues strip ----
+
+let playTimer = null;
+let incidents = [];
+
+const atDate = () => {
+  const v = $("#mapAt").value;
+  return v ? new Date(v) : new Date();
+};
+
+function setAt(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  $("#mapAt").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// link keeps the address bar shareable: ?tab=&node=&at=
+function link() {
+  const q = new URLSearchParams();
+  q.set("tab", document.querySelector("#tabs button.on").dataset.tab);
+  if ($("#mapNode").value.trim()) q.set("node", $("#mapNode").value.trim());
+  if ($("#mapAt").value) q.set("at", new Date($("#mapAt").value).toISOString());
+  history.replaceState(null, "", "?" + q.toString());
+}
+
+function shift(deltaMs) {
+  setAt(new Date(atDate().getTime() + deltaMs));
+  link();
+  if ($("#mapNode").value.trim()) $("#mapGo").click();
+}
+
+for (const [id, ms] of [["stepBack5", -5], ["stepBack60", -60], ["stepBackDay", -1440], ["stepFwd5", 5], ["stepFwd60", 60], ["stepFwdDay", 1440]]) {
+  $("#" + id).onclick = () => shift(ms * 60000);
+}
+
+$("#play").onclick = () => {
+  if (playTimer) {
+    clearInterval(playTimer);
+    playTimer = null;
+    $("#play").textContent = "▶ play";
+    return;
+  }
+  $("#play").textContent = "❚❚ pause";
+  playTimer = setInterval(() => shift(5 * 60000), 1000); // 1 s = 5 min
+};
+
+// loadIssues draws one mark per incident over the time it was open; a click
+// jumps the map to that moment.
+async function loadIssues() {
+  incidents = await api("/api/radar/incidents");
+  const strip = $("#issues");
+  strip.textContent = "";
+  if (!incidents.length) return;
+  const at = (i) => new Date(i.first);
+  const end = (i) => (new Date(i.last) > at(i) ? new Date(i.last) : new Date(at(i).getTime() + 300000));
+  const t0 = Math.min(...incidents.map((i) => at(i).getTime()));
+  const t1 = Math.max(...incidents.map((i) => end(i).getTime()), t0 + 3600000);
+  for (const inc of incidents) {
+    const mark = document.createElement("span");
+    mark.className = "mark" + (inc.state === "open" ? " bad" : "");
+    mark.style.left = ((at(inc).getTime() - t0) / (t1 - t0)) * 100 + "%";
+    mark.style.width = Math.max(0.5, ((end(inc).getTime() - at(inc).getTime()) / (t1 - t0)) * 100) + "%";
+    mark.title = `#${inc.id} ${inc.cat || ""} ${inc.state}`;
+    mark.onclick = () => {
+      setAt(at(inc));
+      if (inc.root) $("#mapNode").value = inc.root;
+      show("map");
+      link();
+      if ($("#mapNode").value.trim()) $("#mapGo").click();
+    };
+    strip.appendChild(mark);
+  }
+}
 
 $("#mapGo").onclick = async () => {
   const n = $("#mapNode").value.trim();
@@ -156,4 +232,14 @@ $("#etaGo").onclick = async () => {
   }
 };
 
-show("today");
+// boot restores a deep link: ?tab=&node=&at=
+(function boot() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("node")) $("#mapNode").value = q.get("node");
+  if (q.get("at")) {
+    const d = new Date(q.get("at"));
+    if (!isNaN(d)) setAt(d);
+  }
+  show(q.get("tab") || "today");
+  if ($("#mapNode").value.trim()) $("#mapGo").click();
+})();

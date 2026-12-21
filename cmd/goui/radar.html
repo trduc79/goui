@@ -21,6 +21,9 @@
   input { font:inherit; padding:6px 9px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
   .toolbar button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; }
   .asof { color:var(--muted); display:flex; gap:6px; align-items:center; }
+  .issues { position:relative; height:12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; margin-bottom:14px; overflow:hidden; }
+  .issues .mark { position:absolute; top:0; bottom:0; background:var(--warn); opacity:.8; cursor:pointer; }
+  .issues .mark.bad { background:var(--bad); }
   svg .box { fill:var(--card); stroke:var(--line); }
   svg .arrow { stroke:var(--muted); fill:none; color:var(--muted); }
   svg text { fill:var(--fg); font-size:12px; font-family:inherit; }
@@ -63,6 +66,16 @@
       <button id="mapGo">Show lineage</button>
       <button id="mapNow">Now</button>
     </div>
+    <div class="toolbar">
+      <button id="stepBack5">◀ 5m</button>
+      <button id="stepBack60">◀ 1h</button>
+      <button id="stepBackDay">◀ 1d</button>
+      <button id="play">▶ play</button>
+      <button id="stepFwd5">5m ▶</button>
+      <button id="stepFwd60">1h ▶</button>
+      <button id="stepFwdDay">1d ▶</button>
+    </div>
+    <div id="issues" class="issues" title="issues over time (click one to jump there)"></div>
     <div id="mapOut"></div>
   </section>
 
