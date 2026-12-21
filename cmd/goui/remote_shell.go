@@ -25,7 +25,7 @@ import (
 //	goui remote az [options] <az arguments>        e.g. datafactory pipeline list -g @rg --factory-name @df
 //	goui remote adf runs since=24h status=Failed   (recipes: adf -list)
 //	goui remote sql [-host rpt] "SELECT TOP 5 * FROM dbo.Txs"   |   sql tables orders   (read-only)
-//	goui remote job list | get [id] -wait 90 -where status=Failed -sort -start | cancel [id] | drop [id]
+//	goui remote job list | get [id] -wait 90 -where status=Failed -sort -start | wait <id> | cancel [id] | drop [id]
 //	goui remote ps [options] -c "<script>" | -f script.ps1 [-p name=value ...]
 //
 // Requests are kept as small as possible (the screen link is slow): "@rg" is a
@@ -517,6 +517,14 @@ func cmdRemoteShell(sub string, args []string) error {
 		return err
 	}
 	c.stopVK = stopVK
+	// goui remote job wait <id>: follow the job, then its transfer, then say
+	// where the result is. It is a loop of ordinary calls, not one request.
+	if sub == "job" && len(fs.Args()) > 0 && fs.Args()[0] == "wait" {
+		if len(fs.Args()) != 2 {
+			return errors.New("usage: goui remote job wait <id>")
+		}
+		return waitJob(fs.Args()[1], cli, c)
+	}
 	call, err := planShellCall(sub, fs.Args(), cli)
 	if err != nil {
 		return err

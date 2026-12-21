@@ -840,6 +840,20 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	return call.render(res, session)
 }
 
+// callRemoteData sends one planned call and returns the helper's reply instead of
+// printing it (a poll has no output of its own).
+func callRemoteData(call remoteCall, c remoteConn) ([]byte, error) {
+	var data []byte
+	call.render = func(b []byte, _ uintptr) error {
+		data = append([]byte(nil), b...)
+		return nil
+	}
+	if err := executeRemote(call, c); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // checkHelperOffers refuses a shell operation when the helper did not say it
 // serves them, before anything is typed for it.
 func checkHelperOffers(sess *rdpbridge.HostSession, op uint8) error {

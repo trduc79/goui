@@ -30,6 +30,7 @@ goui remote disk status [7]                      drive health and transfers (rat
 goui remote disk resend 7 18,20-22               write chunks again (a new attempt)
 goui remote disk cancel 7 | resume 7
 goui remote disk ack 7 12                        tell the helper chunks 0..12 arrived (frees its window now)
+goui remote job wait 7                           follow the job, then its transfer, and print the result path
 goui disk ls                                     what the host has received
 goui disk get 7 -o pay.csv                       copy the result (a name ending .gz stays compressed)
 goui disk drop 7

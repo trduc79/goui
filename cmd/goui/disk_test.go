@@ -93,6 +93,30 @@ func TestDiskStreamsAndYieldFlags(t *testing.T) {
 	}
 }
 
+// job wait tells a running job from a result, and reads a transfer's state.
+func TestJobWaitReplies(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		running bool
+	}{
+		{`{"job":7,"state":"run"}`, true},
+		{`{"job":7,"state":"wait","ms":10}`, true},
+		{`{"cols":["state"],"rows":[["run"]]}`, false}, // a result with a state column
+		{`{"text":"done"}`, false},
+	} {
+		got, err := jobStillRunning([]byte(tc.in))
+		if err != nil || got != tc.running {
+			t.Errorf("%s -> %v %v, want %v", tc.in, got, err, tc.running)
+		}
+	}
+	if _, err := jobStillRunning([]byte("nope")); err == nil {
+		t.Error("bad JSON accepted")
+	}
+	if xs, e, err := transferState([]byte(`{"job":7,"xs":"send","xc":2,"err":"x"}`)); err != nil || xs != "send" || e != "x" {
+		t.Errorf("transfer state %q %q %v", xs, e, err)
+	}
+}
+
 func TestSizeFlag(t *testing.T) {
 	for in, want := range map[string]int64{"256KB": 256 << 10, "16MB": 16 << 20, "2gb": 2 << 30, "32KB/s": 32 << 10, "100": 100} {
 		var s sizeFlag

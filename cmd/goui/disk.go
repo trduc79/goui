@@ -514,6 +514,116 @@ func diskRenderer(c shellCLI) func(res []byte, session uintptr) error {
 	}
 }
 
+// ---- following a job and its transfer ----
+
+// jobStillRunning says whether a job reply means "not finished yet" (the small
+// {"job":7,"state":"run"} reply) rather than a result (a table or text reply,
+// which may itself have a column named state).
+func jobStillRunning(data []byte) (bool, error) {
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		return false, fmt.Errorf("job reply: %w", err)
+	}
+	if m["cols"] != nil || m["text"] != nil {
+		return false, nil
+	}
+	_, hasState := m["state"]
+	return hasState, nil
+}
+
+// transferState reads the state (and error) of a disk status reply.
+func transferState(data []byte) (string, string, error) {
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		return "", "", fmt.Errorf("disk reply: %w", err)
+	}
+	xs, _ := m["xs"].(string)
+	e, _ := m["err"].(string)
+	return xs, e, nil
+}
+
+// waitJob follows a job over the screen link, then its disk transfer (when it
+// had one), and prints where the result was received. The job goes on if the
+// wait is stopped.
+func waitJob(id string, cli shellCLI, c remoteConn) error {
+	n, err := strconv.Atoi(strings.TrimPrefix(id, "#"))
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("%q is not a job number", id)
+	}
+	quiet := c
+	quiet.showStats = false
+	fmt.Fprintf(os.Stderr, "goui: waiting for job %d (Ctrl+C stops waiting; the job goes on)\n", n)
+	var last remoteCall
+	var lastData []byte
+	for {
+		call, err := planShellCall("job", []string{"get", strconv.Itoa(n)},
+			shellCLI{wait: 100, maxBytes: cli.maxBytes, maxRows: cli.maxRows, asJSON: cli.asJSON})
+		if err != nil {
+			return err
+		}
+		data, err := callRemoteData(call, quiet)
+		if err != nil {
+			return err
+		}
+		running, err := jobStillRunning(data)
+		if err != nil {
+			return err
+		}
+		if !running {
+			last, lastData = call, data
+			break
+		}
+	}
+	// The transfer goes on after the job: follow it too, when there is one.
+	for {
+		call, err := planDiskCall([]string{"status", strconv.Itoa(n)}, shellCLI{})
+		if err != nil {
+			return err
+		}
+		data, err := callRemoteData(call, quiet)
+		if err != nil {
+			// Not a disk result (or no disk path on the helper): print the job's
+			// own result as usual.
+			if strings.Contains(err.Error(), "no transfer") || strings.Contains(err.Error(), "does not serve the disk path") {
+				return last.render(lastData, 0)
+			}
+			return err
+		}
+		xs, xerr, err := transferState(data)
+		if err != nil {
+			return err
+		}
+		switch xs {
+		case "done":
+			return printReceived(n)
+		case "failed", "cancel", "expired":
+			return fmt.Errorf("the transfer of job %d is %s: %s", n, xs, xerr)
+		}
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// printReceived prints the file the host collector made for a job.
+func printReceived(job int) error {
+	key, err := linkKey()
+	if err != nil {
+		return err
+	}
+	col, err := openCollector(key, "", "")
+	if err != nil {
+		return err
+	}
+	r, err := col.Find(strconv.Itoa(job))
+	if err != nil {
+		return err
+	}
+	if !r.Done {
+		return fmt.Errorf("the helper says job %d is done but the host has not finished it yet (goui disk ls)", job)
+	}
+	fmt.Println(r.Output)
+	return nil
+}
+
 func num0(v any) int64 {
 	f, _ := v.(float64)
 	return int64(f)
