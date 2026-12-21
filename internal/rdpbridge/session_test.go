@@ -630,3 +630,59 @@ func TestCallWithInputStreamsInput(t *testing.T) {
 		t.Fatalf("nil input = %q, %v", data, err)
 	}
 }
+
+func TestSendInputToRunningCommand(t *testing.T) {
+	a, b, stop := NewLoopback(FaultConfig{})
+	defer stop()
+	la := NewLink(a, LinkOptions{Retransmit: 5 * time.Millisecond})
+	lb := NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond})
+	defer la.Close()
+	defer lb.Close()
+	hostPipe := NewMessagePipe(la, 64)
+	helperPipe := NewMessagePipe(lb, 64)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	exec := NewExecutor()
+	exec.RegisterStream(ExecType, func(_ context.Context, arg string, stdin <-chan string) ([]byte, error) {
+		var lines []string
+		for line := range stdin {
+			lines = append(lines, line)
+		}
+		return []byte(arg + ":" + strings.Join(lines, ",")), nil
+	})
+	sidOut := make(chan string, 1)
+	startHelper(ctx, helperPipe, exec, sidOut)
+	hs, err := HostConnect(ctx, hostPipe, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hs.Close()
+	<-sidOut
+
+	idOut := make(chan uint32, 1)
+	done := make(chan struct{})
+	var data []byte
+	var callErr error
+	go func() {
+		defer close(done)
+		r, err := hs.CallWithInputStream(ctx, ExecType, "arg", nil, func(id uint32) { idOut <- id })
+		callErr, data = err, r.Data
+	}()
+	id := <-idOut
+	for _, line := range []string{"x", "y"} {
+		if err := hs.SendInput(ctx, id, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := hs.SendInputEOF(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if callErr != nil {
+		t.Fatal(callErr)
+	}
+	if string(data) != "arg:x,y" {
+		t.Fatalf("data = %q", data)
+	}
+}

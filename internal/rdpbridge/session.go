@@ -713,6 +713,25 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 // The command's stdin is closed when input is closed or ctx is done. It returns
 // the command's Result, like Call. input may be nil for no stdin.
 func (s *HostSession) CallWithInput(ctx context.Context, op uint8, arg string, input <-chan string) (Result, error) {
+	return s.CallWithInputStream(ctx, op, arg, input, nil)
+}
+
+// SendInput delivers stdin data to a running stream command on the helper,
+// addressed by the exec id from CallWithInputStream's onStart.
+func (s *HostSession) SendInput(ctx context.Context, id uint32, data string) error {
+	return s.pipe.SendMessage(ctx, Pack(Input{ID: id, Data: data}.Encode()))
+}
+
+// SendInputEOF closes a running stream command's stdin.
+func (s *HostSession) SendInputEOF(ctx context.Context, id uint32) error {
+	return s.pipe.SendMessage(ctx, Pack(Input{ID: id, EOF: true}.Encode()))
+}
+
+// CallWithInputStream is CallWithInput with an onStart callback that receives
+// the exec id as soon as the command has been sent, so other goroutines can
+// address its stdin with SendInput/SendInputEOF. With onStart set and input nil,
+// stdin is left open for those calls (the caller must send EOF).
+func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg string, input <-chan string, onStart func(uint32)) (Result, error) {
 	if err := waitWhilePaused(ctx); err != nil {
 		return Result{}, err
 	}
@@ -742,9 +761,16 @@ func (s *HostSession) CallWithInput(ctx context.Context, op uint8, arg string, i
 	}
 	Stats.Since("call.send", t0)
 
+	if onStart != nil {
+		onStart(id)
+	}
+
 	if input == nil {
 		// No stdin at all: close it at once so a stream handler can finish.
-		_ = s.pipe.SendMessage(sctx, Pack(Input{ID: id, EOF: true}.Encode()))
+		// With onStart set the caller manages stdin itself (SendInput/EOF).
+		if onStart == nil {
+			_ = s.pipe.SendMessage(sctx, Pack(Input{ID: id, EOF: true}.Encode()))
+		}
 	} else {
 		ictx, icancel := context.WithCancel(ctx)
 		defer icancel()
