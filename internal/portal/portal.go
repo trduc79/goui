@@ -8,6 +8,7 @@
 package portal
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,9 @@ import (
 
 	"goui/internal/jobstore"
 )
+
+//go:embed page.html
+var pageHTML []byte
 
 // Status is the agent's overall state as the overview page shows it.
 type Status struct {
@@ -63,6 +67,10 @@ type Sources struct {
 	Control func(action string) (any, error)
 	// Metrics reports the performance records behind the metrics page.
 	Metrics func() any
+	// Submit starts a job from tool arguments and returns its id and state.
+	Submit func(args map[string]any) (any, error)
+	// Cancel stops one job.
+	Cancel func(id uint64) (any, error)
 }
 
 const (
@@ -72,8 +80,8 @@ const (
 	maxLimit     = 1000
 )
 
-// Register mounts the portal's API on mux. The page itself is served by the
-// caller at "/", so the API never swallows other routes.
+// Register mounts the portal's JSON API on mux. The page itself is served by
+// New, or by the caller at "/" when it wants its own routes beside the API.
 func Register(mux *http.ServeMux, s Sources) {
 	h := handler{s: s}
 	mux.HandleFunc("/api", h.routes)
@@ -98,6 +106,30 @@ func Register(mux *http.ServeMux, s Sources) {
 	if s.Metrics != nil {
 		mux.HandleFunc("/api/metrics", h.get(h.metrics))
 	}
+	if s.Submit != nil {
+		mux.HandleFunc("POST /api/jobs", h.guarded(h.submit))
+	}
+	if s.Cancel != nil {
+		mux.HandleFunc("POST /api/jobs/{id}/cancel", h.guarded(h.cancel))
+	}
+}
+
+// New returns the portal's full handler: the JSON API plus the page at "/".
+func New(s Sources) *http.ServeMux {
+	mux := http.NewServeMux()
+	Register(mux, s)
+	mux.HandleFunc("/", page)
+	return mux
+}
+
+func page(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(pageHTML)
 }
 
 type handler struct{ s Sources }
@@ -118,6 +150,22 @@ func (h handler) post(fn http.HandlerFunc) http.HandlerFunc {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		h.guarded(fn)(w, r)
+	}
+}
+
+// guarded refuses cross-site mutations: requiring a JSON content type forces a
+// preflight in a browser, and a foreign Origin is refused outright.
+func (h handler) guarded(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
+			writeError(w, http.StatusForbidden, errors.New("cross-origin requests are refused"))
 			return
 		}
 		fn(w, r)
@@ -142,6 +190,8 @@ func (h handler) routes(w http.ResponseWriter, r *http.Request) {
 	add(h.s.Logs != nil, "/api/logs")
 	add(h.s.Control != nil, "/api/control")
 	add(h.s.Metrics != nil, "/api/metrics")
+	add(h.s.Submit != nil, "POST /api/jobs")
+	add(h.s.Cancel != nil, "POST /api/jobs/{id}/cancel")
 	if out == nil {
 		out = []string{}
 	}
@@ -187,16 +237,6 @@ func (h handler) logs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) control(w http.ResponseWriter, r *http.Request) {
-	// A foreign page can post here with a simple request: require JSON (which
-	// forces a preflight) and refuse an Origin that is not this host.
-	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
-		return
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
-		writeError(w, http.StatusForbidden, errors.New("cross-origin control requests are refused"))
-		return
-	}
 	var req struct {
 		Action string `json:"action"`
 	}
@@ -220,6 +260,43 @@ func (h handler) control(w http.ResponseWriter, r *http.Request) {
 
 func (h handler) metrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.s.Metrics())
+}
+
+// pathID parses the job id from a "/api/jobs/{id}/..." route.
+func pathID(r *http.Request) (uint64, error) {
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("job id %q is not a number", r.PathValue("id"))
+	}
+	return id, nil
+}
+
+func (h handler) submit(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("body must be a JSON object: %w", err))
+		return
+	}
+	out, err := h.s.Submit(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+func (h handler) cancel(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	out, err := h.s.Cancel(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, out)
 }
 
 // sameOrigin reports whether origin names the host this request was sent to.

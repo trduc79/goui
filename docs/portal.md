@@ -28,6 +28,19 @@ provides them from the job store, plugin registry, hub and run records.
 | `GET /api/logs?source=&lines=` | hub / host / helper log tails |
 | `POST /api/control` | `hub-status`, `hub-start`, `hub-stop`, `hub-restart` |
 | `GET /api/metrics` | the host/helper performance records |
+| `POST /api/jobs` | submit a tool call as a job (`tool`, `arguments`, `mode`, `resources`, ...) |
+| `POST /api/jobs/{id}/cancel` | cancel a queued or running job |
+
+`GET /` serves the page (`internal/portal/page.html`); it hides the tabs whose
+endpoints are not mounted, so the same page works in both places.
+
+Two deployments share the code:
+
+- `goui dashboard` - a standalone portal process: status, the job store,
+  plugins, logs, hub control and performance records.
+- `goui mcp -portal <addr>` (or `GOUI_PORTAL_ADDR`) - the portal served by the
+  agent itself, with the live queue: submit, cancel, and running jobs, plus the
+  same status, plugins, logs and hub control.
 
 Supporting pieces:
 
@@ -45,8 +58,9 @@ writing the same folder would overwrite each other's snapshot and collide on
 ids; the history trim is also a read-modify-write that assumes one writer.
 Per-process snapshots and globally unique ids are the next step.
 
-The page (`cmd/goui/dashboard.html`) has tabs: Overview, Jobs, History,
-Plugins, Metrics, Logs.
+The page (`internal/portal/page.html`) has tabs: Overview, Jobs, History,
+Plugins, Metrics, Logs. Mutating endpoints require a JSON content type and
+refuse a foreign `Origin`.
 
 ## Feature map (what the hub can grow into)
 
@@ -124,12 +138,14 @@ Plugins, Metrics, Logs.
 
 ## Milestones
 
-1. Portal API + job store + scheduler events + tabs (this change).
-2. Agent status and in-process portal: serve the same API from the MCP
-   process so live jobs and control need no shared folder.
+1. Portal API + job store + scheduler events + tabs (done).
+2. In-process portal: `goui mcp -portal` serves the same API and page from the
+   MCP process (done).
 3. Several agents per store: per-process active snapshots, globally unique
    job ids, an inter-process lock for the history.
-4. Job actions: submit, cancel, drain, pause, input.
-5. Plugin actions and hub lifecycle with confirmation.
+4. Input for long jobs: a tool run interface that reads the job's input
+   channel, then the input endpoint and button.
+5. Plugin actions and hub lifecycle with confirmation (hub control is done;
+   plugin enable/disable and editing are not).
 6. Radar, disk collector and session views.
 7. Auth, audit log and alerts.

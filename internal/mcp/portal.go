@@ -1,0 +1,71 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"runtime"
+	"time"
+
+	"goui/internal/jobstore"
+	"goui/internal/portal"
+)
+
+// portalSources is the portal's view of this process: the caller's sources
+// (hub, plugins, logs) plus the live queue, which the page can submit to and
+// cancel from.
+func (q *queueState) portalSources(opts ServeOptions) portal.Sources {
+	s := opts.PortalSources
+	started := time.Now()
+	if s.Status == nil {
+		s.Status = func() portal.Status {
+			return portal.Status{
+				Version:   Version,
+				Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+				Started:   started.Format(time.RFC3339),
+				UptimeSec: time.Since(started).Seconds(),
+			}
+		}
+	}
+	s.Jobs = func() []jobstore.Record {
+		st := q.sched.Status()
+		var rs []jobstore.Record
+		for _, i := range st.Running {
+			rs = append(rs, recordFromInfo(i))
+		}
+		for _, i := range st.ForegroundQueued {
+			rs = append(rs, recordFromInfo(i))
+		}
+		for _, i := range st.BackgroundQueued {
+			rs = append(rs, recordFromInfo(i))
+		}
+		return rs
+	}
+	if q.store != nil {
+		s.History = func(limit int) []jobstore.Record {
+			rs, _ := q.store.History(limit)
+			return rs
+		}
+	}
+	s.Submit = func(a map[string]any) (any, error) { return q.submit(args(a)) }
+	s.Cancel = func(id uint64) (any, error) { return q.cancel(args{"job_id": float64(id)}) }
+	return s
+}
+
+// servePortal starts the web portal for this queue on opts.PortalAddr and
+// returns a function that stops it.
+func (q *queueState) servePortal(opts ServeOptions) (func(), error) {
+	mux := portal.New(q.portalSources(opts))
+	ln, err := net.Listen("tcp", opts.PortalAddr)
+	if err != nil {
+		return nil, fmt.Errorf("portal: %w", err)
+	}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}, nil
+}

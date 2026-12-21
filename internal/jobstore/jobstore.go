@@ -42,6 +42,7 @@ type Record struct {
 	Access    string     `json:"access,omitempty"`
 	Resources []string   `json:"resources,omitempty"`
 	Priority  int        `json:"priority,omitempty"`
+	InputSafe bool       `json:"input_safe,omitempty"`
 	State     jobs.State `json:"state"`
 	Enqueued  time.Time  `json:"enqueued,omitempty"`
 	Started   time.Time  `json:"started,omitempty"`

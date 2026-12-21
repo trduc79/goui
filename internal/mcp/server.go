@@ -20,6 +20,7 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/jobstore"
+	"goui/internal/portal"
 )
 
 const protocolVersion = "2025-06-18"
@@ -365,14 +366,37 @@ func jsonText(v any) string {
 	return strings.TrimRight(buf.String(), "\n")
 }
 
+// ServeOptions configures ServeWith.
+type ServeOptions struct {
+	// PortalAddr, when set, serves the web portal on this address while the
+	// MCP server runs (for example "localhost:8788").
+	PortalAddr string
+	// PortalSources are extra portal data the caller provides (hub state,
+	// plugins, logs). The job endpoints always come from the live queue.
+	PortalSources portal.Sources
+}
+
 // Serve runs the MCP server until stdin closes.
 func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
+	return ServeWith(e, in, out, ServeOptions{})
+}
+
+// ServeWith runs the MCP server until stdin closes, optionally serving the web
+// portal beside it.
+func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOptions) error {
 	ts := tools(e)
 	byName := map[string]tool{}
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
 	q := newQueueStateWithStore(byName, 4, jobstore.New(jobstore.DefaultDir()))
+	if opts.PortalAddr != "" {
+		stopPortal, err := q.servePortal(opts)
+		if err != nil {
+			return err
+		}
+		defer stopPortal()
+	}
 	qt := queueTools(q)
 	ts = append(ts, qt...)
 	for _, t := range qt {

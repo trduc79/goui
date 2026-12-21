@@ -77,6 +77,7 @@ func recordFromInfo(i jobs.JobInfo) jobstore.Record {
 		Access:    i.Access,
 		Resources: i.Resources,
 		Priority:  i.Priority,
+		InputSafe: i.InputSafe,
 		State:     i.State,
 		Enqueued:  parseRecordTime(i.Enqueued),
 		Started:   parseRecordTime(i.Started),

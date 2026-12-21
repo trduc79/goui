@@ -190,6 +190,71 @@ func TestControl(t *testing.T) {
 	}
 }
 
+func TestNewServesPage(t *testing.T) {
+	h := New(Sources{})
+	rr := do(h, "GET", "/", nil)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "goui portal") {
+		t.Fatalf("page = %d %q", rr.Code, rr.Body.String()[:60])
+	}
+	if rr := do(h, "GET", "/nope", nil); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown path = %d", rr.Code)
+	}
+}
+
+func postJSON(h http.Handler, target, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", target, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestSubmitAndCancel(t *testing.T) {
+	var submitted map[string]any
+	var canceled uint64
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Submit: func(a map[string]any) (any, error) {
+			submitted = a
+			if a["tool"] == "bad" {
+				return nil, errors.New("unknown tool")
+			}
+			return map[string]any{"job_id": 7, "state": "running"}, nil
+		},
+		Cancel: func(id uint64) (any, error) {
+			canceled = id
+			return map[string]any{"job_id": id}, nil
+		},
+	})
+	rr := postJSON(mux, "/api/jobs", `{"tool":"echo","arguments":{"x":1}}`)
+	if rr.Code != http.StatusOK || submitted["tool"] != "echo" {
+		t.Fatalf("submit = %d %+v", rr.Code, submitted)
+	}
+	var out map[string]any
+	decode(t, rr, &out)
+	if out["job_id"].(float64) != 7 {
+		t.Fatalf("submit reply = %+v", out)
+	}
+	if rr := postJSON(mux, "/api/jobs/42/cancel", `{}`); rr.Code != http.StatusOK || canceled != 42 {
+		t.Fatalf("cancel = %d, id %d", rr.Code, canceled)
+	}
+	if rr := postJSON(mux, "/api/jobs/abc/cancel", `{}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad id = %d", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/jobs", `{"tool":"bad"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("failed submit = %d", rr.Code)
+	}
+	// A mutation from a foreign page is refused.
+	req := httptest.NewRequest("POST", "/api/jobs", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://evil.example")
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin = %d", rr.Code)
+	}
+}
+
 func TestPluginsAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, Sources{
