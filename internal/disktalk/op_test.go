@@ -22,6 +22,21 @@ func TestParseRanges(t *testing.T) {
 	}
 }
 
+// The operator's -disk-raw is what the manifest records for a job export.
+func TestJobExportRaw(t *testing.T) {
+	e := newE2E(t, OSFS{}, func(c *Config) { c.Raw = true })
+	jobs := func(id int) (JobData, error) {
+		return JobData{Family: "sql", Cols: []string{"id"}, Rows: [][]any{{1}}}, nil
+	}
+	b, _ := json.Marshal(shellreq.DiskReq{Op: shellreq.DiskExport, ID: 5})
+	if _, err := e.h.Handler(jobs)(context.Background(), string(b)); err != nil {
+		t.Fatal(err)
+	}
+	if tr := e.h.newestOf(5); tr == nil || tr.Redact {
+		t.Errorf("-disk-raw: the export should say redact=false: %+v", tr)
+	}
+}
+
 func TestHandlerExportStatusAndControl(t *testing.T) {
 	e := newE2E(t, OSFS{}, nil)
 	jobs := func(id int) (JobData, error) {
@@ -51,6 +66,9 @@ func TestHandlerExportStatusAndControl(t *testing.T) {
 	m, err := call(shellreq.DiskReq{Op: shellreq.DiskExport, ID: 5})
 	if err != nil || m["xs"] != "send" || m["fmt"] != "csv" || m["rows"].(float64) != 500 {
 		t.Fatalf("export: %v %v", m, err)
+	}
+	if tr := e.h.newestOf(5); tr == nil || !tr.Redact {
+		t.Errorf("a job export should say redact=true: %+v", tr)
 	}
 	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskExport, ID: 6, Fmt: "csv"}); err == nil {
 		t.Error("a text job exported as csv")

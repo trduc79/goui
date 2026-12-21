@@ -254,8 +254,8 @@ func (s *Service) Describe() []string {
 	}
 	out = append(out, fmt.Sprintf("shell jobs: a call goes to the background after %v (at most %d at once, stopped after %v, kept %v)",
 		s.cfg.JobWait, s.cfg.Jobs, s.cfg.JobTimeout, s.cfg.JobKeep))
-	out = append(out, fmt.Sprintf("shell: reply budget %d bytes / %d rows, audit %s in %s, redact %v",
-		s.cfg.MaxBytes, s.cfg.MaxRows, s.cfg.Audit, s.cfg.Dir, s.cfg.Redact))
+	out = append(out, fmt.Sprintf("shell: reply budget %d bytes / %d rows, audit %s in %s, redact %v, disk raw %v",
+		s.cfg.MaxBytes, s.cfg.MaxRows, s.cfg.Audit, s.cfg.Dir, s.cfg.Redact, s.cfg.DiskRaw))
 	return out
 }
 

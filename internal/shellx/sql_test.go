@@ -73,6 +73,22 @@ var testHosts = map[string]SQLHost{
 	"dw":  {Server: "dw01", Auth: "sql", User: "reader", Password: "s3cret!"},
 }
 
+// -disk-raw is for disk exports only: a normal reply is still redacted.
+func TestDiskRawKeepsRepliesRedacted(t *testing.T) {
+	s := sqlSvc(t, testHosts, `{"cols":["email"],"rows":[["alice@example.com"]]}`, nil)
+	s.cfg.DiskRaw = true
+	out, err := s.SQL(context.Background(), sqlJSON(t, shellreq.SQLReq{Host: "rpt", Query: "SELECT email FROM t"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "alice@example.com") {
+		t.Errorf("a reply leaked the address: %s", out)
+	}
+	if !strings.Contains(string(out), "***@example.com") {
+		t.Errorf("expected the masked address: %s", out)
+	}
+}
+
 func TestSQLShapesAndRedacts(t *testing.T) {
 	var got sqlInput
 	s := sqlSvc(t, testHosts, `{"cols":["id","email","note","id"],"rows":[[1,"alice@example.com","x","2026-03-10T08:00:00"],[2,"bob@example.com",null,"2026-03-10T09:00:00"]],"more":true}`,

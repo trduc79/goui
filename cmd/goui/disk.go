@@ -77,6 +77,12 @@ func (s sizeFlag) or(def int64) int64 {
 	return s.v
 }
 
+// apply lets the disk flags reach the shell config: -disk-raw is the only one
+// that changes how a disk export is shaped.
+func (d diskFlags) apply(c *shellx.Config) {
+	c.DiskRaw = d.raw
+}
+
 func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&d.path, "disk", os.Getenv("GOUI_DISK"), "send big results through the redirected drive: the shared folder as seen from this session, e.g. \\\\tsclient\\G\\goui-disk; env GOUI_DISK; default off (see docs/disk.md)")
 	fs.DurationVar(&d.chunkTarget, "disk-chunk-target", 30*time.Second, "wanted time to write one chunk")

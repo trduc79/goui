@@ -62,6 +62,31 @@ const runsPage2 = `{"continuationToken":null,"value":[
  {"pipelineName":"nightly","status":"Failed","runStart":"2026-03-10T09:30:00.0000000Z","durationInMs":1000,"runId":"11111111-2222-3333-4444-555555555557","message":"boom"},
  {"pipelineName":"nightly","status":"InProgress","runStart":"2026-03-10T10:30:00.0000000Z","durationInMs":null,"runId":"11111111-2222-3333-4444-555555555558","message":""}]}`
 
+// -disk-raw reaches a recipe's disk export too (the sql. family redacts).
+func TestRecipeDiskRaw(t *testing.T) {
+	const card = "4111111111111111"
+	for _, raw := range []bool{false, true} {
+		fams, _ := ParseFamilies("sql")
+		s, err := New(Config{Families: fams, Dir: t.TempDir(), Redact: true, DiskRaw: raw,
+			SQLHosts: map[string]SQLHost{"rpt": {Server: "h", Auth: "windows"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.runSQL = func(ctx context.Context, in sqlInput) (procResult, error) {
+			return procResult{Stdout: []byte(`{"cols":["note"],"rows":[["card ` + card + `"]]}`)}, nil
+		}
+		fe := &fakeExport{}
+		s.SetExporter(fe.fn)
+		b, _ := json.Marshal(shellreq.RecipeReq{Name: "sql.top", Args: []string{"dbo.t", "5", "host=rpt"}, Opts: shellreq.Opts{To: shellreq.ToDisk}})
+		if _, err := s.Recipe(context.Background(), string(b)); err != nil {
+			t.Fatal(err)
+		}
+		if hasCard := strings.Contains(fmt.Sprint(fe.rows), card); hasCard != raw {
+			t.Errorf("raw=%v: card present=%v in %v", raw, hasCard, fe.rows)
+		}
+	}
+}
+
 func TestRecipeRunsPagesAndShapes(t *testing.T) {
 	s, calls := recipeSvc(t, map[string]string{
 		"datafactory pipeline-run query-by-factory":       runsPage1,

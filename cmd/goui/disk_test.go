@@ -2,12 +2,14 @@ package main
 
 import (
 	"compress/gzip"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"goui/internal/rdpbridge"
+	"goui/internal/shellx"
 )
 
 func TestPlanDiskCalls(t *testing.T) {
@@ -43,6 +45,21 @@ func TestPlanDiskCalls(t *testing.T) {
 	call, err = planShellCall("job", []string{"export", "9"}, shellCLI{})
 	if err != nil || call.op != rdpbridge.ExecDisk || call.arg != `{"op":"export","id":9}` {
 		t.Errorf("job export: %q %v", call.arg, err)
+	}
+}
+
+// -disk-raw is the operator's flag, and it reaches the shell config.
+func TestDiskRawFlag(t *testing.T) {
+	var d diskFlags
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	d.register(fs)
+	if err := fs.Parse([]string{"-disk-raw"}); err != nil {
+		t.Fatal(err)
+	}
+	var c shellx.Config
+	d.apply(&c)
+	if !c.DiskRaw {
+		t.Error("-disk-raw did not reach the shell config")
 	}
 }
 
