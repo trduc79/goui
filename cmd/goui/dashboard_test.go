@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,6 +93,7 @@ func TestPortalAlerts(t *testing.T) {
 // The Radar view reads the running hub over HTTP with its token, and explains
 // what to set when the hub is not configured or refuses the token.
 func TestPortalRadar(t *testing.T) {
+	var failAlerts atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Radar-Token") != "tok" {
 			w.WriteHeader(http.StatusForbidden)
@@ -99,9 +101,14 @@ func TestPortalRadar(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/radar/incidents":
-			_, _ = w.Write([]byte(`[{"id":"12","category":"copy","state":"open"}]`))
+			_, _ = w.Write([]byte(`[{"id":"12","cat":"copy","state":"open"}]`))
 		case "/api/radar/alerts":
-			_, _ = w.Write([]byte(`[{"at":"2026-12-21T10:00:00Z","key":"freshness:sales"}]`))
+			if failAlerts.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"the alert log is unreadable"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"at":"2026-12-21T10:00:00Z","key":"freshness:sales","text":"sales is late"}]`))
 		case "/api/radar/brief":
 			_, _ = w.Write([]byte(`{"brief":"2 open incidents"}`))
 		case "/api/radar/map/columns":
@@ -118,12 +125,26 @@ func TestPortalRadar(t *testing.T) {
 	if d.Error != "" {
 		t.Fatal(d.Error)
 	}
-	if len(d.Incidents) != 1 || d.Incidents[0]["id"] != "12" {
+	if len(d.Incidents) != 1 || d.Incidents[0]["cat"] != "copy" {
 		t.Fatalf("incidents = %+v", d.Incidents)
 	}
-	if len(d.Alerts) != 1 || d.Brief != "2 open incidents" || d.Columns != 2 || d.Edges != 1 {
+	if len(d.Alerts) != 1 || d.Alerts[0]["text"] != "sales is late" {
+		t.Fatalf("alerts = %+v", d.Alerts)
+	}
+	if d.Brief != "2 open incidents" || d.Columns != 2 || d.Edges != 1 {
 		t.Fatalf("radar = %+v", d)
 	}
+
+	// One failing endpoint is a warning: the rest is kept.
+	failAlerts.Store(true)
+	d = portalRadar()
+	if len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0], "unreadable") {
+		t.Fatalf("warnings = %+v", d.Warnings)
+	}
+	if len(d.Incidents) != 1 || d.Brief == "" {
+		t.Fatalf("a failed alerts call discarded good data: %+v", d)
+	}
+	failAlerts.Store(false)
 
 	// A wrong token is reported, not ignored.
 	t.Setenv("GOUI_RADAR_TOKEN", "nope")
@@ -134,6 +155,12 @@ func TestPortalRadar(t *testing.T) {
 	t.Setenv("GOUI_RADAR_TOKEN", "")
 	if d := portalRadar(); !strings.Contains(d.Error, "GOUI_RADAR_TOKEN") {
 		t.Fatalf("error = %q", d.Error)
+	}
+	// A non-http URL is refused before any request.
+	t.Setenv("GOUI_RADAR_TOKEN", "tok")
+	t.Setenv("GOUI_RADAR_URL", "file:///etc")
+	if d := portalRadar(); d.Error == "" {
+		t.Fatal("a file URL must be refused")
 	}
 }
 

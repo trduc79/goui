@@ -105,6 +105,7 @@ type Alert struct {
 type Radar struct {
 	URL       string           `json:"url,omitempty"`
 	Error     string           `json:"error,omitempty"`
+	Warnings  []string         `json:"warnings,omitempty"`
 	Brief     string           `json:"brief,omitempty"`
 	Incidents []map[string]any `json:"incidents"`
 	Alerts    []map[string]any `json:"alerts"`

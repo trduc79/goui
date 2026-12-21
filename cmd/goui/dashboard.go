@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -316,6 +318,8 @@ func radarURL() string {
 
 // portalRadar reads the Radar hub over its token-guarded HTTP API. The hub is
 // the only writer of the Radar folder, so the portal never opens the store.
+// Each endpoint is independent: one failing is reported as a warning and the
+// rest is still shown.
 func portalRadar() portal.Radar {
 	out := portal.Radar{URL: radarURL(), Incidents: []map[string]any{}, Alerts: []map[string]any{}}
 	token := os.Getenv("GOUI_RADAR_TOKEN")
@@ -323,9 +327,29 @@ func portalRadar() portal.Radar {
 		out.Error = "set GOUI_RADAR_TOKEN to the token printed by `goui radar serve`"
 		return out
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	u, err := url.Parse(out.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		out.Error = fmt.Sprintf("%q is not an http(s) URL", out.URL)
+		return out
+	}
+	if !portal.Loopback(u.Host) {
+		out.Warnings = append(out.Warnings, "the Radar URL is not loopback: the token goes to that host in cleartext over http")
+	}
+	// One deadline for the whole view, so a hanging hub cannot hold it for
+	// four separate timeouts.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := &http.Client{
+		// The token header must never follow a redirect to another host.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 0 && (req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme) {
+				return errors.New("refusing a redirect to another host")
+			}
+			return nil
+		},
+	}
 	get := func(path string, v any) error {
-		req, err := http.NewRequest(http.MethodGet, out.URL+path, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, out.URL+path, nil)
 		if err != nil {
 			return err
 		}
@@ -336,28 +360,40 @@ func portalRadar() portal.Radar {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			var e struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(b, &e) == nil && e.Error != "" {
+				return fmt.Errorf("%s: %s", path, e.Error)
+			}
 			return fmt.Errorf("%s: %s", path, resp.Status)
 		}
-		return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(v)
+		dec := json.NewDecoder(io.LimitReader(resp.Body, 16<<20))
+		dec.UseNumber() // ids and epochs must not lose precision
+		return dec.Decode(v)
 	}
 	if err := get("/api/radar/incidents", &out.Incidents); err != nil {
 		out.Error = err.Error()
-		return out
 	}
 	if err := get("/api/radar/alerts", &out.Alerts); err != nil {
-		out.Error = err.Error()
+		out.Warnings = append(out.Warnings, err.Error())
 	}
 	var brief struct {
 		Brief string `json:"brief"`
 	}
-	if err := get("/api/radar/brief", &brief); err == nil {
+	if err := get("/api/radar/brief", &brief); err != nil {
+		out.Warnings = append(out.Warnings, err.Error())
+	} else {
 		out.Brief = brief.Brief
 	}
 	var m struct {
 		Columns []any `json:"columns"`
 		Edges   []any `json:"edges"`
 	}
-	if err := get("/api/radar/map/columns", &m); err == nil {
+	if err := get("/api/radar/map/columns", &m); err != nil {
+		out.Warnings = append(out.Warnings, err.Error())
+	} else {
 		out.Columns, out.Edges = len(m.Columns), len(m.Edges)
 	}
 	return out
