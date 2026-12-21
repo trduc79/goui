@@ -239,8 +239,10 @@ func registerShellOps(exec *rdpbridge.Executor) {
 	}
 	if cfg.Has("ps") {
 		reg("ps", rdpbridge.ExecPS, shellSvc.Jobbed("ps", shellSvc.PS))
-		// The streaming form lets stdin lines reach the script ([Console]::In).
-		exec.RegisterStream(rdpbridge.ExecPS, func(ctx context.Context, arg string, stdin <-chan string) ([]byte, error) {
+		// The streaming form (ExecPSStream) lets stdin lines reach the script
+		// ([Console]::In.ReadLine()). It has its own opcode so the jobbed path
+		// above stays the default for every normal ps call.
+		exec.RegisterStream(rdpbridge.ExecPSStream, func(ctx context.Context, arg string, stdin <-chan string) ([]byte, error) {
 			return shellSvc.PSStream(ctx, arg, stdin)
 		})
 	}

@@ -670,6 +670,11 @@ different windows too:
 {"name":"goui_queue_input","arguments":{"job_id":3,"input":"END"}}
 ```
 
+With `stream: true` the tool runs once and the input lines go to its stdin
+instead of being substituted into an argument (mutually exclusive with
+`batch_argument`). `goui_remote_ps` supports it: the PowerShell script reads
+the lines with `[Console]::In.ReadLine()`.
+
 ## Layout
 
 - `cmd/goui/` — public executable entry point and CLI dispatch.

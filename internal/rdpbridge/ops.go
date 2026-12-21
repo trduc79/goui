@@ -28,7 +28,7 @@ const (
 	// session (edgeai for Microsoft Edge is the built-in one), through the plugin's
 	// hub, which is started when it is not running. Argument: JSON {plugin, args}.
 	ExecPlugin uint8 = 0x25
-	ExecEdge uint8 = 0x25
+	ExecEdge   uint8 = 0x25
 
 	// The shell operations exist on a helper only when it was started with -shell
 	// (see docs/plan-powershell-helper.md).
@@ -54,6 +54,10 @@ const (
 	// ExecDisk controls the bulk path over the redirected drive: status, probe,
 	// export, resend, cancel, resume. Argument: JSON shellreq.DiskReq. Only with -disk.
 	ExecDisk uint8 = 0x2C
+	// ExecPSStream runs one PowerShell script with stdin lines available to it
+	// (read with [Console]::In.ReadLine()). Argument: JSON shellreq.PSReq. Only
+	// with -shell ps; the helper serves it as a stream handler.
+	ExecPSStream uint8 = 0x2D
 )
 
 // IsDiskOp reports whether op belongs to the disk (bulk) path.
@@ -62,7 +66,7 @@ func IsDiskOp(op uint8) bool { return op == ExecDisk }
 // IsShellOp reports whether op belongs to the shell family of operations.
 func IsShellOp(op uint8) bool {
 	switch op {
-	case ExecPS, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob:
+	case ExecPS, ExecPSStream, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob:
 		return true
 	}
 	return false

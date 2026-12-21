@@ -62,6 +62,7 @@ type shellCLI struct {
 	file    string
 	as      string
 	params  []string
+	stream  bool // ps: serve stdin lines to the script (ExecPSStream)
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.
@@ -341,7 +342,11 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			req.Params[k] = v
 		}
 		arg, err := marshalArg(req)
-		return remoteCall{op: rdpbridge.ExecPS, arg: arg, render: render}, err
+		op := rdpbridge.ExecPS
+		if c.stream {
+			op = rdpbridge.ExecPSStream
+		}
+		return remoteCall{op: op, arg: arg, render: render}, err
 	}
 	return remoteCall{}, fmt.Errorf("unknown shell command %q", sub)
 }
@@ -460,6 +465,7 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.StringVar(&cli.script, "c", "", "the PowerShell script to run")
 		fs.StringVar(&cli.file, "f", "", "run the script in this file (UTF-8)")
 		fs.StringVar(&cli.as, "as", "", "how the output comes back: text (default), table (objects as columns) or json")
+		fs.BoolVar(&cli.stream, "stream", false, "read stdin lines in the script with [Console]::In.ReadLine()")
 		fs.Func("p", "a parameter, name=value; the script reads it as $P.name; repeatable", func(v string) error {
 			cli.params = append(cli.params, v)
 			return nil

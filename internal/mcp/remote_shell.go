@@ -115,12 +115,15 @@ func shellOptionFlags(a args) []string {
 func shellSecs(a args) int { return int(a.num("timeout_seconds", 150)) }
 
 // psCall builds the flags of a goui_remote_ps call.
-func psCall(a args) ([]string, error) {
+func psCall(a args, stream bool) ([]string, error) {
 	s := a.str("script")
 	if strings.TrimSpace(s) == "" {
 		return nil, fmt.Errorf("script: give the PowerShell script")
 	}
 	fl := shellOptionFlags(a)
+	if stream {
+		fl = append(fl, "-stream")
+	}
 	if as := a.str("as"); as != "" {
 		fl = append(fl, "-as", as)
 	}
@@ -232,14 +235,14 @@ func remoteShellTools() []tool {
 				"as":     map[string]any{"type": "string", "enum": []string{"text", "table", "json"}, "description": "How output comes back (default text)."},
 			}), "script"),
 			run: func(a args) (any, error) {
-				fl, err := psCall(a)
+				fl, err := psCall(a, false)
 				if err != nil {
 					return nil, err
 				}
 				return runRemoteShell("ps", fl, nil, shellSecs(a))
 			},
 			runInput: func(a args, in <-chan jobs.Input) (any, error) {
-				fl, err := psCall(a)
+				fl, err := psCall(a, true)
 				if err != nil {
 					return nil, err
 				}

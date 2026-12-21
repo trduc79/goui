@@ -118,7 +118,20 @@ func runProc(ctx context.Context, s procSpec) (procResult, error) {
 	errw.max, errw.tail = s.MaxStderr, true
 	cmd.Stdout, cmd.Stderr = &out, &errw
 	if s.Stdin != nil {
-		cmd.Stdin = s.Stdin
+		// Own the stdin copy: with an arbitrary reader, cmd.Wait waits for
+		// os/exec's copy goroutine, which cannot be unblocked when the child
+		// exits. Closing the reader after Wait releases ours.
+		if closer, ok := s.Stdin.(io.Closer); ok {
+			defer closer.Close()
+		}
+		childIn, err := cmd.StdinPipe()
+		if err != nil {
+			return procResult{}, err
+		}
+		go func() {
+			defer childIn.Close()
+			_, _ = io.Copy(childIn, s.Stdin)
+		}()
 	}
 	cmd.WaitDelay = 3 * time.Second
 	prepare(cmd, s)
@@ -176,7 +189,17 @@ func runProcStream(ctx context.Context, s procSpec, consume func(io.Reader) erro
 	errw.max, errw.tail = s.MaxStderr, true
 	cmd.Stderr = &errw
 	if s.Stdin != nil {
-		cmd.Stdin = s.Stdin
+		if closer, ok := s.Stdin.(io.Closer); ok {
+			defer closer.Close()
+		}
+		childIn, err := cmd.StdinPipe()
+		if err != nil {
+			return procResult{}, err
+		}
+		go func() {
+			defer childIn.Close()
+			_, _ = io.Copy(childIn, s.Stdin)
+		}()
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {

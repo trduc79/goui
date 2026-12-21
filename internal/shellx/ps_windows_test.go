@@ -281,19 +281,37 @@ func TestLocateAzFindsPythonLayout(t *testing.T) {
 func TestPSStreamStdin(t *testing.T) {
 	needPowerShell(t)
 	s, _ := newTestService(t, "ps", nil)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	in := make(chan string, 3)
 	in <- "alpha"
 	in <- "beta"
-	close(in)
+	// The channel stays open: PSStream must still return when the script exits.
 	out, err := s.PSStream(ctx, psArg(t, shellreq.PSReq{
 		Script: `$a=[Console]::In.ReadLine(); $b=[Console]::In.ReadLine(); Write-Output "$a|$b"`,
 	}), in)
+	close(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rep := decodeReply(t, out)
 	if rep["text"] != "alpha|beta" {
 		t.Errorf("text = %q (%s)", rep["text"], out)
+	}
+}
+
+func TestPSStreamScriptIgnoresStdin(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	in := make(chan string) // never fed, never closed
+	out, err := s.PSStream(ctx, psArg(t, shellreq.PSReq{Script: `Write-Output "no input"`}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := decodeReply(t, out)
+	if rep["text"] != "no input" {
+		t.Errorf("text = %q", rep["text"])
 	}
 }

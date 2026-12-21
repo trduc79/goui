@@ -97,6 +97,7 @@ func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string)
 	t0 := time.Now()
 	ent := auditEntry{Op: "ps", Family: "ps", Verb: "script-stdin", ArgsSHA: argSHA(ctx, arg)}
 	pr, pw := io.Pipe()
+	defer pr.Close()
 	go func() {
 		defer pw.Close()
 		for {
@@ -194,7 +195,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		}
 		return nil, fmt.Errorf("ps: %w", err)
 	}
-	if res.Exit != 0 && len(res.Stdout) == 0 && psPolicyRe.MatchString(res.Stderr) {
+	if res.Exit != 0 && len(res.Stdout) == 0 && psPolicyRe.MatchString(res.Stderr) && stdin == nil {
 		// Group policy can refuse script files even with -ExecutionPolicy Bypass. A
 		// command passed on the command line is not a script file.
 		if enc := encodeCommand(content); len(enc) <= 30_000 {
