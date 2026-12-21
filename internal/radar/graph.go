@@ -61,6 +61,9 @@ type Graph struct {
 	out     map[string]map[string]bool // node -> edge ids leaving it
 	in      map[string]map[string]bool // node -> edge ids entering it
 	removed map[string]Edge            // tombstones by edge id
+	// changed since the last save, so the log gets deltas, not the whole graph
+	dirtyNodes map[string]bool
+	dirtyEdges map[string]bool
 }
 
 // NewGraph makes an empty graph.
@@ -93,6 +96,12 @@ func (g *Graph) ensure() {
 	if g.removed == nil {
 		g.removed = map[string]Edge{}
 	}
+	if g.dirtyNodes == nil {
+		g.dirtyNodes = map[string]bool{}
+	}
+	if g.dirtyEdges == nil {
+		g.dirtyEdges = map[string]bool{}
+	}
 }
 
 // UpsertNode adds a node or updates it: fields that are set replace the old
@@ -102,6 +111,7 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 		return
 	}
 	g.ensure()
+	g.dirtyNodes[n.Key] = true
 	if old, ok := g.nodes[n.Key]; ok {
 		if n.Name != "" {
 			old.Name = n.Name
@@ -143,6 +153,7 @@ func (g *Graph) AddEdge(e Edge, at time.Time) {
 	g.ensure()
 	id := edgeID(e.From, e.Kind, e.To)
 	delete(g.removed, id) // an explicit re-add wins over an older tombstone
+	g.dirtyEdges[id] = true
 	if old, ok := g.edges[id]; ok {
 		if e.Src != "" {
 			old.Src = e.Src
@@ -196,6 +207,7 @@ func (g *Graph) putTombstone(e Edge) {
 	id := edgeID(e.From, e.Kind, e.To)
 	e.Removed = true
 	g.removed[id] = e
+	g.dirtyEdges[id] = true
 	delete(g.edges, id)
 	delete(g.out[e.From], id)
 	delete(g.in[e.To], id)

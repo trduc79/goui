@@ -67,11 +67,10 @@ guards and byte budgets. No new dependency was added.
     are not. The hub lock is `LockFileEx` on Windows (released by the system on a
     crash) and `flock` elsewhere. The map's logs use the store's monthly
     `map-nodes`/`map-edges` kinds instead of the plan's flat `map\nodes.jsonl`:
-    every save appends the whole graph, so a snapshot and delta appends are
-    needed before the logs grow (a review finding), and a crash between the two
-    kinds' appends can leave the snapshot positions inconsistent. A manually
-    removed edge is a tombstone that survives a restart, but time travel treats
-    it as gone at every T (it is not drawn before its removal).
+    a save appends only the records that changed, then a gob snapshot, so a
+    start is snapshot + tail. A manually removed edge is a tombstone that
+    survives a restart, but time travel treats it as gone at every T (it is not
+    drawn before its removal).
 11. **Holidays are not in the business-day count yet.** `bday` counts Mon-Fri;
     the holiday calendar (`holidays.json`) is a later step. The state engine
     also has no `running` state (that needs the run history) and no "as known

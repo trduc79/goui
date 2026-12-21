@@ -7,68 +7,139 @@ import (
 )
 
 // Graph persistence: the map is an append-only log of node and edge records
-// under the map-nodes/ and map-edges/ kinds, replayed into memory on start (and
-// later skipped ahead by a snapshot). Saving the same graph twice appends
-// records again, which is harmless: an upsert by key or by from/kind/to is
-// idempotent.
+// under the map-nodes/ and map-edges/ kinds, plus a gob snapshot. Saving writes
+// only the records that changed since the last save, then a snapshot that
+// covers them; loading reads the snapshot and replays just the tail. A full
+// replay still works when there is no snapshot.
 
-// SaveGraph appends every node and edge of g to the store at time at, then the
-// tombstones of the removed edges, so a manual override survives a restart.
-// Saving the same graph twice appends records again, which is harmless: an
-// upsert by key or by from/kind/to is idempotent.
+// graphSnap is what a snapshot holds: the whole map, and the log positions it
+// covers.
+type graphSnap struct {
+	Nodes   []Node
+	Edges   []Edge
+	Removed []Edge
+}
+
+// SaveGraph appends the records that changed since the last save (including
+// tombstones of removed edges), then writes a snapshot at the new positions.
 func SaveGraph(s *Store, g *Graph, at time.Time) error {
-	for _, n := range g.Nodes() {
-		if _, err := s.Append("map-nodes", at, n); err != nil {
-			return err
+	g.ensure()
+	for _, k := range sortedSet(g.dirtyNodes) {
+		if n, ok := g.nodes[k]; ok {
+			if _, err := s.Append("map-nodes", at, *n); err != nil {
+				return err
+			}
 		}
 	}
-	for _, e := range g.Edges() {
+	for _, id := range sortedSet(g.dirtyEdges) {
+		var e Edge
+		if live, ok := g.edges[id]; ok {
+			e = *live
+		} else if tb, ok := g.removed[id]; ok {
+			e = tb
+		} else {
+			continue
+		}
 		if _, err := s.Append("map-edges", at, e); err != nil {
 			return err
 		}
 	}
-	for _, e := range g.Tombstones() {
-		if _, err := s.Append("map-edges", at, e); err != nil {
+	pos := map[string]Pos{}
+	for _, kind := range []string{"map-nodes", "map-edges"} {
+		p, err := s.LastPos(kind)
+		if err != nil {
 			return err
 		}
+		pos[kind] = p
 	}
+	if _, err := s.SaveSnapshot(uint64(at.UnixNano()), pos, g.snap()); err != nil {
+		return err
+	}
+	g.clearDirty()
 	return nil
 }
 
-// LoadGraph rebuilds the map from the logs, keeping each record's own
-// first_seen (the earliest) and last_seen (the latest), and applying tombstones.
+func sortedSet(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (g *Graph) clearDirty() {
+	g.dirtyNodes, g.dirtyEdges = map[string]bool{}, map[string]bool{}
+}
+
+// snap copies the graph into a gob-friendly value.
+func (g *Graph) snap() graphSnap {
+	return graphSnap{Nodes: g.Nodes(), Edges: g.Edges(), Removed: g.Tombstones()}
+}
+
+// applyNode merges one node record: the latest last_seen, the earliest first_seen.
+func (g *Graph) applyNode(n Node) {
+	g.UpsertNode(n, n.Last)
+	if cur, ok := g.nodes[n.Key]; ok && (cur.First.IsZero() || (!n.First.IsZero() && n.First.Before(cur.First))) {
+		cur.First = n.First
+	}
+}
+
+// applyEdge merges one edge record, or applies its tombstone.
+func (g *Graph) applyEdge(e Edge) {
+	if e.Removed {
+		g.putTombstone(e)
+		return
+	}
+	g.AddEdge(e, e.Last)
+	if cur, ok := g.edges[edgeID(e.From, e.Kind, e.To)]; ok && (cur.First.IsZero() || (!e.First.IsZero() && e.First.Before(cur.First))) {
+		cur.First = e.First
+	}
+}
+
+// LoadGraph rebuilds the map from the newest snapshot and the log tail, or from
+// the whole log when there is no snapshot.
 func LoadGraph(s *Store) (*Graph, error) {
 	g := NewGraph()
-	if err := s.Replay("map-nodes", func(line []byte) error {
+	var snap graphSnap
+	_, pos, ok, err := s.LoadSnapshot(&snap)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		for _, n := range snap.Nodes {
+			g.applyNode(n)
+		}
+		for _, e := range snap.Edges {
+			g.applyEdge(e)
+		}
+		for _, e := range snap.Removed {
+			g.applyEdge(e)
+		}
+	}
+	err = s.ReplayFrom("map-nodes", pos["map-nodes"], func(line []byte) error {
 		var n Node
 		if err := json.Unmarshal(line, &n); err != nil {
 			return err
 		}
-		g.UpsertNode(n, n.Last)
-		if cur, ok := g.nodes[n.Key]; ok && (cur.First.IsZero() || (!n.First.IsZero() && n.First.Before(cur.First))) {
-			cur.First = n.First
-		}
+		g.applyNode(n)
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
-	if err := s.Replay("map-edges", func(line []byte) error {
+	err = s.ReplayFrom("map-edges", pos["map-edges"], func(line []byte) error {
 		var e Edge
 		if err := json.Unmarshal(line, &e); err != nil {
 			return err
 		}
-		if e.Removed {
-			g.putTombstone(e)
-			return nil
-		}
-		g.AddEdge(e, e.Last)
-		if cur, ok := g.edges[edgeID(e.From, e.Kind, e.To)]; ok && (cur.First.IsZero() || (!e.First.IsZero() && e.First.Before(cur.First))) {
-			cur.First = e.First
-		}
+		g.applyEdge(e)
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
+	g.clearDirty()
 	return g, nil
 }
 
