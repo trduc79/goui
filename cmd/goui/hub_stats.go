@@ -73,6 +73,14 @@ func (s *hubStats) String() string {
 	if s.running {
 		busy = "running a command"
 	}
-	return fmt.Sprintf("hub up %v; %s; %d queued; %s; %d commands, %d connections",
-		time.Since(s.start).Round(time.Second), state, s.queued, busy, s.calls, s.connects)
+	return fmt.Sprintf("hub up %v; %s; %d queued; %s; %s, %s",
+		time.Since(s.start).Round(time.Second), state, s.queued, busy,
+		count(s.calls, "command"), count(s.connects, "connection"))
+}
+
+func count(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }

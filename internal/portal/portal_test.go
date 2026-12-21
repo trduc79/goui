@@ -527,7 +527,9 @@ func TestSessionsAndDisk(t *testing.T) {
 		Sessions: func() []Session {
 			return []Session{{Kind: "hub", Title: "hub", State: "running", Detail: "1 queued"}}
 		},
-		Disk: func() Disk { return Disk{Dir: "recv"} },
+		Disk: func() Disk {
+			return Disk{Dir: "recv", Items: []DiskItem{{Job: 3, ID: "abc", State: "done", Rows: 10, Bytes: 2048}}}
+		},
 	})
 	rr := do(mux, "GET", "/api/sessions", nil)
 	var ss []Session
@@ -538,8 +540,31 @@ func TestSessionsAndDisk(t *testing.T) {
 	rr = do(mux, "GET", "/api/disk", nil)
 	var dk Disk
 	decode(t, rr, &dk)
-	if dk.Dir != "recv" || dk.Items == nil || len(dk.Items) != 0 {
-		t.Fatalf("disk = %+v (items must be an empty array, not null)", dk)
+	if dk.Dir != "recv" || len(dk.Items) != 1 || dk.Items[0].Job != 3 || dk.Items[0].Bytes != 2048 {
+		t.Fatalf("disk = %+v", dk)
+	}
+	for _, path := range []string{"/api/sessions", "/api/disk"} {
+		if rr := do(mux, "POST", path, nil); rr.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("POST %s = %d", path, rr.Code)
+		}
+	}
+}
+
+func TestSessionsAndDiskEmpty(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Sessions: func() []Session { return nil },
+		Disk:     func() Disk { return Disk{} },
+	})
+	rr := do(mux, "GET", "/api/sessions", nil)
+	if strings.TrimSpace(rr.Body.String()) != "[]" {
+		t.Fatalf("empty sessions = %q, want []", rr.Body.String())
+	}
+	rr = do(mux, "GET", "/api/disk", nil)
+	var dk Disk
+	decode(t, rr, &dk)
+	if dk.Items == nil || len(dk.Items) != 0 {
+		t.Fatalf("empty disk = %+v (items must be an empty array, not null)", dk)
 	}
 }
 

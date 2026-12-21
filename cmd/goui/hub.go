@@ -87,7 +87,6 @@ type hubServer struct {
 	scripts  scriptsSent
 	sess     *rdpbridge.HostSession
 	sessKey  string
-	sessHWND uintptr
 	lastDone time.Time
 }
 
@@ -141,7 +140,7 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 		return nil, 0, false, 0, err
 	}
 	s.SendTimeout = 0
-	h.sess, h.sessKey, h.sessHWND = s, k, session
+	h.sess, h.sessKey = s, k
 	h.stats.connected()
 	h.stats.setSession(true)
 	return s, session, false, time.Since(t0).Milliseconds(), nil
@@ -192,7 +191,6 @@ func (h *hubServer) run(job *hubJob) hubReply {
 		})
 		rep.CallMs = time.Since(t0).Milliseconds()
 		h.lastDone = time.Now()
-		h.stats.commandDone()
 		if err != nil {
 			var ns *rdpbridge.NotSentError
 			if reused && errors.As(err, &ns) && attempt == 0 {
@@ -211,6 +209,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			rep.Err = "helper: " + string(res.Data)
 			return rep
 		}
+		h.stats.commandDone() // a successful command, not a retried attempt
 		rep.OK, rep.Data = true, res.Data
 		return rep
 	}
@@ -237,7 +236,7 @@ func (h *hubServer) worker(ctx context.Context, stop context.CancelFunc) {
 			h.stats.setQueued(len(h.jobs))
 			lastActive = time.Now()
 		case <-tk.C:
-			if h.sess != nil && time.Since(h.lastDone) >= h.reuse {
+			if h.sess != nil && (!h.sess.Alive() || time.Since(h.lastDone) >= h.reuse) {
 				h.dropSession(true) // free the helper and give the window back
 			}
 			if h.sess == nil && h.idle > 0 && time.Since(lastActive) >= h.idle {
@@ -305,6 +304,7 @@ func (h *hubServer) handle(ctx context.Context, stop context.CancelFunc, c net.C
 	job := &hubJob{req: req, ctx: jctx, reply: make(chan hubReply, 1), queued: time.Now()}
 	select {
 	case h.jobs <- job:
+		h.stats.setQueued(len(h.jobs)) // the worker's own updates cover the rest
 	case <-ctx.Done():
 		return
 	}

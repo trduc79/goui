@@ -105,7 +105,7 @@ const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (
 const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
 const ago = iso => { if (!iso || iso.startsWith("0001-01-01")) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
 const uptime = sec => { const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.round(sec%60)}s`; };
-const statePill = s => `<span class="state ${esc(s)}">${esc(s)}</span>`;
+const statePill = s => { const cls = String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); return `<span class="state ${esc(cls)}">${esc(s)}</span>`; };
 const when = j => j.started ? ago(j.started) : j.enqueued ? "queued " + ago(j.enqueued) : "";
 const dur = j => j.started && j.finished ? fmtDur(new Date(j.finished) - new Date(j.started)) : "";
 
@@ -238,17 +238,22 @@ async function sessionsView() {
     <td>${statePill(s.state)}</td>
     <td class="wrap">${esc(s.detail || "")}</td></tr>`), "No hub or session state.");
   if (mounted.has("/api/disk")) {
-    const dk = await api("/api/disk");
-    h += `<h2 style="font-size:15px;margin:18px 0 8px">Disk received <span class="sub">${esc(dk.dir || "")}</span></h2>`;
-    if (dk.error) h += `<div class="hints">${esc(dk.error)}</div>`;
-    h += table(["job","id","name","state","rows","bytes","error"], (dk.items || []).map(i => `<tr>
-      <td class="num">${esc(i.job)}</td>
-      <td>${esc((i.id || "").slice(0, 8))}</td>
-      <td>${esc(i.name || "")}</td>
-      <td>${esc(i.state)}</td>
-      <td class="num">${esc(i.rows || 0)}</td>
-      <td class="num">${bytes(i.bytes)}</td>
-      <td class="wrap e">${esc(i.error || "")}</td></tr>`), "Nothing received over the disk path yet.");
+    let dk = null, derr = "";
+    try { dk = await api("/api/disk"); } catch (e) { derr = e.message; }
+    h += `<h2 style="font-size:15px;margin:18px 0 8px">Disk received <span class="sub">${esc(dk ? dk.dir || "" : "")}</span></h2>`;
+    if (derr) {
+      h += `<div class="hints">${esc(derr)}</div>`;
+    } else {
+      if (dk.error) h += `<div class="hints">${esc(dk.error)}</div>`;
+      h += table(["job","id","name","state","rows","bytes","error"], (dk.items || []).map(i => `<tr>
+        <td class="num">${esc(i.job)}</td>
+        <td>${esc((i.id || "").slice(0, 8))}</td>
+        <td>${esc(i.name || "")}</td>
+        <td>${esc(i.state)}</td>
+        <td class="num">${esc(i.rows || 0)}</td>
+        <td class="num">${bytes(i.bytes)}</td>
+        <td class="wrap e">${esc(i.error || "")}</td></tr>`), "Nothing received over the disk path yet.");
+    }
   }
   return h;
 }

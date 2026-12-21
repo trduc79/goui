@@ -40,25 +40,28 @@ func portalSessions() []portal.Session {
 	return append(out, rdpSessions()...)
 }
 
-// rdpSessions lists the open remote desktop session windows.
+// rdpSessions lists the open remote desktop session windows: real top-level
+// windows of mstsc or the Windows App, not the hidden placeholder the class
+// also has before a connection.
 func rdpSessions() []portal.Session {
 	out := []portal.Session{}
 	w32.EnumTopLevel(func(h uintptr) bool {
-		if !strings.Contains(strings.ToLower(w32.ClassName(h)), "tscshellcontainer") {
+		if !strings.EqualFold(w32.ClassName(h), "TscShellContainerClass") || !w32.IsWindowVisible(h) {
 			return true
 		}
-		state := "visible"
-		switch {
-		case w32.IsIconic(h):
-			state = "minimized"
-		case !w32.IsWindowVisible(h):
-			state = "hidden"
+		exe := strings.ToLower(w32.ProcessName(w32.WindowPID(h)))
+		if exe != "mstsc.exe" && exe != "msrdc.exe" {
+			return true
 		}
 		title := w32.WindowCaption(h)
 		if title == "" {
-			title = "remote session"
+			return true
 		}
-		out = append(out, portal.Session{Kind: "rdp", Title: title, State: state, Detail: fmt.Sprintf("window %#x", h)})
+		state := "visible"
+		if w32.IsIconic(h) {
+			state = "minimized"
+		}
+		out = append(out, portal.Session{Kind: "rdp", Title: title, State: state, Detail: fmt.Sprintf("%s, window %#x", exe, h)})
 		return true
 	})
 	return out

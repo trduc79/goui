@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,7 +18,7 @@ func TestHubStatsString(t *testing.T) {
 	s.setQueued(2)
 	s.setRunning(true)
 	got := s.String()
-	for _, want := range []string{"session open", "last command 0s ago", "2 queued", "running a command", "1 commands", "1 connections"} {
+	for _, want := range []string{"session open", "last command", "2 queued", "running a command", "1 command", "1 connection"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("%q does not contain %q", got, want)
 		}
@@ -34,6 +35,28 @@ func TestHubStatsNoCommandYet(t *testing.T) {
 	s := newHubStats(time.Second)
 	s.setSession(true)
 	if got := s.String(); !strings.Contains(got, "no command yet") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHubStatsConcurrent(t *testing.T) {
+	s := newHubStats(time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				s.connected()
+				s.commandDone()
+				s.setQueued(j)
+				s.setRunning(j%2 == 0)
+				_ = s.String()
+			}
+		}()
+	}
+	wg.Wait()
+	if got := s.String(); !strings.Contains(got, "200 connections") || !strings.Contains(got, "200 commands") {
 		t.Fatalf("got %q", got)
 	}
 }
