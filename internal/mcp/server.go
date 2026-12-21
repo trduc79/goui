@@ -390,17 +390,21 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 		byName[t.Name] = t
 	}
 	q := newQueueStateWithStore(byName, 4, jobstore.New(jobstore.DefaultDir()))
-	if opts.PortalAddr != "" {
-		stopPortal, err := q.servePortal(opts)
-		if err != nil {
-			return err
-		}
-		defer stopPortal()
-	}
 	qt := queueTools(q)
 	ts = append(ts, qt...)
 	for _, t := range qt {
 		byName[t.Name] = t
+	}
+	// Start the portal only after the registry is complete: its submit handler
+	// reads byName from HTTP goroutines.
+	stopPortal := func() {}
+	if opts.PortalAddr != "" {
+		stop, err := q.servePortal(opts)
+		if err != nil {
+			return err
+		}
+		stopPortal = stop
+		defer stopPortal()
 	}
 	var wmu sync.Mutex
 	send := func(id json.RawMessage, result any, rpcErr map[string]any) {
@@ -514,6 +518,7 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 		}
 	}
 	wg.Wait()
+	stopPortal() // stop taking requests before the queue drains
 	q.shutdown()
 	return sc.Err()
 }

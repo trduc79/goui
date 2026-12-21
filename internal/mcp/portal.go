@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"goui/internal/jobstore"
@@ -54,18 +56,28 @@ func (q *queueState) portalSources(opts ServeOptions) portal.Sources {
 }
 
 // servePortal starts the web portal for this queue on opts.PortalAddr and
-// returns a function that stops it.
+// returns a function that stops it (safe to call more than once).
 func (q *queueState) servePortal(opts ServeOptions) (func(), error) {
 	mux := portal.New(q.portalSources(opts))
+	if !portal.Loopback(opts.PortalAddr) {
+		fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", opts.PortalAddr)
+	}
 	ln, err := net.Listen("tcp", opts.PortalAddr)
 	if err != nil {
 		return nil, fmt.Errorf("portal: %w", err)
 	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "goui portal: %v\n", err)
+		}
+	}()
+	var once sync.Once
 	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
+		once.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		})
 	}, nil
 }

@@ -230,6 +230,9 @@ func cmdDashboard(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if !portal.Loopback(addr) {
+		fmt.Fprintf(os.Stderr, "goui portal: warning: %s is reachable from other machines and the portal has no authentication\n", addr)
+	}
 	started := time.Now()
 	store := jobstore.New(jobstore.DefaultDir())
 	mux := portal.New(portalSources(started, dir, store))

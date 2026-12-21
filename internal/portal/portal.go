@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -89,7 +90,11 @@ func Register(mux *http.ServeMux, s Sources) {
 		mux.HandleFunc("/api/status", h.get(h.status))
 	}
 	if s.Jobs != nil {
-		mux.HandleFunc("/api/jobs", h.get(h.jobs))
+		allow := "GET, HEAD"
+		if s.Submit != nil {
+			allow += ", POST"
+		}
+		mux.HandleFunc("/api/jobs", h.getAllow(h.jobs, allow))
 	}
 	if s.History != nil {
 		mux.HandleFunc("/api/history", h.get(h.history))
@@ -135,9 +140,15 @@ func page(w http.ResponseWriter, r *http.Request) {
 type handler struct{ s Sources }
 
 func (h handler) get(fn http.HandlerFunc) http.HandlerFunc {
+	return h.getAllow(fn, "GET, HEAD")
+}
+
+// getAllow is get with an explicit Allow header, for a path that also has a
+// method-specific route (POST /api/jobs).
+func (h handler) getAllow(fn http.HandlerFunc, allow string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
+			w.Header().Set("Allow", allow)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -272,9 +283,19 @@ func pathID(r *http.Request) (uint64, error) {
 }
 
 func (h handler) submit(w http.ResponseWriter, r *http.Request) {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 8<<20))
 	var body map[string]any
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+	if err := dec.Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("body must be a JSON object: %w", err))
+		return
+	}
+	if body == nil {
+		writeError(w, http.StatusBadRequest, errors.New("body must be a JSON object"))
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, errors.New("body must be a single JSON object"))
 		return
 	}
 	out, err := h.s.Submit(body)
@@ -306,6 +327,21 @@ func sameOrigin(r *http.Request, origin string) bool {
 		return false
 	}
 	return u.Host != "" && strings.EqualFold(u.Host, r.Host)
+}
+
+// Loopback reports whether addr (a listen address such as "localhost:8787")
+// names only the local machine. The portal has no authentication, so a
+// non-loopback address is exposed to the network and should be warned about.
+func Loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false // an empty host listens on every interface
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func orEmpty(rs []jobstore.Record) []jobstore.Record {

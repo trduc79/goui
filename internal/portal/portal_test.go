@@ -190,6 +190,31 @@ func TestControl(t *testing.T) {
 	}
 }
 
+func TestLoopback(t *testing.T) {
+	for _, addr := range []string{"localhost:8787", "127.0.0.1:1", "[::1]:9", "127.5.5.5:80"} {
+		if !Loopback(addr) {
+			t.Errorf("Loopback(%q) = false", addr)
+		}
+	}
+	for _, addr := range []string{":8787", "0.0.0.0:8787", "192.168.1.2:8787", "example.com:80", "bad"} {
+		if Loopback(addr) {
+			t.Errorf("Loopback(%q) = true", addr)
+		}
+	}
+}
+
+func TestJobsAllowHeader(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Jobs:   func() []jobstore.Record { return nil },
+		Submit: func(map[string]any) (any, error) { return nil, nil },
+	})
+	rr := do(mux, "PUT", "/api/jobs", nil)
+	if rr.Code != http.StatusMethodNotAllowed || !strings.Contains(rr.Header().Get("Allow"), "POST") {
+		t.Fatalf("put = %d allow %q", rr.Code, rr.Header().Get("Allow"))
+	}
+}
+
 func TestNewServesPage(t *testing.T) {
 	h := New(Sources{})
 	rr := do(h, "GET", "/", nil)
@@ -243,6 +268,12 @@ func TestSubmitAndCancel(t *testing.T) {
 	}
 	if rr := postJSON(mux, "/api/jobs", `{"tool":"bad"}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("failed submit = %d", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/jobs", `null`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("null body = %d", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/jobs", `{"tool":"echo"}{"x":1}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("trailing body = %d", rr.Code)
 	}
 	// A mutation from a foreign page is refused.
 	req := httptest.NewRequest("POST", "/api/jobs", strings.NewReader(`{}`))

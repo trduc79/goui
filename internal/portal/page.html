@@ -88,7 +88,7 @@ const api = async path => { const r = await fetch(path, {cache:"no-store"}); if 
 const post = async (path, body) => { const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}); const d = await r.json().catch(()=>({})); if (!r.ok) throw new Error(d.error || r.statusText); return d; };
 const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (ms/1000).toFixed(1)+" s" : Math.round(ms)+" ms";
 const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
-const ago = iso => { if (!iso) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
+const ago = iso => { if (!iso || iso.startsWith("0001-01-01")) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
 const uptime = sec => { const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.round(sec%60)}s`; };
 const statePill = s => `<span class="state ${esc(s)}">${esc(s)}</span>`;
 const when = j => j.started ? ago(j.started) : j.enqueued ? "queued " + ago(j.enqueued) : "";
@@ -160,9 +160,9 @@ async function jobsView() {
   let h = "";
   if (canSubmit) {
     h += `<div class="controls">
-      <input id="sub-tool" placeholder="tool, e.g. goui_slack_search" style="min-width:240px">
-      <input id="sub-args" placeholder='arguments JSON, e.g. {"query":"invoice"}' style="min-width:280px">
-      <select id="sub-mode"><option value="background">background</option><option value="foreground">foreground</option></select>
+      <input id="sub-tool" value="${esc(subTool)}" placeholder="tool, e.g. goui_slack_search" style="min-width:240px">
+      <input id="sub-args" value="${esc(subArgs)}" placeholder='arguments JSON, e.g. {"query":"invoice"}' style="min-width:280px">
+      <select id="sub-mode"><option value="background" ${subMode === "background" ? "selected" : ""}>background</option><option value="foreground" ${subMode === "foreground" ? "selected" : ""}>foreground</option></select>
       <button data-action="job-submit">Submit job</button>
     </div>`;
   }
@@ -180,6 +180,7 @@ async function jobsView() {
 }
 
 let histLimit = "50", histState = "";
+let subTool = "", subArgs = "", subMode = "background";
 async function historyView() {
   const hist = await api("/api/history?limit=" + encodeURIComponent(histLimit));
   const rows = hist.filter(j => !histState || j.state === histState).slice().reverse().map(histRow);
@@ -243,7 +244,7 @@ function metricCard(s) {
   return h + `<details><summary>log (last ${Math.min(60,(s.logs||[]).length)} lines)</summary><pre>${logs}</pre></details></section>`;
 }
 async function metricsView() {
-  const d = await api("/api/state");
+  const d = await api("/api/metrics");
   if (!d.sources.length) return `<div class="empty">No records in ${esc(d.dir)} yet. Start the host or helper and refresh.</div>`;
   return `<div class="cards">` + d.sources.map(metricCard).join("") + `</div>`;
 }
@@ -266,6 +267,8 @@ const views = { overview, jobs: jobsView, history: historyView, plugins: plugins
 let tab = "overview", renderedTab = "", generation = 0;
 
 async function refresh() {
+  const focused = document.activeElement;
+  if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
   const gen = ++generation, myTab = tab;
   // Keep the log box where the reader left it when the same tab re-renders.
   const oldPre = document.querySelector("#view pre");
@@ -298,6 +301,11 @@ document.getElementById("tabs").addEventListener("click", e => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
   refresh();
 });
+document.addEventListener("input", e => {
+  const t = e.target;
+  if (t.id === "sub-tool") subTool = t.value;
+  else if (t.id === "sub-args") subArgs = t.value;
+});
 document.addEventListener("change", e => {
   const t = e.target;
   if (t.id === "log-source") logSource = t.value;
@@ -305,6 +313,7 @@ document.addEventListener("change", e => {
   else if (t.id === "log-pause") logPaused = t.checked;
   else if (t.id === "hist-limit") histLimit = t.value;
   else if (t.id === "hist-state") histState = t.value;
+  else if (t.id === "sub-mode") subMode = t.value;
   else return;
   refresh();
 });
@@ -317,9 +326,9 @@ document.addEventListener("click", async e => {
       if (!confirm(`Cancel job ${b.dataset.cancel}?`)) return;
       await post(`/api/jobs/${encodeURIComponent(b.dataset.cancel)}/cancel`, {});
     } else if (b.dataset.action === "job-submit") {
-      const tool = document.getElementById("sub-tool").value.trim();
-      const raw = document.getElementById("sub-args").value.trim();
-      const out = await post("/api/jobs", {tool, arguments: raw ? JSON.parse(raw) : {}, mode: document.getElementById("sub-mode").value});
+      const raw = subArgs.trim();
+      const out = await post("/api/jobs", {tool: subTool.trim(), arguments: raw ? JSON.parse(raw) : {}, mode: subMode});
+      subTool = subArgs = "";
       controlMsg = `job ${out.job_id} ${out.state}`;
     } else if (b.dataset.action && b.dataset.action.startsWith("hub-")) {
       const action = b.dataset.action;
