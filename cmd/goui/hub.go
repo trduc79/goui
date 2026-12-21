@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,10 +30,12 @@ import (
 // is not running.
 
 type hubRequest struct {
-	Cmd         string  `json:"cmd"` // call | status | stop
+	Cmd         string  `json:"cmd"` // call | status | stop | input
 	Auth        string  `json:"auth"`
 	Op          uint8   `json:"op,omitempty"`
 	Arg         string  `json:"arg,omitempty"`
+	Data        string  `json:"data,omitempty"` // input: stdin line
+	EOF         bool    `json:"eof,omitempty"`  // input: close stdin
 	TimeoutMs   int     `json:"timeout_ms,omitempty"`
 	Hwnd        uint64  `json:"hwnd,omitempty"`
 	Module      int     `json:"module,omitempty"`
@@ -83,6 +86,12 @@ type hubServer struct {
 	// locate finds the remote session window for a request (tests replace it).
 	locate func(hwnd uintptr) (session, input uintptr, err error)
 
+	// stdin routing for the running command, shared with the connection
+	// goroutines that carry input requests
+	inMu  sync.Mutex
+	inCh  chan execInput
+	early []execInput
+
 	// owned by the worker goroutine
 	scripts  scriptsSent
 	sess     *rdpbridge.HostSession
@@ -91,6 +100,114 @@ type hubServer struct {
 	lastDone time.Time
 	calls    int
 	connects int
+}
+
+// inputQueueSize bounds stdin lines buffered for one command (and early ones).
+const inputQueueSize = 64
+
+// execInput is one stdin line (or EOF) for the running remote command.
+type execInput struct {
+	data string
+	eof  bool
+}
+
+// inputSender is the part of a host session the input pump needs.
+type inputSender interface {
+	SendInput(ctx context.Context, id uint32, data string) error
+	SendInputEOF(ctx context.Context, id uint32) error
+}
+
+// handleInput routes a stdin line to the running command, or buffers it until
+// one starts. It never touches the session itself: only the pump does.
+func (h *hubServer) handleInput(req hubRequest) hubReply {
+	item := execInput{data: req.Data, eof: req.EOF}
+	h.inMu.Lock()
+	defer h.inMu.Unlock()
+	if h.inCh != nil {
+		select {
+		case h.inCh <- item:
+			return hubReply{OK: true}
+		default:
+			return hubReply{Err: "input buffer full"}
+		}
+	}
+	if len(h.early) >= inputQueueSize {
+		return hubReply{Err: "input buffer full"}
+	}
+	h.early = append(h.early, item)
+	return hubReply{OK: true}
+}
+
+// beginInput installs the stdin channel for a running call and flushes lines
+// that arrived early.
+func (h *hubServer) beginInput() chan execInput {
+	inCh := make(chan execInput, inputQueueSize)
+	h.inMu.Lock()
+	for _, item := range h.early {
+		inCh <- item
+	}
+	h.early = nil
+	h.inCh = inCh
+	h.inMu.Unlock()
+	return inCh
+}
+
+// endInput stops accepting input for the call and closes the pump's channel.
+func (h *hubServer) endInput(inCh chan execInput) {
+	h.inMu.Lock()
+	h.inCh = nil
+	h.inMu.Unlock()
+	close(inCh)
+}
+
+// inputPump forwards stdin lines to the running command once its exec id is
+// known (idCh), buffering lines that arrive earlier. On channel close it sends
+// EOF so the remote handler can finish.
+func inputPump(ctx context.Context, sess inputSender, in <-chan execInput, idCh <-chan uint32, done chan<- struct{}) {
+	defer close(done)
+	var id uint32
+	haveID := false
+	var buf []execInput
+	deliver := func(item execInput) {
+		ictx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var err error
+		if item.eof {
+			err = sess.SendInputEOF(ictx, id)
+		} else {
+			err = sess.SendInput(ictx, id, item.data)
+		}
+		if err != nil {
+			rdpbridge.Logf("hub: input delivery failed: %v", err)
+		}
+	}
+	for {
+		select {
+		case got, ok := <-idCh:
+			if !ok {
+				idCh = nil
+				continue
+			}
+			id, haveID = got, true
+			idCh = nil
+			for _, item := range buf {
+				deliver(item)
+			}
+			buf = nil
+		case item, ok := <-in:
+			if !ok {
+				if haveID {
+					deliver(execInput{eof: true})
+				}
+				return
+			}
+			if haveID {
+				deliver(item)
+			} else {
+				buf = append(buf, item)
+			}
+		}
+	}
 }
 
 // locateSession is the real window lookup.
@@ -189,13 +306,28 @@ func (h *hubServer) run(job *hubJob) hubReply {
 		}
 		t0 := time.Now()
 		var res rdpbridge.Result
+		inCh := h.beginInput()
+		idCh := make(chan uint32, 4)
+		pumpDone := make(chan struct{})
+		go inputPump(ctx, sess, inCh, idCh, pumpDone)
 		_, _, _ = h.scripts.callScript(req.Op, req.Arg, func(arg string) ([]byte, bool, error) {
-			res, err = sess.Call(ctx, req.Op, arg)
+			res, err = sess.CallWithInputStream(ctx, req.Op, arg, nil, func(id uint32) {
+				select {
+				case idCh <- id:
+				default: // a retried call keeps the first id
+				}
+			})
 			if err != nil {
 				return nil, false, err
 			}
 			return res.Data, res.OK, nil
 		})
+		h.endInput(inCh)
+		select {
+		case <-pumpDone:
+		case <-time.After(3 * time.Second):
+			rdpbridge.Logf("hub: input pump did not drain in time")
+		}
 		rep.CallMs = time.Since(t0).Milliseconds()
 		h.lastDone = time.Now()
 		if err != nil {
@@ -295,6 +427,9 @@ func (h *hubServer) handle(ctx context.Context, stop context.CancelFunc, c net.C
 	case "stop":
 		reply(hubReply{OK: true, Status: "stopping"})
 		stop()
+		return
+	case "input":
+		reply(h.handleInput(req))
 		return
 	case "call":
 	default:
