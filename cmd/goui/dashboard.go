@@ -305,6 +305,64 @@ func portalAlerts(store *jobstore.Store, dir, hub string) []portal.Alert {
 	return out
 }
 
+// radarURL is the running Radar hub: $GOUI_RADAR_URL, else the default
+// localhost address `goui radar serve` prints.
+func radarURL() string {
+	if u := strings.TrimSpace(os.Getenv("GOUI_RADAR_URL")); u != "" {
+		return strings.TrimSuffix(u, "/")
+	}
+	return "http://127.0.0.1:8788"
+}
+
+// portalRadar reads the Radar hub over its token-guarded HTTP API. The hub is
+// the only writer of the Radar folder, so the portal never opens the store.
+func portalRadar() portal.Radar {
+	out := portal.Radar{URL: radarURL(), Incidents: []map[string]any{}, Alerts: []map[string]any{}}
+	token := os.Getenv("GOUI_RADAR_TOKEN")
+	if token == "" {
+		out.Error = "set GOUI_RADAR_TOKEN to the token printed by `goui radar serve`"
+		return out
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	get := func(path string, v any) error {
+		req, err := http.NewRequest(http.MethodGet, out.URL+path, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("X-Radar-Token", token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("%s: %s", path, resp.Status)
+		}
+		return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(v)
+	}
+	if err := get("/api/radar/incidents", &out.Incidents); err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	if err := get("/api/radar/alerts", &out.Alerts); err != nil {
+		out.Error = err.Error()
+	}
+	var brief struct {
+		Brief string `json:"brief"`
+	}
+	if err := get("/api/radar/brief", &brief); err == nil {
+		out.Brief = brief.Brief
+	}
+	var m struct {
+		Columns []any `json:"columns"`
+		Edges   []any `json:"edges"`
+	}
+	if err := get("/api/radar/map/columns", &m); err == nil {
+		out.Columns, out.Edges = len(m.Columns), len(m.Edges)
+	}
+	return out
+}
+
 // portalSources builds the portal data shared by the dashboard and the MCP
 // server's own portal: status, plugins, logs, hub control and metrics. store
 // may be nil when the caller supplies its own job views.
@@ -330,6 +388,7 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 		Sessions:    portalSessions,
 		Disk:        portalDisk,
 		Alerts:      func() []portal.Alert { return portalAlerts(store, dir, hubState()) },
+		Radar:       portalRadar,
 		Audit: func(e audit.Entry) {
 			if err := al.Append(e); err != nil {
 				fmt.Fprintf(os.Stderr, "goui: audit: %v\n", err)

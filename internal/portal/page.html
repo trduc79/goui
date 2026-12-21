@@ -84,6 +84,7 @@
   <button data-tab="plugins">Plugins</button>
   <button data-tab="audit">Audit</button>
   <button data-tab="sessions">Sessions</button>
+  <button data-tab="radar">Radar</button>
   <button data-tab="metrics">Metrics</button>
   <button data-tab="logs">Logs</button>
 </nav>
@@ -114,7 +115,7 @@ const dur = j => j.started && j.finished ? fmtDur(new Date(j.finished) - new Dat
 
 // mounted is the endpoint list from /api: the same page runs in the dashboard
 // and in the agent, which mount different sources.
-const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", audit: "/api/audit", sessions: "/api/sessions", metrics: "/api/metrics", logs: "/api/logs" };
+const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", audit: "/api/audit", sessions: "/api/sessions", radar: "/api/radar", metrics: "/api/metrics", logs: "/api/logs" };
 let mounted = new Set(), controlMsg = "";
 async function loadEndpoints() {
   try { mounted = new Set((await api("/api")).endpoints); } catch (e) { mounted = new Set(); }
@@ -233,6 +234,32 @@ async function pluginsView() {
   }).join("") + `</div>`;
 }
 
+const shortTime = s => { if (!s || String(s).startsWith("0001")) return ""; const d = new Date(s); return isNaN(d) ? String(s) : d.toLocaleString(); };
+
+async function radarView() {
+  const d = await api("/api/radar");
+  if (d.error) return `<div class="hints">${esc(d.error)}</div><div class="sub">Radar hub: ${esc(d.url || "")}</div>`;
+  let h = `<div class="controls"><button data-action="radar-refresh">Refresh</button><span class="sub">Radar hub: ${esc(d.url || "")}</span></div>`;
+  if (d.brief) h += `<pre style="max-height:30vh">${esc(d.brief)}</pre>`;
+  h += `<div class="grid" style="margin:14px 0">
+    <div class="stat"><b>${esc(d.columns)}</b><span>map columns</span></div>
+    <div class="stat"><b>${esc(d.edges)}</b><span>map edges</span></div>
+    <div class="stat"><b>${esc((d.incidents || []).length)}</b><span>incidents</span></div>
+    <div class="stat"><b>${esc((d.alerts || []).length)}</b><span>alerts</span></div></div>`;
+  h += `<h2 style="font-size:15px;margin:18px 0 8px">Incidents</h2>` + table(["id","day","category","state","first","last"], (d.incidents || []).map(i => `<tr>
+    <td class="num">${esc(i.id)}</td>
+    <td>${esc(i.day || "")}</td>
+    <td>${esc(i.category || "")}</td>
+    <td>${statePill(i.state)}</td>
+    <td class="num">${esc(shortTime(i.first))}</td>
+    <td class="num">${esc(shortTime(i.last))}</td></tr>`), "No incidents.");
+  h += `<h2 style="font-size:15px;margin:18px 0 8px">Alerts</h2>` + table(["at","key","detail"], (d.alerts || []).slice(0, 50).map(a => `<tr>
+    <td class="num">${esc(shortTime(a.at))}</td>
+    <td>${esc(a.key || a.job || a.kind || "")}</td>
+    <td class="wrap">${esc(a.detail || a.msg || JSON.stringify(a).slice(0, 200))}</td></tr>`), "No alerts.");
+  return h;
+}
+
 async function sessionsView() {
   const ss = await api("/api/sessions");
   let h = table(["kind","title","state","detail"], ss.map(s => `<tr>
@@ -282,9 +309,6 @@ const STATS = [
   ["link.rx.data","data received"], ["link.rx.dup","duplicates"], ["link.rx.ahead","early"], ["link.rx.bad","damaged"],
   ["helper.lines","lines read"]
 ];
-const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (ms/1000).toFixed(1)+" s" : Math.round(ms)+" ms";
-const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
-const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function metricCard(s) {
   const sn = s.snapshot, live = s.age_sec < 5;
   let h = `<section class="card"><h2>${esc(s.name)} <span class="pill ${live?"live":""}">${live?"live":"idle "+Math.round(s.age_sec)+" s"}</span></h2>`;
@@ -335,7 +359,7 @@ async function logsView() {
     </div><pre>${esc(content)}</pre>`;
 }
 
-const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, sessions: sessionsView, metrics: metricsView, logs: logsView };
+const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, sessions: sessionsView, radar: radarView, metrics: metricsView, logs: logsView };
 let tab = "overview", renderedTab = "", generation = 0;
 
 // alertBanner is the top-of-page warning strip: failed jobs, no hub, stale records.
@@ -352,7 +376,7 @@ async function alertBanner() {
 async function refresh(auto) {
   const focused = document.activeElement;
   if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
-  if (auto && tab === "audit") return; // the audit log is read when shown, not polled
+  if (auto && (tab === "audit" || tab === "radar")) return; // read on demand, not polled
   const gen = ++generation, myTab = tab;
   // Keep the log box where the reader left it when the same tab re-renders.
   const oldPre = document.querySelector("#view pre");

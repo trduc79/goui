@@ -99,6 +99,19 @@ type Alert struct {
 	Text  string `json:"text"`
 }
 
+// Radar is the read-only view of the Radar hub: a summary of what it holds.
+// The entries stay loose maps because the Radar record shapes are still
+// evolving; the page renders the fields it knows.
+type Radar struct {
+	URL       string           `json:"url,omitempty"`
+	Error     string           `json:"error,omitempty"`
+	Brief     string           `json:"brief,omitempty"`
+	Incidents []map[string]any `json:"incidents"`
+	Alerts    []map[string]any `json:"alerts"`
+	Columns   int              `json:"columns"`
+	Edges     int              `json:"edges"`
+}
+
 // Sources are the portal's data providers. A nil field leaves its endpoint out.
 type Sources struct {
 	// Status reports the process state (uptime, platform, hub).
@@ -126,6 +139,8 @@ type Sources struct {
 	Disk func() Disk
 	// Alerts reports what deserves a banner right now.
 	Alerts func() []Alert
+	// Radar reports the Radar hub's incidents, alerts and map summary.
+	Radar func() Radar
 	// Submit starts a job from tool arguments and returns its id and state.
 	Submit func(args map[string]any) (any, error)
 	// Cancel stops one job.
@@ -221,6 +236,9 @@ func Register(mux *http.ServeMux, s Sources) {
 	}
 	if s.Alerts != nil {
 		mux.HandleFunc("/api/alerts", h.get(h.alerts))
+	}
+	if s.Radar != nil {
+		mux.HandleFunc("/api/radar", h.get(h.radar))
 	}
 	if s.Submit != nil {
 		mux.HandleFunc("POST /api/jobs", h.guarded(h.submit))
@@ -328,6 +346,7 @@ func (h handler) routes(w http.ResponseWriter, r *http.Request) {
 	add(h.s.Sessions != nil, "/api/sessions")
 	add(h.s.Disk != nil, "/api/disk")
 	add(h.s.Alerts != nil, "/api/alerts")
+	add(h.s.Radar != nil, "/api/radar")
 	add(h.s.Submit != nil, "POST /api/jobs")
 	add(h.s.Cancel != nil, "POST /api/jobs/{id}/cancel")
 	add(h.s.Input != nil, "POST /api/jobs/{id}/input")
@@ -491,6 +510,17 @@ func (h handler) alerts(w http.ResponseWriter, r *http.Request) {
 		as = []Alert{}
 	}
 	writeJSON(w, as)
+}
+
+func (h handler) radar(w http.ResponseWriter, r *http.Request) {
+	d := h.s.Radar()
+	if d.Incidents == nil {
+		d.Incidents = []map[string]any{}
+	}
+	if d.Alerts == nil {
+		d.Alerts = []map[string]any{}
+	}
+	writeJSON(w, d)
 }
 
 // pathID parses the job id from a "/api/jobs/{id}/..." route.

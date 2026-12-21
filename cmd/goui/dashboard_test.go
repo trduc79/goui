@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +86,54 @@ func TestPortalAlerts(t *testing.T) {
 	as = portalAlerts(old, dir, "hub running")
 	if len(as) != 1 || as[0].Level != "warn" || !strings.Contains(as[0].Text, "host metrics") {
 		t.Fatalf("stale alerts = %+v", as)
+	}
+}
+
+// The Radar view reads the running hub over HTTP with its token, and explains
+// what to set when the hub is not configured or refuses the token.
+func TestPortalRadar(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Radar-Token") != "tok" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/radar/incidents":
+			_, _ = w.Write([]byte(`[{"id":"12","category":"copy","state":"open"}]`))
+		case "/api/radar/alerts":
+			_, _ = w.Write([]byte(`[{"at":"2026-12-21T10:00:00Z","key":"freshness:sales"}]`))
+		case "/api/radar/brief":
+			_, _ = w.Write([]byte(`{"brief":"2 open incidents"}`))
+		case "/api/radar/map/columns":
+			_, _ = w.Write([]byte(`{"columns":[{"id":"a"},{"id":"b"}],"edges":[{"from":"a","to":"b"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("GOUI_RADAR_URL", srv.URL)
+	t.Setenv("GOUI_RADAR_TOKEN", "tok")
+
+	d := portalRadar()
+	if d.Error != "" {
+		t.Fatal(d.Error)
+	}
+	if len(d.Incidents) != 1 || d.Incidents[0]["id"] != "12" {
+		t.Fatalf("incidents = %+v", d.Incidents)
+	}
+	if len(d.Alerts) != 1 || d.Brief != "2 open incidents" || d.Columns != 2 || d.Edges != 1 {
+		t.Fatalf("radar = %+v", d)
+	}
+
+	// A wrong token is reported, not ignored.
+	t.Setenv("GOUI_RADAR_TOKEN", "nope")
+	if d := portalRadar(); d.Error == "" {
+		t.Fatal("a refused token must be an error")
+	}
+	// Without a token the view says how to set it.
+	t.Setenv("GOUI_RADAR_TOKEN", "")
+	if d := portalRadar(); !strings.Contains(d.Error, "GOUI_RADAR_TOKEN") {
+		t.Fatalf("error = %q", d.Error)
 	}
 }
 

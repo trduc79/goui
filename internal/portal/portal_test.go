@@ -588,6 +588,22 @@ func TestAlerts(t *testing.T) {
 	}
 }
 
+func TestRadar(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, Sources{Radar: func() Radar {
+		return Radar{URL: "http://x", Incidents: []map[string]any{{"id": "12"}}, Columns: 2, Edges: 1}
+	}})
+	rr := do(mux, "GET", "/api/radar", nil)
+	var d Radar
+	decode(t, rr, &d)
+	if d.URL != "http://x" || len(d.Incidents) != 1 || d.Columns != 2 || d.Edges != 1 {
+		t.Fatalf("radar = %+v", d)
+	}
+	if d.Alerts == nil {
+		t.Fatal("alerts must be an empty array, not null")
+	}
+}
+
 func TestPluginsAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, Sources{
