@@ -9,10 +9,10 @@ import (
 	"goui/internal/automation"
 	"goui/internal/inputmode"
 	"goui/internal/onenote"
+	"goui/internal/remotedesktop"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
-	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -501,7 +501,7 @@ func tools(e *automation.Engine) []tool {
 			},
 		},
 		{
-			Name: "goui_input_modes",
+			Name:        "goui_input_modes",
 			Description: "List, for every supported app (teams, slack, onenote, storageexplorer, windowsapp, remotedesktop, act, edge, the remote host), which commands stay in the background, which only activate the app briefly (UI Automation on a Chromium window; the previous window is restored) and which need the app in the foreground with real input. Each entry says whether it was measured on a live app or read from the code. Read-only; takes no action.",
 			InputSchema: schema(map[string]any{"app": desc(pStr, "Optional app name filter, e.g. teams.")}),
 			run: func(a args) (any, error) {
@@ -1320,6 +1320,7 @@ func tools(e *automation.Engine) []tool {
 	ts = append(ts, appLinkTool())
 	ts = append(ts, remoteEdgeTool())
 	ts = append(ts, remoteShellTools()...)
+	ts = append(ts, radarTools()...)
 	ts = append(ts, remoteDiskTools()...)
 	return ts
 }
