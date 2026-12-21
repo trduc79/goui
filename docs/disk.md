@@ -154,5 +154,5 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
   remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
   the plan. Antivirus and disconnect behaviour still need a person.
 - **D3** the long run
-  test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
+  test.
 - **D4** host to remote uploads and the request queue (needs its own review).

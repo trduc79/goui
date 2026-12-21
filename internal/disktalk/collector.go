@@ -113,6 +113,7 @@ type Collector struct {
 	dirty   map[string]bool // namespaces whose ack must be rewritten
 	lastAck map[string]time.Time
 	probes  []time.Duration // end-to-end delays of probes (the last few)
+	kick    chan struct{}   // a change in the shared folder: scan now
 	stop    chan struct{}
 	wg      sync.WaitGroup
 }
@@ -131,7 +132,8 @@ func NewCollector(cfg CollectorConfig) (*Collector, error) {
 	if err := os.MkdirAll(cfg.RecvDir, 0o700); err != nil {
 		return nil, err
 	}
-	c := &Collector{cfg: cfg, recv: map[string]*Recv{}, seen: map[string]fileSeen{}, dirty: map[string]bool{}, lastAck: map[string]time.Time{}, stop: make(chan struct{})}
+	c := &Collector{cfg: cfg, recv: map[string]*Recv{}, seen: map[string]fileSeen{}, dirty: map[string]bool{}, lastAck: map[string]time.Time{},
+		kick: make(chan struct{}, 1), stop: make(chan struct{})}
 	ents, _ := os.ReadDir(cfg.RecvDir)
 	for _, e := range ents {
 		if !e.IsDir() {
@@ -162,11 +164,23 @@ func (c *Collector) saveRecv(r *Recv) {
 	}
 }
 
-// Start scans every interval in the background.
+// Start scans every interval in the background, and at once when the shared
+// folder changes (ReadDirectoryChangesW on Windows). The timer stays as the
+// fallback: a watch can be lost, and the folder may not exist yet.
 func (c *Collector) Start(every time.Duration) {
 	if every <= 0 {
 		every = 2 * time.Second
 	}
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		watchDir(c.cfg.Dir, func() {
+			select {
+			case c.kick <- struct{}{}:
+			default:
+			}
+		}, c.stop)
+	}()
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -177,6 +191,7 @@ func (c *Collector) Start(every time.Duration) {
 			select {
 			case <-c.stop:
 				return
+			case <-c.kick:
 			case <-t.C:
 			}
 		}
