@@ -34,6 +34,7 @@ const (
 	OpPing     uint8 = 5
 	OpPong     uint8 = 6
 	OpBye      uint8 = 7
+	OpInput    uint8 = 8
 )
 
 // Exec operation codes (the allowlist of actions the in-session helper runs).
@@ -85,6 +86,40 @@ type Result struct {
 	ID   uint32
 	OK   bool
 	Data []byte
+}
+
+// Input is extra stdin data for a running Exec, correlated by the same ID.
+// EOF closes the command's stdin.
+type Input struct {
+	ID   uint32
+	Data string
+	EOF  bool
+}
+
+// Encode returns the compact wire form of an Input message.
+func (m Input) Encode() []byte {
+	b := []byte{OpInput}
+	b = binary.AppendUvarint(b, uint64(m.ID))
+	var flags byte
+	if m.EOF {
+		flags = 1
+	}
+	b = append(b, flags)
+	return appendStr(b, m.Data)
+}
+
+// DecodeInput parses an Input produced by Input.Encode.
+func DecodeInput(msg []byte) (Input, error) {
+	r := reader{b: msg}
+	if op, _ := r.byte(); op != OpInput {
+		return Input{}, errors.New("rdpbridge: not an input")
+	}
+	var in Input
+	in.ID = uint32(r.uvarint())
+	flags, _ := r.byte()
+	in.EOF = flags&1 != 0
+	in.Data = r.str()
+	return in, r.err
 }
 
 // Encode returns the compact (uncompressed) wire form of a Hello.

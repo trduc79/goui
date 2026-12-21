@@ -208,7 +208,9 @@ func (j *Job) Result() (any, error)
    every top-level window so jobs can target each hwnd separately); Edge
    multi-window helper (not started: the repo has no Edge adapter yet).
 5. rdpbridge: helper-side dispatcher (done: `Executor.SetMaxParallel` +
-   concurrent `HelperServe` with idempotent in-flight dedupe); host-side
-   per-session scheduling is the MCP queue with `session:<sid>` resources and
-   the foreground lane (done); input streaming into a running remote command
-   (not done: the command protocol has no stdin opcode yet).
+   ordered worker queue); host-side per-session scheduling is the MCP queue
+   with `session:<sid>` resources and the foreground lane (done); input
+   streaming (done at the session layer: `OpInput`, `Executor.RegisterStream`,
+   `HostSession.CallWithInput`/`RemoteEngine.CallStream`; wiring
+   `goui_queue_input` through the MCP remote tools still needs the tool layer
+   to expose a session/exec id).

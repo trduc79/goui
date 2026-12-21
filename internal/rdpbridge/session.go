@@ -39,12 +39,29 @@ var (
 // argument; the returned bytes become the Result payload.
 type ExecFunc func(ctx context.Context, arg string) ([]byte, error)
 
+// ExecStreamFunc runs one allowed operation that also consumes stdin while it
+// runs. stdin is closed when the host signals EOF, the command is cancelled,
+// or it finishes.
+type ExecStreamFunc func(ctx context.Context, arg string, stdin <-chan string) ([]byte, error)
+
+// inputBuffer bounds stdin queued for one command.
+const inputBuffer = 64
+
 // Executor is the helper's allowlist: only registered opcodes may run.
 type Executor struct {
 	mu      sync.RWMutex
 	ops     map[uint8]ExecFunc
+	streams map[uint8]ExecStreamFunc
 	running atomic.Int32 // commands in progress; the idle timeout waits for them
 	lastEnd atomic.Int64 // unix nanoseconds when the last result reached the host (or the command failed)
+
+	inMu   sync.Mutex
+	inputs map[uint32]chan string // stdin of running stream commands, by exec id
+	// Input can arrive before the worker registers the stdin channel, since
+	// the read loop dispatches asynchronously. A small per-id buffer bridges
+	// that window.
+	pending    map[uint32][]string
+	pendingEOF map[uint32]bool
 
 	working     atomic.Int32 // commands executing now (not counting sending their results)
 	onWork      func(working bool)
@@ -106,7 +123,15 @@ func (e *Executor) LastFinished() time.Time {
 
 // NewExecutor returns an empty allowlist. Register the operations the helper is
 // permitted to perform; everything else is refused with ErrOpNotAllowed.
-func NewExecutor() *Executor { return &Executor{ops: map[uint8]ExecFunc{}} }
+func NewExecutor() *Executor {
+	return &Executor{
+		ops:        map[uint8]ExecFunc{},
+		streams:    map[uint8]ExecStreamFunc{},
+		inputs:     map[uint32]chan string{},
+		pending:    map[uint32][]string{},
+		pendingEOF: map[uint32]bool{},
+	}
+}
 
 // Register adds (or replaces) the handler for op.
 func (e *Executor) Register(op uint8, fn ExecFunc) {
@@ -115,7 +140,50 @@ func (e *Executor) Register(op uint8, fn ExecFunc) {
 	e.mu.Unlock()
 }
 
-func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error) {
+// RegisterStream adds (or replaces) a handler for op that also receives stdin.
+// Input messages carrying the command's id are delivered to it until EOF.
+func (e *Executor) RegisterStream(op uint8, fn ExecStreamFunc) {
+	e.mu.Lock()
+	e.streams[op] = fn
+	e.mu.Unlock()
+}
+
+// DeliverInput queues stdin data for the running command id. It never blocks
+// and reports whether the data was accepted (false only when the per-command
+// buffer is full).
+func (e *Executor) DeliverInput(id uint32, data string) bool {
+	e.inMu.Lock()
+	defer e.inMu.Unlock()
+	if ch := e.inputs[id]; ch != nil {
+		select {
+		case ch <- data:
+			return true
+		default:
+			return false
+		}
+	}
+	if len(e.pending[id]) >= inputBuffer {
+		return false
+	}
+	e.pending[id] = append(e.pending[id], data)
+	return true
+}
+
+// DeliverEOF closes the stdin of the running command id (or marks it closed
+// before it starts).
+func (e *Executor) DeliverEOF(id uint32) bool {
+	e.inMu.Lock()
+	defer e.inMu.Unlock()
+	if ch := e.inputs[id]; ch != nil {
+		delete(e.inputs, id)
+		close(ch)
+		return true
+	}
+	e.pendingEOF[id] = true
+	return true
+}
+
+func (e *Executor) account(ctx context.Context, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 	e.running.Add(1)
 	e.working.Add(1)
 	e.notifyWork()
@@ -133,15 +201,59 @@ func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error
 	if err := ctx.Err(); err != nil {
 		return nil, err // already cancelled (bye/close): do not start the handler
 	}
+	return fn(ctx)
+}
+
+func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error) {
+	return e.account(ctx, func(ctx context.Context) ([]byte, error) {
+		e.mu.RLock()
+		fn := e.ops[op]
+		e.mu.RUnlock()
+		if fn == nil {
+			return nil, ErrOpNotAllowed
+		}
+		t0 := time.Now()
+		defer func() { Stats.Since("helper.task", t0) }()
+		return fn(ctx, arg)
+	})
+}
+
+// runInput runs op with stdin when a stream handler is registered for it,
+// otherwise it behaves like run.
+func (e *Executor) runInput(ctx context.Context, id uint32, op uint8, arg string) ([]byte, error) {
 	e.mu.RLock()
-	fn := e.ops[op]
+	stream := e.streams[op]
 	e.mu.RUnlock()
-	if fn == nil {
-		return nil, ErrOpNotAllowed
+	if stream == nil {
+		return e.run(ctx, op, arg)
 	}
-	t0 := time.Now()
-	defer func() { Stats.Since("helper.task", t0) }()
-	return fn(ctx, arg)
+	return e.account(ctx, func(ctx context.Context) ([]byte, error) {
+		stdin := make(chan string, inputBuffer)
+		e.inMu.Lock()
+		for _, line := range e.pending[id] {
+			stdin <- line
+		}
+		earlyEOF := e.pendingEOF[id]
+		delete(e.pending, id)
+		delete(e.pendingEOF, id)
+		if earlyEOF {
+			close(stdin)
+		} else {
+			e.inputs[id] = stdin
+		}
+		e.inMu.Unlock()
+		defer func() {
+			e.inMu.Lock()
+			if ch, ok := e.inputs[id]; ok && ch == stdin {
+				delete(e.inputs, id)
+				close(stdin)
+			}
+			e.inMu.Unlock()
+		}()
+		t0 := time.Now()
+		defer func() { Stats.Since("helper.task", t0) }()
+		return stream(ctx, arg, stdin)
+	})
 }
 
 // --- helper side ---
@@ -209,7 +321,7 @@ func (h *helperState) handle(ctx context.Context, e Exec) (packed []byte) {
 		h.mu.Unlock()
 	}()
 
-	data, err := h.exec.run(ctx, e.Op, e.Arg)
+	data, err := h.exec.runInput(ctx, e.ID, e.Op, e.Arg)
 	res := Result{ID: e.ID, OK: err == nil}
 	if err != nil {
 		res.Data = []byte(err.Error())
@@ -358,6 +470,16 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 			return ErrSessionBye
 		}
 		if op != OpExec {
+			if op == OpInput {
+				in, derr := DecodeInput(msg)
+				if derr == nil {
+					if in.EOF {
+						exec.DeliverEOF(in.ID)
+					} else if !exec.DeliverInput(in.ID, in.Data) {
+						Logf("helper: dropped input for exec %d (buffer full)", in.ID)
+					}
+				}
+			}
 			continue // ignore anything that is not a command
 		}
 		e, err := DecodeExec(msg)
@@ -543,6 +665,77 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 	}
 }
 
+// CallWithInput sends one command and streams input lines to it while it runs.
+// The command's stdin is closed when input is closed or ctx is done. It returns
+// the command's Result, like Call. input may be nil for no stdin.
+func (s *HostSession) CallWithInput(ctx context.Context, op uint8, arg string, input <-chan string) (Result, error) {
+	if err := waitWhilePaused(ctx); err != nil {
+		return Result{}, err
+	}
+	id := atomic.AddUint32(&s.nextID, 1)
+	ch := make(chan Result, 1)
+	s.mu.Lock()
+	s.waiters[id] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.waiters, id)
+		s.mu.Unlock()
+	}()
+
+	t0 := time.Now()
+	sctx := ctx
+	if s.SendTimeout > 0 {
+		var c context.CancelFunc
+		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
+		defer c()
+	}
+	if err := s.pipe.SendMessage(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+		if ctx.Err() == nil {
+			return Result{}, &NotSentError{Err: err}
+		}
+		return Result{}, err
+	}
+	Stats.Since("call.send", t0)
+
+	if input != nil {
+		go func() {
+			for {
+				select {
+				case line, ok := <-input:
+					ictx, cancel := context.WithTimeout(ctx, 2*time.Second)
+					var err error
+					if ok {
+						err = s.pipe.SendMessage(ictx, Pack(Input{ID: id, Data: line}.Encode()))
+					} else {
+						err = s.pipe.SendMessage(ictx, Pack(Input{ID: id, EOF: true}.Encode()))
+					}
+					cancel()
+					if err != nil || !ok {
+						return
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	t1 := time.Now()
+	select {
+	case r := <-ch:
+		Stats.Since("call.wait", t1)
+		return r, nil
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	case <-s.ctx.Done():
+		if s.err != nil {
+			return Result{}, s.err
+		}
+		return Result{}, ErrSessionClosed
+	}
+}
+
 func (s *HostSession) recvLoop() {
 	for {
 		raw, err := s.pipe.ReceiveMessage(s.ctx)
@@ -608,6 +801,20 @@ func (e *RemoteEngine) Type(ctx context.Context, text string) error {
 func (e *RemoteEngine) Click(ctx context.Context, selector string) error {
 	_, err := e.call(ctx, ExecClick, selector)
 	return err
+}
+
+// CallStream runs one command and feeds input lines to it while it runs. A nil
+// input runs the command without stdin. The helper must have registered op as
+// a stream handler.
+func (e *RemoteEngine) CallStream(ctx context.Context, op uint8, arg string, input <-chan string) ([]byte, error) {
+	r, err := e.s.CallWithInput(ctx, op, arg, input)
+	if err != nil {
+		return nil, err
+	}
+	if !r.OK {
+		return nil, errors.New(string(r.Data))
+	}
+	return r.Data, nil
 }
 
 func (e *RemoteEngine) call(ctx context.Context, op uint8, arg string) ([]byte, error) {

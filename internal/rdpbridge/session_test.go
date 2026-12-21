@@ -518,3 +518,82 @@ func TestExecQueueFIFOAndClose(t *testing.T) {
 		t.Fatal("pop after close returned an item")
 	}
 }
+
+func TestInputCodec(t *testing.T) {
+	for _, in := range []Input{{ID: 7, Data: "hello"}, {ID: 8, EOF: true}, {ID: 9}} {
+		got, err := DecodeInput(in.Encode())
+		if err != nil || got != in {
+			t.Fatalf("roundtrip %+v = %+v, %v", in, got, err)
+		}
+	}
+	if _, err := DecodeInput(Exec{ID: 1}.Encode()); err == nil {
+		t.Fatal("decoding an exec as input succeeded")
+	}
+}
+
+func TestExecutorStreamInput(t *testing.T) {
+	exec := NewExecutor()
+	exec.RegisterStream(ExecType, func(_ context.Context, arg string, stdin <-chan string) ([]byte, error) {
+		var lines []string
+		for line := range stdin {
+			lines = append(lines, line)
+		}
+		return []byte(arg + ":" + strings.Join(lines, ",")), nil
+	})
+	// Input and EOF that arrive before the command starts are buffered.
+	if !exec.DeliverInput(5, "early") || !exec.DeliverEOF(5) {
+		t.Fatal("early input/EOF refused")
+	}
+	out, err := exec.runInput(context.Background(), 5, ExecType, "arg")
+	if err != nil || string(out) != "arg:early" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	// A non-stream op still runs normally.
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) { return []byte("plain"), nil })
+	if out, err := exec.runInput(context.Background(), 7, ExecReadFile, "f"); err != nil || string(out) != "plain" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestCallWithInputStreamsInput(t *testing.T) {
+	a, b, stop := NewLoopback(FaultConfig{})
+	defer stop()
+	la := NewLink(a, LinkOptions{Retransmit: 5 * time.Millisecond})
+	lb := NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond})
+	defer la.Close()
+	defer lb.Close()
+	hostPipe := NewMessagePipe(la, 64)
+	helperPipe := NewMessagePipe(lb, 64)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	exec := NewExecutor()
+	exec.RegisterStream(ExecType, func(_ context.Context, arg string, stdin <-chan string) ([]byte, error) {
+		var lines []string
+		for line := range stdin {
+			lines = append(lines, line)
+		}
+		return []byte(arg + ":" + strings.Join(lines, ",")), nil
+	})
+	sidOut := make(chan string, 1)
+	startHelper(ctx, helperPipe, exec, sidOut)
+	hs, err := HostConnect(ctx, hostPipe, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hs.Close()
+	<-sidOut
+
+	input := make(chan string, 8)
+	for _, line := range []string{"a", "b", "c"} {
+		input <- line
+	}
+	close(input)
+	data, err := NewRemoteEngine(hs).CallStream(ctx, ExecType, "arg", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "arg:a,b,c" {
+		t.Fatalf("data = %q", data)
+	}
+}
