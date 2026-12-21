@@ -1,10 +1,16 @@
 package mcp
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"testing"
+	"time"
 
+	"goui/internal/automation"
 	"goui/internal/jobs"
 )
 
@@ -170,5 +176,89 @@ func TestQueueStatusOverview(t *testing.T) {
 	close(release)
 	if _, err := q.byID[id].Wait(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestServeQueueEndToEnd drives the queue tools through the real MCP protocol:
+// submit a tool job, poll its status until done, and read its result.
+func TestServeQueueEndToEnd(t *testing.T) {
+	e := automation.NewEngine()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Serve(e, inR, outW) }()
+	sc := bufio.NewScanner(outR)
+
+	call := func(id int, method, params string) map[string]any {
+		t.Helper()
+		p := ""
+		if params != "" {
+			p = `,"params":` + params
+		}
+		if _, err := io.WriteString(inW, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":%q%s}`+"\n", id, method, p)); err != nil {
+			t.Fatal(err)
+		}
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				t.Fatalf("bad response %q: %v", sc.Text(), err)
+			}
+			if got, _ := m["id"].(float64); int(got) == id {
+				return m
+			}
+		}
+		t.Fatal("no response")
+		return nil
+	}
+	resultText := func(m map[string]any) string {
+		t.Helper()
+		res, _ := m["result"].(map[string]any)
+		content, _ := res["content"].([]any)
+		if len(content) == 0 {
+			t.Fatalf("no content in %+v", m)
+		}
+		text, _ := content[0].(map[string]any)["text"].(string)
+		return text
+	}
+
+	call(1, "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}`)
+	sub := call(2, "tools/call", `{"name":"goui_queue_submit","arguments":{"tool":"goui_status"}}`)
+	var submitted map[string]any
+	if err := json.Unmarshal([]byte(resultText(sub)), &submitted); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := submitted["job_id"].(float64)
+	if id == 0 {
+		t.Fatalf("submitted = %+v", submitted)
+	}
+
+	state := ""
+	for i := 0; i < 100 && state != "done"; i++ {
+		st := call(3+i, "tools/call", fmt.Sprintf(`{"name":"goui_queue_status","arguments":{"job_id":%d}}`, int64(id)))
+		var status map[string]any
+		if err := json.Unmarshal([]byte(resultText(st)), &status); err != nil {
+			t.Fatal(err)
+		}
+		state, _ = status["state"].(string)
+		if state == "done" {
+			if status["result"] == nil {
+				t.Fatalf("done job without result: %+v", status)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state != "done" {
+		t.Fatalf("job state = %q", state)
+	}
+
+	_ = inW.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return after input closed")
 	}
 }
