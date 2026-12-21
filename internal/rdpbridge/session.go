@@ -48,6 +48,25 @@ type Executor struct {
 	working     atomic.Int32 // commands executing now (not counting sending their results)
 	onWork      func(working bool)
 	taskTimeout time.Duration
+	maxParallel atomic.Int32
+}
+
+// SetMaxParallel bounds how many commands the helper runs at once. 1 is the
+// default (commands run one after another); higher values let independent
+// commands overlap when the host sends them concurrently. Set it before serving.
+func (e *Executor) SetMaxParallel(n int) {
+	if n < 1 {
+		n = 1
+	}
+	e.maxParallel.Store(int32(n))
+}
+
+// MaxParallel returns the configured concurrency bound (at least 1).
+func (e *Executor) MaxParallel() int {
+	if n := e.maxParallel.Load(); n > 0 {
+		return int(n)
+	}
+	return 1
 }
 
 // SetWorkHook registers f to be called when the executor starts working (a
@@ -115,24 +134,36 @@ func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error
 type helperState struct {
 	exec *Executor
 
-	mu    sync.Mutex
-	cache map[uint32][]byte // exec id -> packed Result message
-	order []uint32          // insertion order, for bounded eviction
-	cap   int
+	mu       sync.Mutex
+	cache    map[uint32][]byte // exec id -> packed Result message
+	order    []uint32          // insertion order, for bounded eviction
+	inflight map[uint32]chan struct{}
+	cap      int
 }
 
 func newHelperState(exec *Executor) *helperState {
-	return &helperState{exec: exec, cache: map[uint32][]byte{}, cap: 64}
+	return &helperState{exec: exec, cache: map[uint32][]byte{}, inflight: map[uint32]chan struct{}{}, cap: 64}
 }
 
 // handle runs an exec (or returns the cached result for a repeated id) and
-// returns the packed Result message to send back.
+// returns the packed Result message to send back. Concurrent duplicates wait
+// for the first run instead of executing twice.
 func (h *helperState) handle(ctx context.Context, e Exec) []byte {
 	h.mu.Lock()
 	if cached, ok := h.cache[e.ID]; ok {
 		h.mu.Unlock()
 		return cached
 	}
+	if wait, ok := h.inflight[e.ID]; ok {
+		h.mu.Unlock()
+		<-wait
+		h.mu.Lock()
+		cached := h.cache[e.ID]
+		h.mu.Unlock()
+		return cached
+	}
+	wait := make(chan struct{})
+	h.inflight[e.ID] = wait
 	h.mu.Unlock()
 
 	data, err := h.exec.run(ctx, e.Op, e.Arg)
@@ -145,12 +176,14 @@ func (h *helperState) handle(ctx context.Context, e Exec) []byte {
 	packed := Pack(res.Encode())
 
 	h.mu.Lock()
+	delete(h.inflight, e.ID)
 	h.cache[e.ID] = packed
 	h.order = append(h.order, e.ID)
 	for len(h.order) > h.cap {
 		delete(h.cache, h.order[0])
 		h.order = h.order[1:]
 	}
+	close(wait)
 	h.mu.Unlock()
 	return packed
 }
@@ -189,28 +222,15 @@ func HelperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (sid st
 const resultSendLimit = 60 * time.Second
 
 // HelperServe runs the command loop until ctx is done or the pipe fails,
-// dispatching each exec through the Executor and replying with a Result.
+// dispatching each exec through the Executor and replying with a Result. Up to
+// Executor.MaxParallel commands run at once, and every result is sent from its
+// own goroutine, so this loop keeps reading - and can always hear the host's
+// goodbye - while commands run or results are on their way.
 func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 	h := newHelperState(exec)
-	// Results are sent from a goroutine, so this loop keeps reading while one is
-	// on its way. Otherwise a result whose last acknowledgement never arrives
-	// (the host closed first) would leave the helper deaf to the host's goodbye
-	// and to every later command.
-	sendCtx, cancelSend := context.WithCancel(ctx)
-	defer cancelSend()
-	var sendDone chan error // result in flight; nil when none
-	waitSend := func() error {
-		if sendDone == nil {
-			return nil
-		}
-		select {
-		case err := <-sendDone:
-			sendDone = nil
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	execCtx, cancelExec := context.WithCancel(ctx)
+	defer cancelExec()
+	sem := make(chan struct{}, exec.MaxParallel())
 	for {
 		raw, err := pipe.ReceiveMessage(ctx)
 		if err != nil {
@@ -222,7 +242,7 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		}
 		op, _ := OpcodeOf(msg)
 		if op == OpBye {
-			cancelSend() // the host has what it needs: stop sending
+			cancelExec() // the host has what it needs: stop running and sending
 			return ErrSessionBye
 		}
 		if op != OpExec {
@@ -232,25 +252,27 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		if err != nil {
 			continue
 		}
-		// The previous result must be out before the next command's result goes.
-		if err := waitSend(); err != nil {
-			Logf("helper: result delivery failed: %v", err)
-		}
-		reply := h.handle(ctx, e)
-		// Delivering the result can take seconds over the optical link. The idle
-		// time runs from when the host has received it, so the session counts as
-		// busy while it is sent, but only for a bounded time.
-		exec.running.Add(1)
-		done := make(chan error, 1)
-		sendDone = done
-		go func() {
-			sctx, c := context.WithTimeout(sendCtx, resultSendLimit)
-			defer c()
+		go func(e Exec) {
+			select {
+			case sem <- struct{}{}:
+			case <-execCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			reply := h.handle(execCtx, e)
+			// Delivering the result can take seconds over the optical link. The
+			// idle time runs from when the host has received it, so the session
+			// counts as busy while it is sent, but only for a bounded time.
+			exec.running.Add(1)
+			defer exec.running.Add(-1)
+			sctx, cancel := context.WithTimeout(execCtx, resultSendLimit)
+			defer cancel()
 			err := pipe.SendMessage(sctx, reply)
 			exec.lastEnd.Store(time.Now().UnixNano())
-			exec.running.Add(-1)
-			done <- err
-		}()
+			if err != nil {
+				Logf("helper: result delivery failed: %v", err)
+			}
+		}(e)
 	}
 }
 
@@ -259,8 +281,8 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 // HostSession is the host end of an established session: it correlates Results
 // to the Calls that produced them.
 type HostSession struct {
-	pipe *MessagePipe
-	sid  string
+	pipe  *MessagePipe
+	sid   string
 	hello Hello
 
 	ctx    context.Context

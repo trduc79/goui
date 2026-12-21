@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -189,5 +190,138 @@ func TestHelperServeHearsGoodbyeWhileResultUnacked(t *testing.T) {
 			t.Fatal("executor still busy after the goodbye")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// helperPipePair wires a host and helper pipe over the in-memory loopback.
+func helperPipePair(t *testing.T) (hostPipe, helperPipe *MessagePipe) {
+	t.Helper()
+	a, b, stop := NewLoopback(FaultConfig{})
+	t.Cleanup(stop)
+	opt := LinkOptions{Retransmit: 5 * time.Millisecond}
+	host := NewLink(a, opt)
+	helper := NewLink(b, opt)
+	t.Cleanup(func() { host.Close(); helper.Close() })
+	return NewMessagePipe(host, 64), NewMessagePipe(helper, 64)
+}
+
+func TestHelperServeRunsCommandsInParallel(t *testing.T) {
+	hostPipe, helperPipe := helperPipePair(t)
+	exec := NewExecutor()
+	exec.SetMaxParallel(2)
+	reached := make(chan struct{}, 2)
+	release := make(chan struct{})
+	exec.Register(ExecReadFile, func(ctx context.Context, arg string) ([]byte, error) {
+		reached <- struct{}{}
+		select {
+		case <-release:
+			return []byte("done:" + arg), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HelperServe(ctx, helperPipe, exec) }()
+
+	for id, arg := range []string{"a", "b"} {
+		if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: uint32(id + 1), Op: ExecReadFile, Arg: arg}.Encode())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both handlers must run at the same time: a serialized helper would only
+	// reach the first one before the release.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-reached:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("only %d command(s) ran concurrently", i)
+		}
+	}
+	close(release)
+	ids := map[uint32]bool{}
+	for len(ids) < 2 {
+		raw, err := hostPipe.ReceiveMessage(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, _ := Unpack(raw)
+		r, err := DecodeResult(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.OK {
+			t.Fatalf("result %d not ok: %s", r.ID, r.Data)
+		}
+		ids[r.ID] = true
+	}
+	cancel()
+	<-done
+}
+
+func TestHelperServeDefaultIsSequential(t *testing.T) {
+	hostPipe, helperPipe := helperPipePair(t)
+	exec := NewExecutor() // default MaxParallel is 1
+	reached := make(chan struct{}, 2)
+	release := make(chan struct{})
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) {
+		reached <- struct{}{}
+		<-release
+		return nil, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HelperServe(ctx, helperPipe, exec) }()
+
+	for id := uint32(1); id <= 2; id++ {
+		if err := hostPipe.SendMessage(ctx, Pack(Exec{ID: id, Op: ExecReadFile}.Encode())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-reached
+	select {
+	case <-reached:
+		t.Fatal("second command ran while the first was still blocked")
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(release)
+	select { // the second command now runs
+	case <-reached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second command never ran")
+	}
+	cancel()
+	<-done
+}
+
+func TestHelperIdempotentDispatchConcurrent(t *testing.T) {
+	var calls int32
+	exec := NewExecutor()
+	block := make(chan struct{})
+	exec.Register(ExecReadFile, func(context.Context, string) ([]byte, error) {
+		atomic.AddInt32(&calls, 1)
+		<-block
+		return []byte("value"), nil
+	})
+	h := newHelperState(exec)
+	var wg sync.WaitGroup
+	outs := make([][]byte, 2)
+	for i := range outs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			outs[i] = h.handle(context.Background(), Exec{ID: 9, Op: ExecReadFile})
+		}(i)
+	}
+	time.Sleep(100 * time.Millisecond) // let both callers reach handle
+	close(block)
+	wg.Wait()
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("handler ran %d times, want 1", got)
+	}
+	if !bytes.Equal(outs[0], outs[1]) {
+		t.Fatal("duplicate callers got different results")
 	}
 }
