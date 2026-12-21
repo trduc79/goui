@@ -23,9 +23,10 @@ const (
 )
 
 // watchDir calls onChange whenever something under dir changes, until stop is
-// closed. The read is overlapped, so closing stop cancels it at once (CancelIoEx)
-// instead of waiting for the next change. It returns at once when dir cannot be
-// watched; the caller's timer is the fallback.
+// closed. The read is overlapped, so closing stop cancels the pending read
+// (CancelIoEx) instead of waiting for the next change; it returns within half a
+// second. It returns at once when dir cannot be watched; the caller's timer is
+// the fallback.
 func watchDir(dir string, onChange func(), stop <-chan struct{}) {
 	p, err := syscall.UTF16PtrFromString(dir)
 	if err != nil {
@@ -47,6 +48,13 @@ func watchDir(dir string, onChange func(), stop <-chan struct{}) {
 	filter := uintptr(syscall.FILE_NOTIFY_CHANGE_FILE_NAME | syscall.FILE_NOTIFY_CHANGE_DIR_NAME |
 		syscall.FILE_NOTIFY_CHANGE_LAST_WRITE | syscall.FILE_NOTIFY_CHANGE_SIZE)
 	for {
+		// Checked before every read: a folder that changes all the time signals
+		// the event again and again, and the wait below would never time out.
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		var n uint32
 		ov := syscall.Overlapped{HEvent: syscall.Handle(ev)}
 		r, _, e := procReadDirChanges.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 1 /* subtree */,

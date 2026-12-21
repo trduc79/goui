@@ -23,37 +23,65 @@ func TestWatchDir(t *testing.T) {
 		}, stop)
 		close(done)
 	}()
-	time.Sleep(50 * time.Millisecond) // let the watch start
-	if err := os.WriteFile(filepath.Join(dir, "x.gdk"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-changed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no change was reported")
+	// Keep writing until a change is reported: the watch may not be armed yet.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := os.WriteFile(filepath.Join(dir, "x.gdk"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-changed:
+		case <-time.After(200 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("no change was reported")
+			}
+			continue
+		}
+		break
 	}
 	// Closing stop cancels the pending read: watchDir returns promptly.
 	close(stop)
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("watchDir did not return after stop")
 	}
 }
 
-// With an hour-long timer, only the watch can make the collector scan.
+// A change with no timer help: the collector scans once at Start, then only the
+// watch can make it scan again (the timer is an hour away).
 func TestCollectorWakesOnAChange(t *testing.T) {
-	e := newColEnv(t, nil)
+	scans := make(chan struct{}, 64)
+	e := newColEnv(t, func(c *CollectorConfig) {
+		c.Metrics = func(Metrics) {
+			select {
+			case scans <- struct{}{}:
+			default:
+			}
+		}
+	})
 	e.c.Start(time.Hour)
 	defer e.c.Close()
+	select {
+	case <-scans: // the first scan, before anything was written
+	case <-time.After(5 * time.Second):
+		t.Fatal("the collector never scanned")
+	}
 	e.chunk(0, 1, gz("a,b\n1,2\n"))
+	select {
+	case <-scans:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the collector did not scan after a change (with an hour-long timer)")
+	}
+	// The ack follows (a scan may run while the file is still being written).
+	ack := filepath.Join(e.share, e.ns, "in", AckName)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, err := os.Stat(filepath.Join(e.share, e.ns, "in", AckName)); err == nil {
+		if _, err := os.Stat(ack); err == nil {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the collector did not scan after a change (with an hour-long timer)")
+			t.Fatal("the ack was not written")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
