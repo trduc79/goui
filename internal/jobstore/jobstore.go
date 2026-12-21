@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,14 +61,19 @@ func (r Record) DurationMs() int64 {
 }
 
 // Store reads and writes the job records under one folder. Its writes are
-// serialized, so several goroutines may record jobs at once.
+// serialized, so several goroutines may record jobs at once; it assumes one
+// agent process writes a folder (see HistoryPath).
 type Store struct {
-	dir string
-	mu  sync.Mutex
+	dir      string
+	maxBytes int
+	keep     int
+	mu       sync.Mutex
 }
 
 // New returns a store rooted at dir.
-func New(dir string) *Store { return &Store{dir: dir} }
+func New(dir string) *Store {
+	return &Store{dir: dir, maxBytes: historyMaxBytes, keep: historyKeep}
+}
 
 // DefaultDir is $GOUI_JOBS_DIR, or <home>\goui\jobs.
 func DefaultDir() string {
@@ -129,13 +135,13 @@ func (s *Store) Append(r Record) error {
 // s.mu must be held.
 func (s *Store) trimLocked() error {
 	st, err := os.Stat(s.HistoryPath())
-	if errors.Is(err, os.ErrNotExist) || (err == nil && st.Size() < historyMaxBytes) {
+	if errors.Is(err, os.ErrNotExist) || (err == nil && st.Size() < int64(s.maxBytes)) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	keep, err := s.History(historyKeep)
+	keep, err := s.History(s.keep)
 	if err != nil {
 		return err
 	}
@@ -148,7 +154,32 @@ func (s *Store) trimLocked() error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
-	return os.WriteFile(s.HistoryPath(), []byte(buf.String()), 0o600)
+	return writeFileAtomic(s.HistoryPath(), []byte(buf.String()))
+}
+
+// writeFileAtomic replaces path with b through a temp file and a rename, so a
+// reader never sees a truncated file and a crash keeps the old one.
+func writeFileAtomic(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 // SaveActive replaces the active snapshot atomically, so a reader sees either
@@ -166,25 +197,7 @@ func (s *Store) SaveActive(rs []Record) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.dir, "active-*.json")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, s.ActivePath()); err != nil {
-		os.Remove(name)
-		return err
-	}
-	return nil
+	return writeFileAtomic(s.ActivePath(), b)
 }
 
 // Active reads the current snapshot; a missing file means no active jobs.
@@ -204,7 +217,8 @@ func (s *Store) Active() ([]Record, error) {
 }
 
 // History returns the newest limit finished jobs, oldest first. limit <= 0
-// returns everything. Damaged lines (a write cut short) are skipped.
+// returns everything. Damaged lines (a write cut short) are skipped, including
+// one longer than a scanner could hold.
 func (s *Store) History(limit int) ([]Record, error) {
 	f, err := os.Open(s.HistoryPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -214,18 +228,22 @@ func (s *Store) History(limit int) ([]Record, error) {
 		return nil, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	rd := bufio.NewReader(f)
 	var rs []Record
-	for sc.Scan() {
-		var r Record
-		if json.Unmarshal(sc.Bytes(), &r) != nil {
-			continue
+	for {
+		line, err := rd.ReadBytes('\n')
+		if len(line) > 0 {
+			var r Record
+			if json.Unmarshal(line, &r) == nil {
+				rs = append(rs, r)
+			}
 		}
-		rs = append(rs, r)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if limit > 0 && len(rs) > limit {
 		rs = rs[len(rs)-limit:]

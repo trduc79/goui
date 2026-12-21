@@ -37,7 +37,13 @@ Supporting pieces:
 - `internal/jobs`: `Options.OnEvent` reports each lifecycle change
   (queued, running, done, failed, canceled) with the job's error.
 - `internal/mcp`: the queue records every event to the store, so the portal
-  shows jobs from any process that shares the folder.
+  shows the jobs of the agent process that writes the folder.
+
+Limitation: one agent process per store folder for now. The active snapshot is
+replaced as a whole and job ids start at 1 in each process, so two agents
+writing the same folder would overwrite each other's snapshot and collide on
+ids; the history trim is also a read-modify-write that assumes one writer.
+Per-process snapshots and globally unique ids are the next step.
 
 The page (`cmd/goui/dashboard.html`) has tabs: Overview, Jobs, History,
 Plugins, Metrics, Logs.
@@ -121,7 +127,9 @@ Plugins, Metrics, Logs.
 1. Portal API + job store + scheduler events + tabs (this change).
 2. Agent status and in-process portal: serve the same API from the MCP
    process so live jobs and control need no shared folder.
-3. Job actions: submit, cancel, drain, pause, input.
-4. Plugin actions and hub lifecycle with confirmation.
-5. Radar, disk collector and session views.
-6. Auth, audit log and alerts.
+3. Several agents per store: per-process active snapshots, globally unique
+   job ids, an inter-process lock for the history.
+4. Job actions: submit, cancel, drain, pause, input.
+5. Plugin actions and hub lifecycle with confirmation.
+6. Radar, disk collector and session views.
+7. Auth, audit log and alerts.

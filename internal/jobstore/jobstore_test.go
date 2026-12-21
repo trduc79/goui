@@ -92,6 +92,58 @@ func TestHistorySkipsDamagedLines(t *testing.T) {
 	}
 }
 
+func TestHistorySurvivesOversizedLine(t *testing.T) {
+	s := New(t.TempDir())
+	if err := s.Append(rec(1, jobs.Done)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(s.HistoryPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A damaged line longer than any scanner buffer, with no newline.
+	_, _ = f.WriteString(`{"id":2,"name":"` + strings.Repeat("x", 2<<20))
+	f.Close()
+	if err := s.Append(rec(3, jobs.Failed)); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := s.History(0)
+	if err != nil || len(rs) != 2 || rs[0].ID != 1 || rs[1].ID != 3 {
+		t.Fatalf("history = %+v, %v", rs, err)
+	}
+}
+
+func TestHistoryTrimKeepsNewest(t *testing.T) {
+	s := New(t.TempDir())
+	s.maxBytes = 1200
+	s.keep = 2
+	for i := uint64(1); i <= 8; i++ {
+		r := rec(i, jobs.Done)
+		r.Name = strings.Repeat("n", 100)
+		if err := s.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := s.History(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) == 0 || rs[len(rs)-1].ID != 8 {
+		t.Fatalf("newest record lost: %+v", rs)
+	}
+	if len(rs) >= 8 {
+		t.Fatalf("nothing was trimmed: %d records", len(rs))
+	}
+	for _, r := range rs {
+		if r.ID == 1 {
+			t.Fatalf("oldest record survived the trim: %+v", rs)
+		}
+	}
+	if st, _ := os.Stat(s.HistoryPath()); st.Size() > 2*1200 {
+		t.Fatalf("history is %d bytes, far over the cap", st.Size())
+	}
+}
+
 func TestDefaultDirEnv(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("GOUI_JOBS_DIR", d)

@@ -37,9 +37,12 @@ type Scheduler struct {
 	closed  bool
 	allDone chan struct{}
 
-	// events feeds OnEvent; nil when no listener was given.
-	events chan JobInfo
-	evDone chan struct{}
+	// events queue job lifecycle changes for OnEvent; the wake channel is a
+	// hint and evClosed ends the consumer once the queue is empty.
+	evQueue  []JobInfo
+	evWake   chan struct{}
+	evClosed bool
+	evDone   chan struct{}
 
 	wg sync.WaitGroup
 }
@@ -51,27 +54,48 @@ func New(opts Options) *Scheduler {
 	}
 	s := &Scheduler{opts: opts, running: map[uint64]*Job{}}
 	if opts.OnEvent != nil {
-		s.events = make(chan JobInfo, 1024)
+		s.evWake = make(chan struct{}, 1)
 		s.evDone = make(chan struct{})
-		go func() {
-			defer close(s.evDone)
-			for e := range s.events {
-				opts.OnEvent(e)
-			}
-		}()
+		go s.eventLoop(opts.OnEvent)
 	}
 	return s
+}
+
+// eventLoop delivers queued lifecycle events in order. The queue lives under
+// s.mu and is unbounded, so a slow listener delays delivery but never loses an
+// event (a dropped terminal event would leave a job in the active snapshot
+// forever).
+func (s *Scheduler) eventLoop(fn func(JobInfo)) {
+	defer close(s.evDone)
+	for {
+		s.mu.Lock()
+		if len(s.evQueue) == 0 {
+			if s.evClosed {
+				s.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+			<-s.evWake // a wake is pending or will be sent on the next event
+			continue
+		}
+		e := s.evQueue[0]
+		s.evQueue[0] = JobInfo{}
+		s.evQueue = s.evQueue[1:]
+		s.mu.Unlock()
+		fn(e)
+	}
 }
 
 // notifyLocked queues j's current state for OnEvent without blocking
 // scheduling. s.mu must be held, and j.mu must not be.
 func (s *Scheduler) notifyLocked(j *Job) {
-	if s.events == nil {
+	if s.evWake == nil || s.evClosed {
 		return
 	}
+	s.evQueue = append(s.evQueue, j.info())
 	select {
-	case s.events <- j.info():
-	default: // a stuck listener must not stall the scheduler
+	case s.evWake <- struct{}{}:
+	default: // a wake is already pending
 	}
 }
 
@@ -231,21 +255,37 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	}
 	select {
 	case <-wait:
-		s.closeEvents()
-		return nil
+		s.closeEvents(ctx)
+		return ctx.Err()
 	case <-ctx.Done():
+		// Jobs may still report: close the queue once they all finish so the
+		// event goroutine does not leak.
+		go func() {
+			<-wait
+			s.closeEvents(context.Background())
+		}()
 		return ctx.Err()
 	}
 }
 
-// closeEvents ends the OnEvent goroutine once no job can report again.
-func (s *Scheduler) closeEvents() {
+// closeEvents marks the event queue closed and waits for OnEvent to drain it,
+// or for ctx to be done.
+func (s *Scheduler) closeEvents(ctx context.Context) {
 	s.mu.Lock()
-	ch := s.events
-	s.events = nil
+	if s.evWake == nil || s.evClosed {
+		s.mu.Unlock()
+		return
+	}
+	s.evClosed = true
+	select {
+	case s.evWake <- struct{}{}: // wake a consumer waiting on an empty queue
+	default:
+	}
+	done := s.evDone
 	s.mu.Unlock()
-	if ch != nil {
-		close(ch)
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 

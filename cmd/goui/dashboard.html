@@ -212,17 +212,30 @@ async function logsView() {
 }
 
 const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, metrics: metricsView, logs: logsView };
-let tab = "overview";
+let tab = "overview", renderedTab = "", generation = 0;
 
 async function refresh() {
+  const gen = ++generation, myTab = tab;
+  // Keep the log box where the reader left it when the same tab re-renders.
+  const oldPre = document.querySelector("#view pre");
+  const keep = renderedTab === myTab && oldPre ? {
+    top: oldPre.scrollTop,
+    atBottom: oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 6
+  } : null;
   try {
-    $("#view").innerHTML = await views[tab]();
+    const html = await views[myTab]();
+    if (gen !== generation || myTab !== tab) return; // a newer render won
+    $("#view").innerHTML = html;
+    const pre = document.querySelector("#view pre");
+    if (keep && pre) pre.scrollTop = keep.atBottom ? pre.scrollHeight : keep.top;
+    renderedTab = myTab;
     const st = await api("/api/status");
+    if (gen !== generation) return;
     $("#hub").textContent = st.hub || "";
     $("#hub").className = "pill " + (/running/.test(st.hub || "") ? "live" : "");
     $("#where").textContent = st.note || "";
   } catch (e) {
-    $("#view").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (gen === generation) $("#view").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
   $("#clock").textContent = new Date().toLocaleTimeString();
 }

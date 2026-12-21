@@ -131,6 +131,17 @@ func TestLogs(t *testing.T) {
 	}
 }
 
+func postControl(h http.Handler, body string, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/api/control", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
 func TestControl(t *testing.T) {
 	var action string
 	mux := http.NewServeMux()
@@ -141,7 +152,7 @@ func TestControl(t *testing.T) {
 		}
 		return "stopped", nil
 	}})
-	rr := do(mux, "POST", "/api/control", strings.NewReader(`{"action":"hub-stop"}`))
+	rr := postControl(mux, `{"action":"hub-stop"}`, nil)
 	if rr.Code != http.StatusOK || action != "hub-stop" {
 		t.Fatalf("control = %d, action %q", rr.Code, action)
 	}
@@ -156,13 +167,24 @@ func TestControl(t *testing.T) {
 	if rr := do(mux, "GET", "/api/control", nil); rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("get code = %d", rr.Code)
 	}
-	if rr := do(mux, "POST", "/api/control", strings.NewReader(`not json`)); rr.Code != http.StatusBadRequest {
+	// A browser form can post text/plain cross-origin: refuse it, and refuse a
+	// foreign Origin, but accept the page's own origin.
+	if rr := postControl(mux, `{"action":"hub-stop"}`, map[string]string{"Content-Type": "text/plain"}); rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `{"action":"hub-stop"}`, map[string]string{"Origin": "http://evil.example"}); rr.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `{"action":"hub-stop"}`, map[string]string{"Origin": "http://example.com"}); rr.Code != http.StatusOK {
+		t.Fatalf("same origin code = %d", rr.Code)
+	}
+	if rr := postControl(mux, `not json`, nil); rr.Code != http.StatusBadRequest {
 		t.Fatalf("bad json code = %d", rr.Code)
 	}
-	if rr := do(mux, "POST", "/api/control", strings.NewReader(`{}`)); rr.Code != http.StatusBadRequest {
+	if rr := postControl(mux, `{}`, nil); rr.Code != http.StatusBadRequest {
 		t.Fatalf("missing action code = %d", rr.Code)
 	}
-	rr = do(mux, "POST", "/api/control", strings.NewReader(`{"action":"explode"}`))
+	rr = postControl(mux, `{"action":"explode"}`, nil)
 	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "hub is not running") {
 		t.Fatalf("failed action = %d %q", rr.Code, rr.Body.String())
 	}

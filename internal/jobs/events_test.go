@@ -77,6 +77,51 @@ func TestEventsReportFailureAndCancel(t *testing.T) {
 	}
 }
 
+func TestShutdownDrainsEvents(t *testing.T) {
+	got := make(chan JobInfo, 16)
+	gate := make(chan struct{})
+	s := New(Options{MaxParallel: 1, OnEvent: func(i JobInfo) {
+		<-gate // hold the listener so Shutdown has to wait for it
+		got <- i
+	}})
+	j, err := s.Submit(Spec{Name: "quick", Run: func(context.Context, <-chan Input) (any, error) {
+		return nil, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Shutdown(context.Background()) }()
+	select {
+	case err := <-done:
+		t.Fatalf("Shutdown returned before the events drained: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// Shutdown waited for the listener, so every event is here and no more
+	// will arrive: the channel can be drained safely.
+	close(got)
+	var states []State
+	for e := range got {
+		states = append(states, e.State)
+	}
+	want := []State{Queued, Running, Done}
+	if len(states) != len(want) {
+		t.Fatalf("events = %v, want %v", states, want)
+	}
+	for i := range want {
+		if states[i] != want[i] {
+			t.Fatalf("events = %v, want %v", states, want)
+		}
+	}
+}
+
 func TestEventsReportQueuedCancel(t *testing.T) {
 	ch := make(chan JobInfo, 16)
 	s := New(Options{MaxParallel: 1, OnEvent: func(i JobInfo) { ch <- i }})

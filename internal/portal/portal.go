@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -186,6 +187,16 @@ func (h handler) logs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) control(w http.ResponseWriter, r *http.Request) {
+	// A foreign page can post here with a simple request: require JSON (which
+	// forces a preflight) and refuse an Origin that is not this host.
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
+		return
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
+		writeError(w, http.StatusForbidden, errors.New("cross-origin control requests are refused"))
+		return
+	}
 	var req struct {
 		Action string `json:"action"`
 	}
@@ -209,6 +220,15 @@ func (h handler) control(w http.ResponseWriter, r *http.Request) {
 
 func (h handler) metrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.s.Metrics())
+}
+
+// sameOrigin reports whether origin names the host this request was sent to.
+func sameOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return u.Host != "" && strings.EqualFold(u.Host, r.Host)
 }
 
 func orEmpty(rs []jobstore.Record) []jobstore.Record {

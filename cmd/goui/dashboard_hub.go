@@ -53,14 +53,20 @@ func portalControl(action string) (any, error) {
 		}
 		return rep.Status, nil
 	case "hub-restart":
-		_, _ = hubExchange(hubRequest{Cmd: "stop", Auth: auth}, 5*time.Second)
+		var stopErr string
+		if rep, err := hubExchange(hubRequest{Cmd: "stop", Auth: auth}, 5*time.Second); err == nil {
+			stopErr = rep.Err
+		}
 		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
+		for {
 			c, err := net.DialTimeout("unix", hubSocketPath(), 200*time.Millisecond)
 			if err != nil {
 				break // the old hub is gone
 			}
 			c.Close()
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("the old hub did not stop (%s); not starting a second one", stopErr)
+			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		if err := startHub(); err != nil {
