@@ -371,6 +371,12 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
+	q := newQueueState(byName, 4)
+	qt := queueTools(q)
+	ts = append(ts, qt...)
+	for _, t := range qt {
+		byName[t.Name] = t
+	}
 	var wmu sync.Mutex
 	send := func(id json.RawMessage, result any, rpcErr map[string]any) {
 		m := map[string]any{"jsonrpc": "2.0"}
@@ -483,6 +489,7 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 		}
 	}
 	wg.Wait()
+	q.shutdown()
 	return sc.Err()
 }
 
