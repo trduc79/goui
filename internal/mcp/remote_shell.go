@@ -89,7 +89,7 @@ func remoteShellTools() []tool {
 		{
 			Name: "goui_remote_adf",
 			Description: "Explore Azure Data Factory in the remote session through the goui helper, with a ready-made read-only recipe (the helper needs -shell az, and the remote's az logged in). " +
-				"Recipes: factories, pipelines, pipeline <name>, runs [since=24h] [status=Failed] [pipeline=<name>], run <id>, acts <run id> [status=], why <run id> (the failure chain to the root), copy <run id> [activity], failures [since=] (top-level failures with roots and recovered), triggers, trigger-runs [since=], linked, datasets, ir, health [since=]. " +
+				"Recipes: factories, pipelines, pipeline <name>, runs [since=24h] [status=Failed] [pipeline=<name>], run <id>, acts <run id> [status=], why <run id> (the failure chain to the root), copy <run id> [activity], deps <pipeline> [run id] (why a check stopped it), failures [since=] (top-level failures with roots and recovered), triggers, trigger-runs [since=], linked, datasets, ir, health [since=]. " +
 				"Set the factory once with goui_remote_ctx (rg, df) or pass rg=/df= in args. Run ids come back as short ids like #a1b2c3d4 that you can pass back. " +
 				"Prefer adf health, then runs status=Failed, then acts <id> to find a failure. " +
 				"WRITES (only if the helper was started with -shell-adf-write): rerun <run id> [from=failure|start] and cancel <run id> [recursive=true|false]. They take two calls: the first only returns a PREVIEW and a confirm token and changes nothing; " +

@@ -177,6 +177,8 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfWhy},
 		{Name: "adf.copy", Doc: "what a copy activity read and wrote: adf.copy <run id> [activity]", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "activity", Kind: "name", Positional: true}}, run: adfCopy},
+		{Name: "adf.deps", Doc: "why a dependency check stopped a pipeline: adf.deps <pipeline> [run id]", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "pipeline", Kind: "name", Positional: true, Required: true}, {Name: "run", Kind: "id", Positional: true}}, run: adfDeps},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},
@@ -484,7 +486,7 @@ type colSpec struct {
 func getPath(v any, path string) any {
 	for _, part := range strings.Split(path, ".") {
 		o, ok := v.(*obj)
-		if !ok {
+		if !ok || o == nil {
 			return nil
 		}
 		v = o.vals[part]
@@ -667,16 +669,11 @@ func adfFactories(ctx context.Context, c *recipeCall) (*Table, error) {
 }
 
 func adfPipeline(ctx context.Context, c *recipeCall) (*Table, error) {
-	data, err := c.call(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelines/" + url.PathEscape(c.p["name"])},
-		append([]string{"datafactory", "pipeline", "show", "--name", c.p["name"]}, c.factoryArgs()...)...)
+	def, err := c.showPipeline(ctx, c.p["name"])
 	if err != nil {
 		return nil, err
 	}
-	rows, _, err := azRows(data)
-	if err != nil || len(rows) == 0 {
-		return nil, errors.New("adf.pipeline: no such pipeline")
-	}
-	acts, _ := firstPath(rows[0], "activities", "properties.activities").([]any)
+	acts, _ := firstPath(def, "activities", "properties.activities").([]any)
 	t := &Table{Cols: []string{"activity", "type", "after", "uses"}, Rows: [][]any{}}
 	for _, a := range acts {
 		o, ok := a.(*obj)

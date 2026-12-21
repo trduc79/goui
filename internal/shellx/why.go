@@ -585,7 +585,9 @@ type armWhyFetcher struct {
 
 func newArmWhyFetcher(c *recipeCall, topID string, top *obj) *armWhyFetcher {
 	f := &armWhyFetcher{c: c, times: map[string][2]time.Time{}}
-	f.times[topID] = runTimes(top, c.now)
+	if top != nil {
+		f.times[topID] = runTimes(top, c.now)
+	}
 	return f
 }
 
