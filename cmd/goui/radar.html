@@ -51,6 +51,7 @@
     <button data-tab="timeline">Timeline</button>
     <button data-tab="reports">Reports</button>
     <button data-tab="review">Review</button>
+    <button data-tab="columns">Columns</button>
   </nav>
   <span id="status"></span>
 </header>
@@ -97,6 +98,18 @@
 
   <section id="review" hidden>
     <div id="suggestions"></div>
+  </section>
+
+  <section id="columns" hidden>
+    <div class="toolbar">
+      <input id="colDS" placeholder="dataset key (optional)" size="40">
+      <button id="colGo">Show columns</button>
+    </div>
+    <div id="colTrace"></div>
+    <table id="colTable">
+      <thead><tr><th>column</th><th>dataset</th><th>kind</th></tr></thead>
+      <tbody></tbody>
+    </table>
   </section>
 </main>
 <script src="/radar.js"></script>

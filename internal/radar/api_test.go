@@ -29,6 +29,11 @@ func TestAPI(t *testing.T) {
 	if err := SaveGraph(st, g, now); err != nil {
 		t.Fatal(err)
 	}
+	cg := NewColumnGraph()
+	cg.CopyMappings("raw", "stg", []ColumnMapping{{Source: "amount", Sink: "Amount"}}, "def", "high")
+	if err := SaveColumns(st, cg, now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := SaveSuggestion(st, now, Suggestion{ID: "s1", Kind: "edge", Edge: &Edge{From: "a", To: "b", Kind: EdgeReads},
 		Why: "test", Src: "ai", Conf: "low", State: SugPending, At: now}); err != nil {
 		t.Fatal(err)
@@ -74,6 +79,16 @@ func TestAPI(t *testing.T) {
 	}
 	if _, body := req("GET", "/api/radar/map/find?q=orders", ""); !strings.Contains(body, "sql:dw/dbo.Orders") {
 		t.Errorf("find = %s", body)
+	}
+	// The column graph: the whole set, then one column's trace.
+	if _, body := req("GET", "/api/radar/map/columns?ds=stg", ""); !strings.Contains(body, `"id":"stg:Amount"`) {
+		t.Errorf("columns = %s", body)
+	}
+	if _, body := req("GET", "/api/radar/map/columns?id=stg:Amount", ""); !strings.Contains(body, `"upstream":["raw:amount"]`) {
+		t.Errorf("trace = %s", body)
+	}
+	if code, _ := req("GET", "/api/radar/map/columns?id=nope", ""); code != 404 {
+		t.Errorf("unknown column = %d", code)
 	}
 	if _, body := req("GET", "/api/radar/incidents?day=2026-12-21", ""); !strings.Contains(body, `"id":"12"`) {
 		t.Errorf("incidents = %s", body)

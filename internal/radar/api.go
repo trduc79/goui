@@ -61,6 +61,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/radar/incidents/{id}/{op}", a.changeIncident)
 	mux.HandleFunc("GET /api/radar/map/find", a.mapFind)
 	mux.HandleFunc("GET /api/radar/map/lineage", a.mapLineage)
+	mux.HandleFunc("GET /api/radar/map/columns", a.mapColumns)
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
@@ -403,6 +404,35 @@ func (a *API) changeSuggestion(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Radar-Audit-Error", err.Error())
 	}
 	writeJSON(w, http.StatusOK, *cur)
+}
+
+// colReply is the column view: the columns and edges, and the walks of one
+// column when an id was asked for.
+type colReply struct {
+	Columns    []Column  `json:"columns"`
+	Edges      []ColEdge `json:"edges"`
+	Upstream   []string  `json:"upstream,omitempty"`
+	Downstream []string  `json:"downstream,omitempty"`
+}
+
+// mapColumns is GET /map/columns?ds=&id=: the column graph, or one column's
+// upstream and downstream trace.
+func (a *API) mapColumns(w http.ResponseWriter, r *http.Request) {
+	cg, err := LoadColumns(a.store)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	rep := colReply{Columns: cg.Columns(r.URL.Query().Get("ds")), Edges: cg.Edges()}
+	if id := r.URL.Query().Get("id"); id != "" {
+		if _, ok := cg.Column(id); !ok {
+			fail(w, http.StatusNotFound, "no column %q", id)
+			return
+		}
+		rep.Upstream = cg.Upstream(id, 0)
+		rep.Downstream = cg.Downstream(id, 0)
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 // ingestMap is POST /map/ingest: the compact rows a harvester sent

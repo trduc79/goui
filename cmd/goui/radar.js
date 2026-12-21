@@ -84,6 +84,35 @@ async function load(tab) {
       };
     });
   }
+  if (tab === "columns") {
+    const ds = $("#colDS").value.trim();
+    const rep = await api("/api/radar/map/columns" + (ds ? "?ds=" + encodeURIComponent(ds) : ""));
+    const tb = $("#colTable tbody");
+    tb.textContent = "";
+    for (const c of rep.columns || []) {
+      const tr = document.createElement("tr");
+      for (const v of [c.id, c.ds, c.kind]) {
+        const td = document.createElement("td");
+        td.textContent = v;
+        tr.appendChild(td);
+      }
+      tr.onclick = () => trace(c.id);
+      tb.appendChild(tr);
+    }
+    $("#colTrace").textContent = (rep.columns || []).length + " columns, " + (rep.edges || []).length + " edges (click one to trace it)";
+  }
+}
+
+// trace shows one column's upstream and downstream.
+async function trace(id) {
+  try {
+    const rep = await api("/api/radar/map/columns?id=" + encodeURIComponent(id));
+    $("#colTrace").innerHTML = `<h4>${esc(id)}</h4>
+      <p>upstream: ${esc((rep.upstream || []).join(" ← ") || "none")}</p>
+      <p>downstream: ${esc((rep.downstream || []).join(" → ") || "none")}</p>`;
+  } catch (e) {
+    $("#status").textContent = e.message;
+  }
 }
 
 document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
