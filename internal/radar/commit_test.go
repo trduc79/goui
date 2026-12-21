@@ -20,6 +20,10 @@ func TestCommitValidate(t *testing.T) {
 		{ID: "x", DS: "d", Every: "1d", Period: "Y"},
 		{ID: "x", DS: "d", Every: "1d", Grace: "soon"},
 		{ID: "x", DS: "d", Every: "1d", From: "21/12/2026"},
+		{ID: "x", DS: "d", Every: "1d", By: "06:3x"},
+		{ID: "x", DS: "d", Every: "1d", Grace: "-5m"},
+		{ID: "x", DS: "d", Every: "1d", From: "2026-12-21", Until: "2026-12-01"},
+		{ID: "x", DS: "d", Every: "1M", BDay: 3, Day: 3},
 	} {
 		if err := bad.Validate(); err == nil {
 			t.Errorf("accepted: %+v", bad)

@@ -63,9 +63,19 @@ func (c Commit) Validate() error {
 		return fmt.Errorf("%s: period=%q is not D, D-1, H-1, W-1, M or M-1", c.ID, c.Period)
 	}
 	if c.Grace != "" {
-		if _, err := time.ParseDuration(c.Grace); err != nil {
+		d, err := time.ParseDuration(c.Grace)
+		if err != nil {
 			return fmt.Errorf("%s: grace=%q is not a duration (10m)", c.ID, c.Grace)
 		}
+		if d < 0 {
+			return fmt.Errorf("%s: grace is negative", c.ID)
+		}
+	}
+	if c.From != "" && c.Until != "" && c.From > c.Until {
+		return fmt.Errorf("%s: from is after until", c.ID)
+	}
+	if c.BDay > 0 && c.Day > 0 {
+		return fmt.Errorf("%s: give bday or day, not both", c.ID)
 	}
 	for _, f := range []struct{ name, v string }{{"from", c.From}, {"until", c.Until}} {
 		if f.v != "" {
@@ -84,11 +94,8 @@ func hhmmOK(s string) bool {
 	if len(s) != 5 {
 		return false
 	}
-	var h, m int
-	if _, err := fmt.Sscanf(s, "%d:%d", &h, &m); err != nil {
-		return false
-	}
-	return h >= 0 && h <= 23 && m >= 0 && m <= 59
+	_, err := time.Parse("15:04", s) // strict: "06:3x" is not a time
+	return err == nil
 }
 
 // Applies says whether the promise is for that day: its date range, its

@@ -99,7 +99,8 @@ func statsOf(node string, runs []Run) Stats {
 	return st
 }
 
-// percentile is the nearest-rank percentile of a copied, sorted slice.
+// percentile is the nearest-rank percentile (for an even count, p50 is the
+// lower of the two middle values).
 func percentile(v []int64, p int) int64 {
 	if len(v) == 0 {
 		return 0
