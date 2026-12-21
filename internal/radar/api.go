@@ -65,6 +65,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
 	mux.HandleFunc("GET /api/radar/brief", a.brief)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
+	mux.HandleFunc("POST /api/radar/triage", a.triage)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
 	mux.HandleFunc("GET /api/radar/suggestions", a.listSuggestions)
@@ -405,6 +406,50 @@ func (a *API) changeSuggestion(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Radar-Audit-Error", err.Error())
 	}
 	writeJSON(w, http.StatusOK, *cur)
+}
+
+// triage is POST /triage: one failure packet goes through the loop (one
+// incident, the commitment alerts) and both are saved. The loop is rebuilt from
+// the folder each call, so the raised alert keys come from the alert log and a
+// restart does not alert twice.
+func (a *API) triage(w http.ResponseWriter, r *http.Request) {
+	var p TriagePacket
+	if err := decodeBody(r, &p); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if p.Run == "" {
+		fail(w, http.StatusBadRequest, "run is required")
+		return
+	}
+	var cf CommitFile
+	if err := LoadConfig(filepath.Join(a.store.Dir(), "config", "commitments.json"), &cf); err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	sess, err := OpenSession(a.store.Dir())
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	tg, err := LoadTriage(a.store, a.inc, cf.Commitments, sess.Graph)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	now := time.Now()
+	inc, alerts := tg.Apply(p, now, time.UTC)
+	if _, err := SaveIncident(a.store, now, inc); err != nil {
+		fail(w, http.StatusInternalServerError, "saving the incident: %v", err)
+		return
+	}
+	if err := tg.SaveAlerts(a.store, now, alerts); err != nil {
+		fail(w, http.StatusInternalServerError, "saving the alerts: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"incident": inc, "alerts": alerts})
 }
 
 // brief is GET /brief?day=: the morning brief as text.

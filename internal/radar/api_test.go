@@ -111,7 +111,7 @@ func TestAPI(t *testing.T) {
 	}
 
 	// Config writes are validated and audited.
-	if code, body := req("POST", "/api/radar/config/commitments", `{"value":{"commitments":[{"id":"c","ds":"d","every":"1d"}]},"reason":"first","who":"me"}`); code != 200 {
+	if code, body := req("POST", "/api/radar/config/commitments", `{"value":{"commitments":[{"id":"c","ds":"d","every":"1d","by":"06:30","tier":"critical"}]},"reason":"first","who":"me"}`); code != 200 {
 		t.Errorf("config = %d %s", code, body)
 	}
 	if _, body := req("GET", "/api/radar/config/commitments", ""); !strings.Contains(body, `"id":"c"`) {
@@ -222,6 +222,19 @@ func TestAPI(t *testing.T) {
 	}
 	if _, body := req("GET", "/api/radar/map/lineage?node=b&dir=up&at=2026-12-21T08:00:00Z", ""); strings.TrimSpace(body) != "[]" && strings.TrimSpace(body) != "null" {
 		t.Errorf("lineage before the edge = %s", body)
+	}
+
+	// The triage loop through the hub: one packet, one incident, one alert,
+	// and no second alert for the same cause.
+	tri := `{"run":"#a1","at":"2026-12-21T05:00:00Z","cat":"lease","sig":"triage1","dataset":"d"}`
+	if code, body := req("POST", "/api/radar/triage", tri); code != 200 || !strings.Contains(body, `"id":"triage1-2026-12-21"`) || !strings.Contains(body, `"alerts":[{`) {
+		t.Errorf("triage = %d %s", code, body)
+	}
+	if _, body := req("POST", "/api/radar/triage", tri); strings.Contains(body, `"alerts":[{`) {
+		t.Errorf("the alert repeated: %s", body)
+	}
+	if code, _ := req("POST", "/api/radar/triage", `{}`); code != 400 {
+		t.Errorf("empty packet = %d", code)
 	}
 
 	// The incident changes are in the log, not only in memory.
