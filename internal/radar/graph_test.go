@@ -172,16 +172,72 @@ func TestScopeAtUsesTheMapOfThatTime(t *testing.T) {
 	jan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	mar := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	apr := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	feb := time.Date(2026, 2, 15, 0, 0, 0, 0, time.UTC)
 	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, jan)
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, feb) // harvested again
 	g.AddEdge(Edge{From: "b", To: "c", Kind: EdgeReads}, mar)
-	// In February only a->b existed, so c has no upstream yet.
-	if got := fmt.Sprint(g.ScopeAt([]string{"c"}, false, jan.Add(24*time.Hour))); got != "[c]" {
+	g.AddEdge(Edge{From: "d", To: "c", Kind: EdgeReads}, mar)
+	// In February only a->b existed, and nothing fed c yet.
+	if got := fmt.Sprint(g.ScopeAt([]string{"c"}, false, feb)); got != "[c]" {
 		t.Errorf("in February = %s", got)
 	}
+	if got := fmt.Sprint(g.ScopeAt([]string{"a"}, true, feb)); got != "[a b]" {
+		t.Errorf("downstream in February = %s", got)
+	}
+	// In April a->b and b->c were confirmed again; d->c was not, so its
+	// last_seen is before April and the map as of April does not have it.
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, apr)
+	g.AddEdge(Edge{From: "b", To: "c", Kind: EdgeReads}, apr)
 	if got := fmt.Sprint(g.ScopeAt([]string{"c"}, false, apr)); got != "[a b c]" {
 		t.Errorf("in April = %s", got)
 	}
-	if got := fmt.Sprint(g.ScopeAt([]string{"a"}, true, jan.Add(24*time.Hour))); got != "[a b]" {
-		t.Errorf("downstream in February = %s", got)
+	if up := g.UpstreamAt("c", 0, apr); fmt.Sprint(up) != "[a b]" {
+		t.Errorf("stale d->c counted: %v", up)
+	}
+}
+
+func TestGraphRemovalSurvivesRestart(t *testing.T) {
+	s, _ := openTemp(t)
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	g := NewGraph()
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, t0)
+	g.AddEdge(Edge{From: "a", To: "c", Kind: EdgeReads}, t0)
+	if !g.RemoveEdge("a", EdgeReads, "b", t0.Add(time.Hour)) {
+		t.Fatal("remove failed")
+	}
+	if err := SaveGraph(s, g, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	back, err := LoadGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(back.Downstream("a", 0)); got != "[c]" {
+		t.Errorf("a removed edge came back: %s", got)
+	}
+	if tb := back.Tombstones(); len(tb) != 1 || !tb[0].Removed {
+		t.Errorf("tombstones = %+v", tb)
+	}
+}
+
+func TestLoadKeepsEarliestFirstSeen(t *testing.T) {
+	s, _ := openTemp(t)
+	t1 := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	t0 := t1.Add(-time.Hour)
+	for _, n := range []Node{
+		{Key: "x", Name: "X", First: t1, Last: t1},
+		{Key: "x", Layer: "raw", First: t0, Last: t0}, // an older record replayed later
+	} {
+		if _, err := s.Append("map-nodes", t1, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := LoadGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := g.Node("x")
+	if !n.First.Equal(t0) || !n.Last.Equal(t1) || n.Name != "X" || n.Layer != "raw" {
+		t.Errorf("node = %+v", n)
 	}
 }
