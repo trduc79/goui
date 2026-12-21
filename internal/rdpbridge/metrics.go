@@ -17,6 +17,7 @@ type Metrics struct {
 	durs  map[string]time.Duration
 	cnts  map[string]int64
 	maxes map[string]time.Duration
+	disk  *DiskInfo
 }
 
 // Stats is the process-wide collector.
@@ -34,6 +35,26 @@ func (m *Metrics) Reset() {
 	m.durs = map[string]time.Duration{}
 	m.cnts = map[string]int64{}
 	m.maxes = map[string]time.Duration{}
+	m.disk = nil
+	m.mu.Unlock()
+}
+
+// DiskInfo is the disk path's state at one moment, for the dashboard: drive
+// health and what the transfers did. The helper fills it (docs/plan-disktalk.md).
+type DiskInfo struct {
+	State  string `json:"state"`           // off, unknown, ok, slow, stalled, down
+	KBs    int    `json:"kbs,omitempty"`   // measured write rate, KB/s
+	Xfers  int    `json:"xfers"`           // transfers in flight
+	Chunks int64  `json:"chunks"`          // chunks written to the drive
+	Bytes  int64  `json:"bytes"`           // compressed bytes written
+	Stuck  int    `json:"stuck,omitempty"` // abandoned drive workers
+	Err    string `json:"err,omitempty"`   // last drive error code
+}
+
+// SetDisk records the disk path's state for the next Snapshot.
+func (m *Metrics) SetDisk(d DiskInfo) {
+	m.mu.Lock()
+	m.disk = &d
 	m.mu.Unlock()
 }
 
@@ -88,6 +109,7 @@ type Snapshot struct {
 	Phases    map[string]PhaseStat `json:"phases"`
 	Counts    map[string]int64     `json:"counts"`
 	Hints     []string             `json:"hints"`
+	Disk      *DiskInfo            `json:"disk,omitempty"`
 }
 
 // Snapshot copies the current metrics.
@@ -98,6 +120,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		ElapsedMs: float64(time.Since(m.start)) / float64(time.Millisecond),
 		Phases:    map[string]PhaseStat{},
 		Counts:    map[string]int64{},
+		Disk:      m.disk,
 	}
 	for k, d := range m.durs {
 		s.Phases[k] = PhaseStat{Ms: float64(d) / float64(time.Millisecond), N: m.cnts[k+"#"], MaxMs: float64(m.maxes[k]) / float64(time.Millisecond)}
@@ -193,6 +216,14 @@ func (m *Metrics) hints(elapsed time.Duration) []string {
 	}
 	if c := m.dur("connect"); c*5 > elapsed*2 && m.occ("connect") > 0 {
 		hints = append(hints, "connecting is over 40% of the run: reuse one session for several commands")
+	}
+	if m.disk != nil {
+		switch m.disk.State {
+		case "stalled":
+			hints = append(hints, "the redirected drive is stalled: check the RDP connection; the helper retries with backoff")
+		case "down":
+			hints = append(hints, "the redirected drive is down: reconnect the RDP client or check drive redirection")
+		}
 	}
 	sort.Strings(hints)
 	return hints

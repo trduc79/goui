@@ -104,10 +104,23 @@ type Config struct {
 	Yield     func() bool
 	YieldHold time.Duration
 
-	Audit func(event string, fields map[string]any)
-	Now   func() time.Time
+	Audit   func(event string, fields map[string]any)
+	Metrics func(Metrics) // the dashboard's view, if it is listening
+	Now     func() time.Time
 	// Free returns the free bytes of the volume holding dir (tests replace it).
 	Free func(dir string) (int64, error)
+}
+
+// Metrics is the disk path's state at one moment, handed to Config.Metrics so
+// the dashboard can show the drive's health, rate and transfers.
+type Metrics struct {
+	State  string // off, unknown, ok, slow, stalled, down
+	KBs    int    // measured write rate
+	Xfers  int    // transfers in flight
+	Chunks int64  // chunks written to the drive
+	Bytes  int64  // compressed bytes written
+	Stuck  int    // abandoned drive workers
+	Err    string // last drive error code
 }
 
 func (c *Config) fill() {
@@ -702,9 +715,35 @@ func (h *Helper) active() bool {
 	return false
 }
 
+// reportMetrics hands the drive and transfer state to the dashboard, if one is
+// listening.
+func (h *Helper) reportMetrics() {
+	if h.cfg.Metrics == nil {
+		return
+	}
+	hi := h.drive.Health.Info()
+	m := Metrics{State: hi.State, KBs: int(hi.Rate / 1024), Stuck: hi.Stuck, Err: hi.LastErr}
+	h.mu.Lock()
+	for _, t := range h.xfers {
+		switch t.State {
+		case XCutting, XSend, XWaitHost, XSent:
+			m.Xfers++
+		}
+		for _, c := range t.Chunks {
+			if c.State == CWritten || c.State == CAcked {
+				m.Chunks++
+				m.Bytes += int64(c.Gz)
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.cfg.Metrics(m)
+}
+
 // pump does one round of work and says how long to wait before the next.
 func (h *Helper) pump() time.Duration {
 	h.gc()
+	h.reportMetrics()
 	if !h.active() {
 		return 5 * time.Minute
 	}

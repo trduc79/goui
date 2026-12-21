@@ -86,7 +86,7 @@ func (r *Recorder) write(e Event) {
 
 func (r *Recorder) snapshot(force bool) {
 	s := Stats.Snapshot()
-	key := fmt.Sprint(s.Counts, len(s.Phases))
+	key := fmt.Sprint(s.Counts, len(s.Phases), s.Disk)
 	for k, v := range s.Phases {
 		key += fmt.Sprint(k, v.N)
 	}

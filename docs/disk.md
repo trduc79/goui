@@ -34,6 +34,9 @@ goui disk ls                                     what the host has received
 goui disk get 7 -o pay.csv                       copy the result (a name ending .gz stays compressed)
 goui disk drop 7
 ```
+`goui dashboard` shows the disk path's drive health, rate and transfer totals next to the link
+metrics (the helper's and the host's records; open http://localhost:8787).
+
 A job comes from any shell call that ran long (see "Jobs" in shell.md). `job export` sends what the
 job **kept** (up to 256 KB / 5000 rows: values are as the job shaped them, times and ids may be
 the short forms, and `more` says if rows were left out). For the whole result, use `-to disk`.
@@ -137,6 +140,6 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
   defaults above are estimates from the plan.
 - **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
   output).
-- **D3** several streams, `-disk-yield`, the dashboard, the long run
+- **D3** several streams, `-disk-yield`, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).

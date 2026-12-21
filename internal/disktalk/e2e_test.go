@@ -183,6 +183,37 @@ func TestEndToEndSurvivesStallsAndACollectorRestart(t *testing.T) {
 	e.check(9, rows, st)
 }
 
+// The dashboard's view: drive health, rate and the transfer totals.
+func TestMetricsReportDriveAndTransfers(t *testing.T) {
+	var mu sync.Mutex
+	var last Metrics
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Metrics = func(m Metrics) { mu.Lock(); last = m; mu.Unlock() }
+	})
+	e.h.Start()
+	tr, err := e.h.Export(Source{Job: 5, Family: "sql", Format: FmtCSV, Cols: []string{"id", "name", "hash"}, Rows: testRows(3000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitDone(5, 15*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		m := last
+		mu.Unlock()
+		if m.Chunks == int64(len(tr.Chunks)) && m.Xfers == 0 {
+			if m.State != StateOK || m.Bytes != tr.Gz || m.KBs <= 0 {
+				t.Errorf("metrics %+v, want state ok, %d bytes, a rate", m, tr.Gz)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the metrics never caught up: %+v", m)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestSmallExportOvertakesABigOneBetweenChunks(t *testing.T) {
 	e := newE2E(t, OSFS{}, func(c *Config) { c.Sizing = Sizing{Target: time.Second, Min: 4 << 10, Max: 4 << 10} })
 	// Cut both before the sender starts, so the order is decided by class, not by timing.

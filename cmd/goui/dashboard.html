@@ -51,6 +51,7 @@ const STATS = [
   ["helper.lines","lines read"]
 ];
 const fmt = ms => ms >= 1000 ? (ms/1000).toFixed(2)+" s" : Math.round(ms)+" ms";
+const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
 const esc = s => s.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 function card(s) {
   const sn = s.snapshot, live = s.age_sec < 5;
@@ -70,6 +71,10 @@ function card(s) {
   if (lk && lk.n) h += `<div class="stat"><b>${fmt(lk.ms/lk.n)}</b><span>screen look avg (${lk.n})</span></div>`;
   if (rd && rd.n) h += `<div class="stat"><b>${fmt(rd.ms/rd.n)}</b><span>code read avg (${rd.n})</span></div>`;
   h += `</div>`;
+  if (sn.disk) {
+    const d = sn.disk;
+    h += `<div class="sub">disk ${esc(d.state||"?")}${d.kbs?` · ${d.kbs} KB/s`:""} · ${d.xfers} transfer${d.xfers==1?"":"s"} · ${d.chunks} chunks · ${bytes(d.bytes)}${d.stuck?` · ${d.stuck} stuck`:""}${d.err?` · ${esc(d.err)}`:""}</div>`;
+  }
   h += sn.hints && sn.hints.length ? `<div class="hints">${sn.hints.map(x=>`<div>• ${esc(x)}</div>`).join("")}</div>` : `<div class="ok">Nothing stands out.</div>`;
   const logs = (s.logs||[]).slice(-60).map(l => {
     const t = new Date(l.t).toLocaleTimeString(), m = esc(l.m);

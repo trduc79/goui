@@ -124,6 +124,7 @@ func setupDisk(d diskFlags, key []byte) error {
 		Sizing: disktalk.Sizing{Target: d.chunkTarget, Min: int(d.chunkMin.or(256 << 10)), Max: int(d.chunkMax.or(16 << 20))},
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
 		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
+		Metrics: diskMetrics,
 	}
 	h, err := disktalk.NewHelper(cfg)
 	if err != nil {
@@ -175,11 +176,17 @@ func hostAudit(event string, f map[string]any) {
 	}
 }
 
+// diskMetrics hands the disk path's state to the process's dashboard record.
+func diskMetrics(m disktalk.Metrics) {
+	rdpbridge.Stats.SetDisk(rdpbridge.DiskInfo{State: m.State, KBs: m.KBs, Xfers: m.Xfers,
+		Chunks: m.Chunks, Bytes: m.Bytes, Stuck: m.Stuck, Err: m.Err})
+}
+
 func openCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
 	if recv == "" {
 		recv = filepath.Join(diskStateDir(), "recv")
 	}
-	return disktalk.NewCollector(disktalk.CollectorConfig{Dir: dir, RecvDir: recv, Keys: disktalk.NewKeys(key), Audit: hostAudit})
+	return disktalk.NewCollector(disktalk.CollectorConfig{Dir: dir, RecvDir: recv, Keys: disktalk.NewKeys(key), Audit: hostAudit, Metrics: diskMetrics})
 }
 
 func startCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
