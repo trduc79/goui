@@ -1,12 +1,14 @@
 package radar
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -104,6 +106,35 @@ func TestAPI(t *testing.T) {
 		t.Errorf("unknown config = %d", code)
 	}
 
+	// Concurrent notes: the hub serializes them and none is lost.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			r, _ := http.NewRequest("POST", srv.URL+"/api/radar/incidents/12/note", strings.NewReader(fmt.Sprintf(`{"text":"n%d"}`, i)))
+			r.Header.Set("X-Radar-Token", "tok")
+			res, err := http.DefaultClient.Do(r)
+			if err != nil {
+				errs <- err
+				return
+			}
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				errs <- fmt.Errorf("note %d: status %d", i, res.StatusCode)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if cur, ok := api.inc.Get("12"); !ok || len(cur.Notes) != 10 {
+		t.Errorf("concurrent notes: %+v", cur.Notes)
+	}
+
 	// The incident changes are in the log, not only in memory.
 	api.Close()
 	st2, err := Open(dir)
@@ -116,7 +147,7 @@ func TestAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := in.Get("12")
-	if !ok || got.State != IncAcked || len(got.Notes) != 2 {
+	if !ok || got.State != IncAcked || len(got.Notes) != 10 {
 		t.Errorf("reloaded = %+v", got)
 	}
 }

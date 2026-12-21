@@ -260,7 +260,9 @@ func (a *API) putConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := appendConfigChange(a.store.Dir(), userName(), r.PathValue("name"), body.Reason, body.Who, old, v); err != nil {
-		fail(w, http.StatusInternalServerError, "saved, but the audit trail failed: %v", err)
+		// The change is already on disk: say so instead of a 500 that would make
+		// the caller retry and audit it twice.
+		writeJSON(w, http.StatusOK, map[string]any{"saved": true, "value": v, "audit_error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
