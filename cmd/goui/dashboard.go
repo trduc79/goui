@@ -262,10 +262,11 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 // files and talks to the hub socket, so it can be started at any time, before
 // or after the agent, and on either machine.
 func cmdDashboard(args []string) error {
-	var addr, dir string
+	var addr, dir, token string
 	fs := newFlagSet("dashboard")
 	fs.StringVar(&addr, "addr", "localhost:8787", "address to listen on (local only by default)")
 	fs.StringVar(&dir, "dir", rdpbridge.MetricsDir(), "folder holding the run records")
+	fs.StringVar(&token, "token", os.Getenv("GOUI_PORTAL_TOKEN"), "require this bearer token for actions (env GOUI_PORTAL_TOKEN)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -281,7 +282,7 @@ func cmdDashboard(args []string) error {
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{"dir": dir, "sources": dashState(dir)})
 	})
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: portal.TokenAuth(token, mux), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	go func() {

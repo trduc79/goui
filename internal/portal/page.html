@@ -71,7 +71,8 @@
   <h1>goui portal</h1>
   <span id="hub" class="pill"></span>
   <small id="where"></small>
-  <small id="clock" style="margin-left:auto"></small>
+  <input id="token" type="password" placeholder="action token" autocomplete="off" style="margin-left:auto;width:180px">
+  <small id="clock"></small>
 </header>
 <nav id="tabs">
   <button data-tab="overview" class="on">Overview</button>
@@ -86,7 +87,17 @@
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const api = async path => { const r = await fetch(path, {cache:"no-store"}); if (!r.ok) throw new Error((await r.json().catch(()=>({error:r.statusText}))).error || r.statusText); return r.json(); };
-const post = async (path, body) => { const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}); const d = await r.json().catch(()=>({})); if (!r.ok) throw new Error(d.error || r.statusText); return d; };
+// The action token is kept in the browser only; it is sent with every POST when
+// the server was started with -token.
+let token = localStorage.getItem("gouiToken") || "";
+const post = async (path, body) => {
+  const headers = {"Content-Type": "application/json"};
+  if (token) headers.Authorization = "Bearer " + token;
+  const r = await fetch(path, {method:"POST", headers, body:JSON.stringify(body)});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+};
 const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (ms/1000).toFixed(1)+" s" : Math.round(ms)+" ms";
 const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
 const ago = iso => { if (!iso || iso.startsWith("0001-01-01")) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
@@ -362,6 +373,12 @@ document.addEventListener("click", async e => {
   refresh();
 });
 loadEndpoints().then(refresh); setInterval(refresh, 2000);
+const tokenInput = document.getElementById("token");
+tokenInput.value = token;
+tokenInput.addEventListener("input", () => {
+  token = tokenInput.value;
+  localStorage.setItem("gouiToken", token);
+});
 </script>
 </body>
 </html>

@@ -44,6 +44,10 @@ Two deployments share the code:
   agent itself, with the live queue: submit, cancel, and running jobs, plus the
   same status, plugins, logs and hub control.
 
+Both take `-token <secret>` (or `GOUI_PORTAL_TOKEN`): when set, actions need
+`Authorization: Bearer <secret>`, while reads and the page stay open. The page
+keeps the token in the browser's local storage.
+
 Supporting pieces:
 - `internal/jobstore`: `active.json` (atomic snapshot) and
   `history.jsonl` (finished jobs, trimmed when large) under
@@ -128,6 +132,8 @@ refuse a foreign `Origin`.
 ## API rules
 
 - GET is read-only; every change is a POST with a named action.
+- With `-token`, every POST also needs `Authorization: Bearer <token>`; a wrong
+  or missing token is 401.
 - Unknown actions and bad bodies are 400 with `{"error": ...}`.
 - A source that is not provided has no route (404), so the same portal works
   in the agent, the dashboard and tests.
@@ -153,4 +159,5 @@ refuse a foreign `Origin`.
 5. Plugin management: enable/disable and checks are done; editing manifests
    and restarting a plugin's hub from the page are not.
 6. Radar, disk collector and session views.
-7. Auth, audit log and alerts.
+7. Auth and audit: an optional action token is done; per-user accounts, an
+   audit log and alerts are not.

@@ -70,9 +70,14 @@ func TestDashboardReadsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	rdpbridge.Stats.Add("call.send", 1200*time.Millisecond)
-	rdpbridge.Stats.Add("type.send", 900*time.Millisecond)
+	// Large enough that typing dominates the run even on a slow machine (the
+	// hint needs type.send over 35% of the elapsed time).
+	rdpbridge.Stats.Add("type.send", 30*time.Second)
 	rdpbridge.Stats.Inc("type.chars", 100)
 	rdpbridge.Logf("host: hello %d", 1)
+	// The hint needs a non-zero elapsed time, and Windows' clock can read 0
+	// for a run this fast.
+	time.Sleep(20 * time.Millisecond)
 	rec.Stop()
 
 	srcs := dashState(rdpbridge.MetricsDir())

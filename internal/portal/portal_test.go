@@ -287,6 +287,58 @@ func TestSubmitAndCancel(t *testing.T) {
 	}
 }
 
+func TestTokenAuth(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := TokenAuth("s3cret", ok)
+	if rr := do(h, "GET", "/api/jobs", nil); rr.Code != http.StatusNoContent {
+		t.Fatalf("read without token = %d", rr.Code)
+	}
+	if rr := do(h, "POST", "/api/control", strings.NewReader("{}")); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("post without token = %d", rr.Code)
+	}
+	withToken := func(tok string) int {
+		req := httptest.NewRequest("POST", "/api/control", strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	if code := withToken("wrong"); code != http.StatusUnauthorized {
+		t.Fatalf("wrong token = %d", code)
+	}
+	if code := withToken("s3cret"); code != http.StatusNoContent {
+		t.Fatalf("right token = %d", code)
+	}
+	// No token configured: no check.
+	if rr := do(TokenAuth("", ok), "POST", "/api/control", strings.NewReader("{}")); rr.Code != http.StatusNoContent {
+		t.Fatalf("no token = %d", rr.Code)
+	}
+}
+
+func TestTokenAuthOverPortal(t *testing.T) {
+	var acted bool
+	h := TokenAuth("t", New(Sources{Control: func(string) (any, error) { acted = true; return "ok", nil }}))
+	if rr := do(h, "GET", "/", nil); rr.Code != http.StatusOK {
+		t.Fatalf("page without token = %d", rr.Code)
+	}
+	post := func(tok string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/control", strings.NewReader(`{"action":"hub-status"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	if rr := post(""); rr.Code != http.StatusUnauthorized || acted {
+		t.Fatalf("unauthenticated action = %d, acted %v", rr.Code, acted)
+	}
+	if rr := post("t"); rr.Code != http.StatusOK || !acted {
+		t.Fatalf("authenticated action = %d, acted %v", rr.Code, acted)
+	}
+}
+
 func TestPluginCheckAndToggle(t *testing.T) {
 	var set []string
 	mux := http.NewServeMux()

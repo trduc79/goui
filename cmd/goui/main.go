@@ -22,14 +22,14 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/dotenv"
 	"goui/internal/mcp"
 	"goui/internal/onenote"
 	"goui/internal/rdpbridge"
+	"goui/internal/remotedesktop"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
-	"goui/internal/dotenv"
-	"goui/internal/remotedesktop"
 	"goui/internal/windowsapp"
 )
 
@@ -204,12 +204,14 @@ func run() error {
 		}
 		fs := newFlagSet("mcp")
 		portalAddr := fs.String("portal", os.Getenv("GOUI_PORTAL_ADDR"), "serve the web portal on this address while the MCP server runs, e.g. localhost:8788 (env GOUI_PORTAL_ADDR)")
+		portalToken := fs.String("token", os.Getenv("GOUI_PORTAL_TOKEN"), "bearer token the portal requires for actions (env GOUI_PORTAL_TOKEN)")
 		if err := parseFlags(fs, rest); err != nil {
 			return err
 		}
 		e := automation.NewEngine()
 		return mcp.ServeWith(e, os.Stdin, os.Stdout, mcp.ServeOptions{
 			PortalAddr:    *portalAddr,
+			Token:         *portalToken,
 			PortalSources: portalSources(time.Now(), rdpbridge.MetricsDir(), nil),
 		})
 	}

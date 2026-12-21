@@ -66,7 +66,7 @@ func (q *queueState) servePortal(opts ServeOptions) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("portal: %w", err)
 	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: portal.TokenAuth(opts.Token, mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "goui portal: %v\n", err)
