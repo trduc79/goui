@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -14,6 +15,9 @@ func TestLiveEdgePlugin(t *testing.T) {
 	if os.Getenv("GOUI_PLUGIN_LIVE") != "1" {
 		t.Skip("set GOUI_PLUGIN_LIVE=1")
 	}
+	// Never depend on the developer's real blocklist file, which the portal
+	// can write.
+	t.Setenv("GOUI_PLUGIN_BLOCKLIST", filepath.Join(t.TempDir(), "disabled.json"))
 	r, _ := Load()
 	m, _ := r.Get("edge")
 	exe, err := m.FindExe("")

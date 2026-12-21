@@ -24,7 +24,9 @@ provides them from the job store, plugin registry, hub and run records.
 | `GET /api/status` | version, platform, uptime, hub state |
 | `GET /api/jobs` | queued and running jobs (live snapshot) |
 | `GET /api/history?limit=` | finished jobs, newest last |
-| `GET /api/plugins` | manifests: source, commands, opt-in capabilities |
+| `GET /api/plugins` | manifests: source, commands, opt-in capabilities, disabled |
+| `GET /api/plugins/check` | per plugin: program found, hub running and port |
+| `POST /api/plugins/{name}/enable` / `disable` | the persisted blocklist (manifests are never edited) |
 | `GET /api/logs?source=&lines=` | hub / host / helper log tails |
 | `POST /api/control` | `hub-status`, `hub-start`, `hub-stop`, `hub-restart` |
 | `GET /api/metrics` | the host/helper performance records |
@@ -43,7 +45,6 @@ Two deployments share the code:
   same status, plugins, logs and hub control.
 
 Supporting pieces:
-
 - `internal/jobstore`: `active.json` (atomic snapshot) and
   `history.jsonl` (finished jobs, trimmed when large) under
   `$GOUI_JOBS_DIR` or `<home>\goui\jobs`.
@@ -57,6 +58,10 @@ replaced as a whole and job ids start at 1 in each process, so two agents
 writing the same folder would overwrite each other's snapshot and collide on
 ids; the history trim is also a read-modify-write that assumes one writer.
 Per-process snapshots and globally unique ids are the next step.
+
+The plugin blocklist is per machine and user
+(`plugins-disabled.json`); the plugin itself runs where the helper runs, so
+disable it on the machine that runs it.
 
 The page (`internal/portal/page.html`) has tabs: Overview, Jobs, History,
 Plugins, Metrics, Logs. Mutating endpoints require a JSON content type and
@@ -145,7 +150,7 @@ refuse a foreign `Origin`.
    job ids, an inter-process lock for the history.
 4. Input for long jobs: a tool run interface that reads the job's input
    channel, then the input endpoint and button.
-5. Plugin actions and hub lifecycle with confirmation (hub control is done;
-   plugin enable/disable and editing are not).
+5. Plugin management: enable/disable and checks are done; editing manifests
+   and restarting a plugin's hub from the page are not.
 6. Radar, disk collector and session views.
 7. Auth, audit log and alerts.

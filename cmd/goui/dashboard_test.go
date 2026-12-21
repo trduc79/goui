@@ -1,11 +1,57 @@
 package main
 
 import (
+	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"goui/internal/plugin"
+	"goui/internal/portal"
 	"goui/internal/rdpbridge"
 )
+
+// The portal's plugin views read the registry and the blocklist: a hub-less
+// plugin is never reported as a running hub, and a toggle persists.
+func TestPortalPluginViews(t *testing.T) {
+	t.Setenv("GOUI_PLUGIN_BLOCKLIST", filepath.Join(t.TempDir(), "disabled.json"))
+	ps := portalPlugins()
+	if len(ps) == 0 {
+		t.Fatal("no plugins loaded")
+	}
+	for _, p := range ps {
+		if p.Disabled {
+			t.Fatalf("%s is disabled before any toggle", p.Name)
+		}
+	}
+	var found bool
+	for _, c := range portalPluginChecks() {
+		if c.Name == "godisktalk" {
+			found = true
+			if c.HubRunning {
+				t.Fatalf("godisktalk has no hub but reports one: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("godisktalk missing from the checks")
+	}
+	if err := portalPluginSet("edge", false); err != nil {
+		t.Fatal(err)
+	}
+	if disabled, _ := plugin.LoadBlocklist(); !disabled["edge"] {
+		t.Fatal("edge was not added to the blocklist")
+	}
+	if err := portalPluginSet("edge", true); err != nil {
+		t.Fatal(err)
+	}
+	if disabled, _ := plugin.LoadBlocklist(); disabled["edge"] {
+		t.Fatal("edge is still disabled")
+	}
+	if err := portalPluginSet("nope", false); !errors.Is(err, portal.ErrNotFound) {
+		t.Fatalf("unknown plugin = %v", err)
+	}
+}
 
 // A side's record (log lines and metrics) is written under the home folder and
 // read back by the dashboard, with the latest snapshot and the logs.

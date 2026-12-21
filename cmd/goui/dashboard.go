@@ -167,13 +167,14 @@ func portalLogs(dir string) func(string, int) ([]string, error) {
 // capabilities for the portal's plugins tab.
 func portalPlugins() []portal.Plugin {
 	reg, _ := plugin.Load(plugin.DefaultDirs()...)
+	disabled, _ := plugin.LoadBlocklist()
 	out := []portal.Plugin{}
 	for _, name := range reg.Names() {
 		m, err := reg.Get(name)
 		if err != nil {
 			continue
 		}
-		p := portal.Plugin{Name: m.Name, Source: reg.Sources[name], Description: m.Description}
+		p := portal.Plugin{Name: m.Name, Source: reg.Sources[name], Description: m.Description, Disabled: disabled[m.Name]}
 		for _, c := range m.Commands {
 			s := c.Name
 			if len(c.Subs) > 0 && !c.Positional {
@@ -188,6 +189,42 @@ func portalPlugins() []portal.Plugin {
 		out = append(out, p)
 	}
 	return out
+}
+
+// portalPluginChecks looks for each plugin's program and running hub. It is a
+// separate request because it touches the disk and dials ports.
+func portalPluginChecks() []portal.PluginCheck {
+	reg, _ := plugin.Load(plugin.DefaultDirs()...)
+	out := []portal.PluginCheck{}
+	for _, name := range reg.Names() {
+		m, err := reg.Get(name)
+		if err != nil {
+			continue
+		}
+		c := portal.PluginCheck{Name: m.Name}
+		if exe, err := m.FindExe(""); err != nil {
+			c.Error = err.Error()
+		} else {
+			c.Program = exe
+			if m.Hub != nil {
+				if port, ok := m.Alive(); ok {
+					c.HubRunning, c.HubPort = true, port
+				}
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// portalPluginSet enables or disables a known plugin through the blocklist;
+// manifests are left untouched.
+func portalPluginSet(name string, enabled bool) error {
+	reg, _ := plugin.Load(plugin.DefaultDirs()...)
+	if _, err := reg.Get(name); err != nil {
+		return fmt.Errorf("%w: %v", portal.ErrNotFound, err)
+	}
+	return plugin.SetDisabled(name, !enabled)
 }
 
 // portalSources builds the portal data shared by the dashboard and the MCP
@@ -205,10 +242,12 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 				Note:      "run records: " + dir,
 			}
 		},
-		Plugins: portalPlugins,
-		Logs:    portalLogs(dir),
-		Control: portalControl,
-		Metrics: func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
+		Plugins:     portalPlugins,
+		PluginCheck: portalPluginChecks,
+		PluginSet:   portalPluginSet,
+		Logs:        portalLogs(dir),
+		Control:     portalControl,
+		Metrics:     func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
 	}
 	if store != nil {
 		s.Jobs = func() []jobstore.Record { rs, _ := store.Active(); return rs }

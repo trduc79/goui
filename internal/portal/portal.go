@@ -49,6 +49,16 @@ type Plugin struct {
 	Description  string       `json:"description,omitempty"`
 	Commands     []string     `json:"commands,omitempty"`
 	Capabilities []Capability `json:"capabilities,omitempty"`
+	Disabled     bool         `json:"disabled,omitempty"`
+}
+
+// PluginCheck is one plugin's availability on this machine.
+type PluginCheck struct {
+	Name       string `json:"name"`
+	Program    string `json:"program,omitempty"`
+	Error      string `json:"error,omitempty"`
+	HubRunning bool   `json:"hub_running,omitempty"`
+	HubPort    int    `json:"hub_port,omitempty"`
 }
 
 // Sources are the portal's data providers. A nil field leaves its endpoint out.
@@ -61,6 +71,10 @@ type Sources struct {
 	History func(limit int) []jobstore.Record
 	// Plugins reports the plugin manifests that are available.
 	Plugins func() []Plugin
+	// PluginCheck reports whether each plugin's program and hub exist here.
+	PluginCheck func() []PluginCheck
+	// PluginSet enables or disables one plugin by name.
+	PluginSet func(name string, enabled bool) error
 	// Logs returns the last lines of one named log source.
 	Logs func(source string, lines int) ([]string, error)
 	// Control performs one named action (for example hub status or restart)
@@ -80,6 +94,10 @@ const (
 	defaultLimit = 50
 	maxLimit     = 1000
 )
+
+// ErrNotFound marks a source error for a missing resource: the handler answers
+// 404 instead of 400.
+var ErrNotFound = errors.New("not found")
 
 // Register mounts the portal's JSON API on mux. The page itself is served by
 // New, or by the caller at "/" when it wants its own routes beside the API.
@@ -101,6 +119,13 @@ func Register(mux *http.ServeMux, s Sources) {
 	}
 	if s.Plugins != nil {
 		mux.HandleFunc("/api/plugins", h.get(h.plugins))
+	}
+	if s.PluginCheck != nil {
+		mux.HandleFunc("/api/plugins/check", h.get(h.pluginCheck))
+	}
+	if s.PluginSet != nil {
+		mux.HandleFunc("POST /api/plugins/{name}/enable", h.guarded(h.pluginSet(true)))
+		mux.HandleFunc("POST /api/plugins/{name}/disable", h.guarded(h.pluginSet(false)))
 	}
 	if s.Logs != nil {
 		mux.HandleFunc("/api/logs", h.get(h.logs))
@@ -198,6 +223,9 @@ func (h handler) routes(w http.ResponseWriter, r *http.Request) {
 	add(h.s.Jobs != nil, "/api/jobs")
 	add(h.s.History != nil, "/api/history")
 	add(h.s.Plugins != nil, "/api/plugins")
+	add(h.s.PluginCheck != nil, "/api/plugins/check")
+	add(h.s.PluginSet != nil, "POST /api/plugins/{name}/enable")
+	add(h.s.PluginSet != nil, "POST /api/plugins/{name}/disable")
 	add(h.s.Logs != nil, "/api/logs")
 	add(h.s.Control != nil, "/api/control")
 	add(h.s.Metrics != nil, "/api/metrics")
@@ -228,6 +256,33 @@ func (h handler) plugins(w http.ResponseWriter, r *http.Request) {
 		ps = []Plugin{}
 	}
 	writeJSON(w, ps)
+}
+
+func (h handler) pluginCheck(w http.ResponseWriter, r *http.Request) {
+	cs := h.s.PluginCheck()
+	if cs == nil {
+		cs = []PluginCheck{}
+	}
+	writeJSON(w, cs)
+}
+
+func (h handler) pluginSet(enabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if name == "" {
+			writeError(w, http.StatusBadRequest, errors.New("plugin name is required"))
+			return
+		}
+		if err := h.s.PluginSet(name, enabled); err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, ErrNotFound) {
+				code = http.StatusNotFound
+			}
+			writeError(w, code, err)
+			return
+		}
+		writeJSON(w, map[string]any{"name": name, "enabled": enabled})
+	}
 }
 
 func (h handler) logs(w http.ResponseWriter, r *http.Request) {

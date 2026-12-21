@@ -23,6 +23,7 @@
   .card p { margin:6px 0; color:var(--fg); }
   .pill { display:inline-block; font-size:11px; padding:1px 8px; border-radius:99px; border:1px solid var(--line); color:var(--dim); text-transform:none; }
   .pill.live { color:var(--ok); border-color:var(--ok); }
+  .pill.off { color:var(--bad); border-color:var(--bad); }
   .sub { color:var(--dim); font-size:12px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; margin:0 0 16px; }
   .stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:9px 12px; }
@@ -192,15 +193,25 @@ async function historyView() {
     table(["#","job","state","took","when","error"], rows, hist.length ? "No jobs match that state." : "No finished jobs recorded yet. The agent writes them under its jobs folder.");
 }
 
+let pluginChecks = null;
 async function pluginsView() {
   const ps = await api("/api/plugins");
   if (!ps.length) return `<div class="empty">No plugins found in the plugin folders.</div>`;
-  return `<div class="cards">` + ps.map(p => `<section class="card">
-    <h2>${esc(p.name)} <span class="pill">${esc(p.source || "unknown source")}</span></h2>
+  const canCheck = mounted.has("/api/plugins/check");
+  const canSet = mounted.has("POST /api/plugins/{name}/enable");
+  const check = name => (pluginChecks || []).find(c => c.name === name);
+  let h = `<div class="controls">${canCheck ? `<button data-action="plugin-check">Check availability</button>` : ""}<span class="msg">${esc(controlMsg)}</span></div>`;
+  return h + `<div class="cards">` + ps.map(p => {
+    const c = check(p.name);
+    return `<section class="card">
+    <h2>${esc(p.name)} <span class="pill">${esc(p.source || "unknown source")}</span>${p.disabled ? `<span class="pill off">disabled</span>` : ""}
+      ${canSet ? `<button class="${p.disabled ? "" : "danger"}" style="margin-left:auto" data-plugin="${esc(p.name)}" data-enable="${p.disabled ? "1" : ""}">${p.disabled ? "Enable" : "Disable"}</button>` : ""}</h2>
     <p>${esc(p.description)}</p>
+    ${c ? `<div class="sub">${c.error ? `program: not found (${esc(c.error)})` : `program: ${esc(c.program)}`}${c.hub_running ? ` · hub running on port ${esc(c.hub_port)}` : ""}</div>` : ""}
     ${(p.commands || []).length ? `<h3>commands</h3><div class="chips">${p.commands.map(c => `<code>${esc(c)}</code>`).join("")}</div>` : ""}
     ${(p.capabilities || []).length ? `<h3>opt-in capabilities</h3>` + p.capabilities.map(c => `<div class="cap"><b>${esc(c.name)}</b><span>${esc(c.description)}</span>${c.risk ? `<span class="pill">risk: ${esc(c.risk)}</span>` : ""}</div>`).join("") : ""}
-  </section>`).join("") + `</div>`;
+  </section>`;
+  }).join("") + `</div>`;
 }
 
 const PHASES = [
@@ -322,12 +333,20 @@ document.addEventListener("change", e => {
 });
 document.addEventListener("click", async e => {
   const b = e.target.closest("button");
-  if (!b || (!b.dataset.action && !b.dataset.cancel)) return;
+  if (!b || (!b.dataset.action && !b.dataset.cancel && !b.dataset.plugin)) return;
   controlMsg = "";
   try {
     if (b.dataset.cancel) {
       if (!confirm(`Cancel job ${b.dataset.cancel}?`)) return;
       await post(`/api/jobs/${encodeURIComponent(b.dataset.cancel)}/cancel`, {});
+    } else if (b.dataset.plugin) {
+      const name = b.dataset.plugin, enable = b.dataset.enable === "1";
+      if (!enable && !confirm(`Disable plugin ${name}? Its commands will refuse to run.`)) return;
+      await post(`/api/plugins/${encodeURIComponent(name)}/${enable ? "enable" : "disable"}`, {});
+      controlMsg = `${name} ${enable ? "enabled" : "disabled"}`;
+    } else if (b.dataset.action === "plugin-check") {
+      pluginChecks = await api("/api/plugins/check");
+      controlMsg = `checked ${pluginChecks.length} plugin${pluginChecks.length === 1 ? "" : "s"}`;
     } else if (b.dataset.action === "job-submit") {
       const raw = subArgs.trim();
       const out = await post("/api/jobs", {tool: subTool.trim(), arguments: raw ? JSON.parse(raw) : {}, mode: subMode});

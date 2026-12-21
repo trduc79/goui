@@ -865,7 +865,7 @@ func setupPluginMenu(bb *rdpbridge.Billboard) {
 	reg := registry()
 	for _, name := range reg.Names() {
 		m, err := reg.Get(name)
-		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 {
+		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 || m.Disabled() {
 			continue
 		}
 		if exe, err := m.FindExe(pluginExe[name]); err == nil {

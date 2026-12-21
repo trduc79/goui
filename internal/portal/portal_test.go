@@ -3,6 +3,7 @@ package portal
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -277,6 +278,56 @@ func TestSubmitAndCancel(t *testing.T) {
 	}
 	// A mutation from a foreign page is refused.
 	req := httptest.NewRequest("POST", "/api/jobs", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://evil.example")
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin = %d", rr.Code)
+	}
+}
+
+func TestPluginCheckAndToggle(t *testing.T) {
+	var set []string
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Plugins: func() []Plugin { return []Plugin{{Name: "edge", Disabled: true}} },
+		PluginCheck: func() []PluginCheck {
+			return []PluginCheck{{Name: "edge", Program: "edge.exe", HubRunning: true, HubPort: 9222}}
+		},
+		PluginSet: func(name string, enabled bool) error {
+			switch name {
+			case "nope":
+				return fmt.Errorf("%w: no such plugin", ErrNotFound)
+			case "io":
+				return errors.New("disk full")
+			}
+			set = append(set, fmt.Sprintf("%s=%v", name, enabled))
+			return nil
+		},
+	})
+	rr := do(mux, "GET", "/api/plugins/check", nil)
+	var cs []PluginCheck
+	decode(t, rr, &cs)
+	if len(cs) != 1 || cs[0].Name != "edge" || !cs[0].HubRunning || cs[0].HubPort != 9222 {
+		t.Fatalf("checks = %+v", cs)
+	}
+	rr = postJSON(mux, "/api/plugins/edge/enable", `{}`)
+	if rr.Code != http.StatusOK || len(set) != 1 || set[0] != "edge=true" {
+		t.Fatalf("enable = %d %v", rr.Code, set)
+	}
+	rr = postJSON(mux, "/api/plugins/edge/disable", `{}`)
+	if rr.Code != http.StatusOK || len(set) != 2 || set[1] != "edge=false" {
+		t.Fatalf("disable = %d %v", rr.Code, set)
+	}
+	if rr := postJSON(mux, "/api/plugins/nope/disable", `{}`); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown plugin = %d, want 404", rr.Code)
+	}
+	if rr := postJSON(mux, "/api/plugins/io/disable", `{}`); rr.Code != http.StatusInternalServerError {
+		t.Fatalf("store error = %d, want 500", rr.Code)
+	}
+	// A foreign page cannot toggle a plugin.
+	req := httptest.NewRequest("POST", "/api/plugins/edge/disable", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://evil.example")
 	rr = httptest.NewRecorder()
