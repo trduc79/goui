@@ -237,6 +237,11 @@ func TestAPI(t *testing.T) {
 		t.Errorf("empty packet = %d", code)
 	}
 
+	// The alert log the triage loop wrote.
+	if _, body := req("GET", "/api/radar/alerts", ""); !strings.Contains(body, `"commitment":"c"`) || !strings.Contains(body, `"kind":"`) {
+		t.Errorf("alerts = %s", body)
+	}
+
 	// The incident changes are in the log, not only in memory.
 	api.Close()
 	st2, err := Open(dir)

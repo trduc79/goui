@@ -105,6 +105,19 @@ async function load(tab) {
     const rep = await api("/api/radar/brief");
     $("#briefText").textContent = rep.brief;
   }
+  if (tab === "alerts") {
+    const list = await api("/api/radar/alerts");
+    $("#alertList").innerHTML = list.length
+      ? list
+          .map(
+            (a) => `<article class="card ${esc(a.kind)}">
+        <h3>${esc(a.kind)} <small>${esc(a.at)} · ${esc(a.tier || "")}</small></h3>
+        <p>${esc(a.text)}</p>
+      </article>`,
+          )
+          .join("")
+      : "<p>No alerts.</p>";
+  }
 }
 
 // trace shows one column's upstream and downstream.

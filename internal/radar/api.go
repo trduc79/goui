@@ -64,6 +64,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/map/columns", a.mapColumns)
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
 	mux.HandleFunc("GET /api/radar/brief", a.brief)
+	mux.HandleFunc("GET /api/radar/alerts", a.listAlerts)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("POST /api/radar/triage", a.triage)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
@@ -450,6 +451,20 @@ func (a *API) triage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"incident": inc, "alerts": alerts})
+}
+
+// listAlerts is GET /alerts: every alert raised, newest first.
+func (a *API) listAlerts(w http.ResponseWriter, r *http.Request) {
+	list, err := LoadAlerts(a.store)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	// The log is append-only and already in time order; the newest first reads best.
+	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+		list[i], list[j] = list[j], list[i]
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 // brief is GET /brief?day=: the morning brief as text.
