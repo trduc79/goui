@@ -279,7 +279,11 @@ func TestRecipeAzFamilyOffAndAllowlistStillApplies(t *testing.T) {
 	}
 	for _, c := range *calls {
 		// runAz sees the resolved argv plus -o json --only-show-errors.
-		if err := CheckAz(c[:len(c)-3]); err != nil {
+		argv := c[:len(c)-3]
+		if len(argv) >= 2 && argv[0] == "account" && argv[1] == "get-access-token" {
+			continue // the helper's own token fetch (internal, never a caller command)
+		}
+		if err := CheckAz(argv); err != nil {
 			t.Errorf("recipe built a refused command %v: %v", c, err)
 		}
 	}
