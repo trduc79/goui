@@ -8,6 +8,12 @@ import (
 	"goui/internal/shellreq"
 )
 
+// diskRedact reports whether a disk export redacts: the caller's wish, unless
+// the operator started the helper with -disk-raw.
+func (s *Service) diskRedact(want bool) bool {
+	return want && !s.cfg.DiskRaw
+}
+
 // diskFormat checks Opts.To and Opts.Fmt for a table result and returns the format.
 func diskFormat(o shellreq.Opts) (string, error) {
 	if o.To != shellreq.ToDisk {

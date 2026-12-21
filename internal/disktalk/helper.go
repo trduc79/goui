@@ -94,6 +94,7 @@ type Config struct {
 	LocalMin    int64         // free bytes to keep on the remote's local volume (2 GB)
 	Keep        time.Duration // staging kept after done/failed/cancel (72 h)
 	GiveUp      time.Duration // no progress for this long: failed (6 h)
+	Raw         bool          // -disk-raw: exports are not redacted
 	Retry       []time.Duration
 	FlushEvery  int // see CutterConfig
 	Streams     int // chunks written at once (1; at most 8)

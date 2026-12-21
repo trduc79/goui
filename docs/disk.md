@@ -91,7 +91,7 @@ A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-forc
   `recv.copy`, `recv.delete`.
 - The owner confirmed that data may leave the remote for the host and that the environment is
   managed and audited (plan-powershell-helper.md section 13). Redaction is applied by the shell
-  families when the job was shaped; `-disk-raw` is not built.
+  families when the job was shaped; `-disk-raw` (a helper flag only) turns it off for the disk path.
 
 ## Testing
 The unit tests need nothing. The live tests need a SQL Server and are skipped unless set:
@@ -122,6 +122,7 @@ the middle of a stream (no process left behind).
 | `-disk-host-min-free` | 2GB | stop when the host reports less free space |
 | `-disk-job-max`, `-disk-spool-max` | 2GB, 5GB | per transfer, all staging |
 | `-disk-keep`, `-disk-give-up` | 72h, 6h | staging retention; no-progress limit |
+| `-disk-raw` | off | do not redact card numbers and e-mail addresses in disk exports (helper side only; the host cannot ask for it) |
 
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
@@ -135,7 +136,7 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
 - **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
   defaults above are estimates from the plan.
 - **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
-  output); `-disk-raw`.
+  output).
 - **D3** several streams, `-disk-yield`, the dashboard, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).
