@@ -2,7 +2,14 @@ package shellx
 
 import (
 	"context"
+	"strings"
 )
+
+// weakStore says whether a store key is too weak to be a map node: a bare SQL
+// query (may hold literals) or a raw path.
+func weakStore(s string) bool {
+	return strings.HasPrefix(s, "sql-query:") || strings.HasPrefix(s, "path:")
+}
 
 // map.observed: what really ran in the window, as data-first edges. For the
 // activity runs of the last day it resolves the source and the sink (the same
@@ -43,16 +50,25 @@ func mapObserved(ctx context.Context, c *recipeCall) (*Table, error) {
 			continue
 		}
 		for _, a := range acts {
+			// Only a copy's resolved source/sink is trusted so far: other
+			// activity types do not have that shape.
+			if a.Type != "Copy" {
+				continue
+			}
 			in, out := extractResources(a)
 			if in.Store == "" || out.Store == "" || in.Store == out.Store {
 				continue
 			}
-			key := in.Store + "|" + out.Store
+			// Never put literals or a raw path in a map key.
+			if weakStore(in.Store) || weakStore(out.Store) {
+				continue
+			}
+			key := in.Store + "|reads|" + out.Store
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			t.Rows = append(t.Rows, []any{in.Store, out.Store, "reads", "run", "high", id})
+			t.Rows = append(t.Rows, []any{in.Store, out.Store, "reads", "run", "high", c.s.ctx.Short(id)})
 		}
 	}
 	return t, nil

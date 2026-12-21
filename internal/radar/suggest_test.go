@@ -30,6 +30,18 @@ func TestPropose(t *testing.T) {
 	if !isNew || third.ID != sug.ID {
 		t.Errorf("after accept: %+v %v", third, isNew)
 	}
+	// A rejected proposal with the same evidence is not raised again; new
+	// evidence is.
+	third.State = SugRejected
+	if _, err := SaveSuggestion(s, now.Add(4*time.Minute), third); err != nil {
+		t.Fatal(err)
+	}
+	if _, isNew, _ := Propose(s, now.Add(5*time.Minute), Suggestion{Kind: "edge", Edge: &e}); isNew {
+		t.Error("a rejected proposal came back with the same evidence")
+	}
+	if _, isNew, _ := Propose(s, now.Add(6*time.Minute), Suggestion{Kind: "edge", Edge: &e, Why: "new evidence"}); !isNew {
+		t.Error("new evidence was not proposed")
+	}
 	if _, _, err := Propose(s, now, Suggestion{Kind: "edge"}); err == nil {
 		t.Error("an empty proposal was accepted")
 	}
@@ -49,6 +61,14 @@ func TestProposeUnknownAndMissing(t *testing.T) {
 	g.AddEdge(e, time.Now())
 	if _, ok := ProposeMissingEdge(g, e); ok {
 		t.Error("an edge already in the map was proposed")
+	}
+	// A person removed it: never propose it again.
+	g.RemoveEdge("a", EdgeReads, "b", time.Now())
+	if _, ok := ProposeMissingEdge(g, e); ok {
+		t.Error("a removed edge was proposed again")
+	}
+	if _, ok := ProposeMissingEdge(g, Edge{From: "", To: "b", Kind: EdgeReads}); ok {
+		t.Error("an edge with no source was proposed")
 	}
 }
 

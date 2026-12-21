@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -70,25 +71,45 @@ func SaveSuggestion(s *Store, at time.Time, sug Suggestion) (Pos, error) {
 	return s.Append("map-suggested", at, sug)
 }
 
-// proposalKey is what makes two proposals the same: one edge, or one rule.
+// proposalKey is what makes two proposals the same: one edge, or one rule
+// (canonical JSON, so key order does not matter).
 func proposalKey(sug Suggestion) string {
 	switch {
 	case sug.Edge != nil:
-		return "edge:" + sug.Edge.From + "|" + sug.Edge.Kind + "|" + sug.Edge.To
+		return "edge:" + sug.Edge.From + "\x00" + sug.Edge.Kind + "\x00" + sug.Edge.To
 	case len(sug.Rule) > 0:
-		return "rule:" + string(sug.Rule)
+		return "rule:" + canonicalJSON(sug.Rule)
 	}
 	return ""
 }
 
-func proposalID(key string) string {
-	h := sha256.Sum256([]byte(key))
-	return "sg-" + hex.EncodeToString(h[:])[:10]
+// canonicalJSON re-encodes JSON with sorted keys.
+func canonicalJSON(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(raw)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
 }
 
-// Propose records a suggestion unless an identical one is still pending. The id
-// comes from the proposal, so proposing the same thing twice is one row.
+func proposalID(key string) string {
+	h := sha256.Sum256([]byte(key))
+	return "sg-" + hex.EncodeToString(h[:])[:16]
+}
+
+// proposeMu serializes Propose in a process; the hub lock serializes processes.
+var proposeMu sync.Mutex
+
+// Propose records a suggestion unless an identical one is pending (or was
+// rejected with the same evidence). The id comes from the proposal, so
+// proposing the same thing twice is one row.
 func Propose(s *Store, at time.Time, sug Suggestion) (Suggestion, bool, error) {
+	proposeMu.Lock()
+	defer proposeMu.Unlock()
 	key := proposalKey(sug)
 	if key == "" {
 		return sug, false, fmt.Errorf("a suggestion needs an edge or a rule")
@@ -98,8 +119,16 @@ func Propose(s *Store, at time.Time, sug Suggestion) (Suggestion, bool, error) {
 		return sug, false, err
 	}
 	for _, old := range list {
-		if old.State == SugPending && proposalKey(old) == key {
+		if proposalKey(old) != key {
+			continue
+		}
+		switch old.State {
+		case SugPending:
 			return old, false, nil
+		case SugRejected:
+			if old.Why == sug.Why {
+				return old, false, nil // the same evidence, already turned down
+			}
 		}
 	}
 	sug.ID = proposalID(key)
@@ -121,17 +150,28 @@ func Propose(s *Store, at time.Time, sug Suggestion) (Suggestion, bool, error) {
 }
 
 // ProposeUnknownRule drafts a rule for an incident the classifier could not
-// place: a stub with the root activity, for a person and Claude to make real.
+// place: a stub with the pipeline and activity names, for a person and Claude to
+// make real.
 func ProposeUnknownRule(inc Incident) Suggestion {
-	act := inc.Root
-	if i := strings.LastIndexByte(act, '/'); i >= 0 {
-		act = act[i+1:]
+	pip, act := inc.Root, ""
+	if i := strings.LastIndexByte(inc.Root, '/'); i >= 0 {
+		pip, act = inc.Root[:i], inc.Root[i+1:]
+	}
+	when := map[string]any{}
+	if act != "" {
+		when["activity"] = []string{"^" + regexp.QuoteMeta(act) + "$"}
+	}
+	if pip != "" {
+		when["pipeline"] = []string{"^" + regexp.QuoteMeta(pip) + "$"}
+	}
+	if len(when) == 0 {
+		when["message"] = []string{"(?i)replace-me"} // no root: the team fills it in
 	}
 	rule, _ := json.Marshal(map[string]any{
-		"id":       "rule-" + inc.ID,
+		"id":       "rule-" + inc.Day + "-" + strings.NewReplacer("/", "-", " ", "-").Replace(inc.Root),
 		"category": "unknown",
 		"priority": 10,
-		"when":     map[string]any{"activity": []string{"^" + regexp.QuoteMeta(act) + "$"}},
+		"when":     when,
 	})
 	return Suggestion{
 		Kind: "rule", Rule: rule, Src: "ai", Conf: "low",
@@ -140,9 +180,9 @@ func ProposeUnknownRule(inc Incident) Suggestion {
 }
 
 // ProposeMissingEdge proposes an edge that a run observed and the map does not
-// have yet. It returns false when the map already has it.
+// have. It returns false when the map has it, or when a person removed it.
 func ProposeMissingEdge(g *Graph, e Edge) (Suggestion, bool) {
-	if g.HasEdge(e.From, e.Kind, e.To) {
+	if e.From == "" || e.To == "" || e.Kind == "" || g.HasEdge(e.From, e.Kind, e.To) || g.WasRemoved(e.From, e.Kind, e.To) {
 		return Suggestion{}, false
 	}
 	e.Src, e.Conf = "run", "high"

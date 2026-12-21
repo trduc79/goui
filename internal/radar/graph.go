@@ -258,9 +258,20 @@ func (g *Graph) Keys() []string {
 	return out
 }
 
-// HasEdge reports whether from -kind-> to is in the map.
+// HasEdge reports whether from -kind-> to is in the map. A removed edge is
+// not: its tombstone says a person decided it is wrong.
 func (g *Graph) HasEdge(from, kind, to string) bool {
-	_, ok := g.edges[edgeID(from, kind, to)]
+	id := edgeID(from, kind, to)
+	if _, removed := g.removed[id]; removed {
+		return false
+	}
+	_, ok := g.edges[id]
+	return ok
+}
+
+// WasRemoved reports whether a person removed this edge (a tombstone).
+func (g *Graph) WasRemoved(from, kind, to string) bool {
+	_, ok := g.removed[edgeID(from, kind, to)]
 	return ok
 }
 
