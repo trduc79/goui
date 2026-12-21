@@ -71,8 +71,10 @@ func TestHandlerExportStatusAndControl(t *testing.T) {
 	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskResend, ID: 5, Chunks: "99"}); err == nil {
 		t.Error("resend of a missing chunk")
 	}
-	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskAck, ID: 5, Upto: 0}); err != nil {
-		t.Errorf("ack: %v", err)
+	// Nothing was written to the drive in this test (the sender does not run):
+	// an ack may not pretend otherwise.
+	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskAck, ID: 5, Upto: 0}); err == nil || !strings.Contains(err.Error(), "not on the drive") {
+		t.Errorf("ack of an unwritten chunk: %v", err)
 	}
 	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskAck, ID: 99, Upto: 0}); err == nil {
 		t.Error("ack of a missing transfer")

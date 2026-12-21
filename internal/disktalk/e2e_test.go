@@ -269,7 +269,13 @@ func TestLinkAckMovesTheWindow(t *testing.T) {
 	}
 	count := func() int {
 		f, _ := filepath.Glob(filepath.Join(e.share, e.ns, "out", "x*.gdk"))
-		return len(f)
+		n := 0
+		for _, p := range f {
+			if !strings.Contains(filepath.Base(p), "-man-") {
+				n++
+			}
+		}
+		return n
 	}
 	e.h.mu.Lock()
 	last := -1
@@ -293,6 +299,13 @@ func TestLinkAckMovesTheWindow(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	e.h.mu.Lock()
+	for i := 0; i <= last; i++ {
+		if st := e.h.newestLocked(3).Chunks[i].State; st != CAcked {
+			t.Errorf("chunk %d is %s after the link ack", i, st)
+		}
+	}
+	e.h.mu.Unlock()
 }
 
 func TestHelperRestartTurnsWritingBackToStaged(t *testing.T) {
