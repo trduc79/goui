@@ -211,14 +211,31 @@ func (g *Graph) Edges() []Edge {
 }
 
 // Upstream is everything that feeds key, back to the sources (depth 0 = all).
-func (g *Graph) Upstream(key string, depth int) []string { return g.walk(key, g.in, true, depth) }
+func (g *Graph) Upstream(key string, depth int) []string { return g.walk(key, g.in, true, depth, nil) }
 
 // Downstream is everything key feeds (depth 0 = all).
-func (g *Graph) Downstream(key string, depth int) []string { return g.walk(key, g.out, false, depth) }
+func (g *Graph) Downstream(key string, depth int) []string {
+	return g.walk(key, g.out, false, depth, nil)
+}
+
+// UpstreamAt and DownstreamAt use the map as it was at t: an edge that was
+// first seen after t does not count.
+func (g *Graph) UpstreamAt(key string, depth int, at time.Time) []string {
+	return g.walk(key, g.in, true, depth, seenBy(at))
+}
+
+// DownstreamAt is Downstream at a past time.
+func (g *Graph) DownstreamAt(key string, depth int, at time.Time) []string {
+	return g.walk(key, g.out, false, depth, seenBy(at))
+}
+
+func seenBy(at time.Time) func(*Edge) bool {
+	return func(e *Edge) bool { return e.First.IsZero() || !e.First.After(at) }
+}
 
 // walk goes breadth first over one direction, without the start node. A depth
-// of 0 or less means no limit.
-func (g *Graph) walk(start string, idx map[string]map[string]bool, back bool, depth int) []string {
+// of 0 or less means no limit. keep, when set, filters the edges.
+func (g *Graph) walk(start string, idx map[string]map[string]bool, back bool, depth int, keep func(*Edge) bool) []string {
 	seen := map[string]bool{start: true}
 	var out []string
 	level := []string{start}
@@ -227,7 +244,7 @@ func (g *Graph) walk(start string, idx map[string]map[string]bool, back bool, de
 		for _, k := range level {
 			for id := range idx[k] {
 				e := g.edges[id]
-				if e == nil {
+				if e == nil || (keep != nil && !keep(e)) {
 					continue
 				}
 				n := e.To

@@ -2,6 +2,7 @@ package radar
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -130,5 +131,57 @@ func TestGraphRemoveKeepsBothIndexes(t *testing.T) {
 	}
 	if len(g.out["a"]) != 1 || len(g.in["b"]) != 0 {
 		t.Errorf("index: out %v in %v", g.out["a"], g.in["b"])
+	}
+}
+
+func TestGraphRoundTripThroughStore(t *testing.T) {
+	s, _ := openTemp(t)
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	g := NewGraph()
+	g.UpsertNode(Node{Key: "sql:dw/dbo.Orders", Name: "Orders", Kind: "sql", Layer: "staging", Src: "def", Conf: "high"}, t0)
+	g.UpsertNode(Node{Key: "blob:raw/orders/", Name: "raw/orders"}, t0.Add(time.Hour))
+	g.AddEdge(Edge{From: "blob:raw/orders/", To: "sql:dw/dbo.Orders", Kind: EdgeReads, Src: "run", Conf: "high"}, t0.Add(2*time.Hour))
+	if err := SaveGraph(s, g, t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	back, err := LoadGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Nodes(), g.Nodes()) {
+		t.Errorf("nodes:\n got %+v\nwant %+v", back.Nodes(), g.Nodes())
+	}
+	if !reflect.DeepEqual(back.Edges(), g.Edges()) {
+		t.Errorf("edges:\n got %+v\nwant %+v", back.Edges(), g.Edges())
+	}
+	// Saving again appends the same records: the replay must not duplicate.
+	if err := SaveGraph(s, back, t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Nodes()) != len(g.Nodes()) || len(again.Edges()) != len(g.Edges()) {
+		t.Errorf("duplicated: %d nodes, %d edges", len(again.Nodes()), len(again.Edges()))
+	}
+}
+
+func TestScopeAtUsesTheMapOfThatTime(t *testing.T) {
+	g := NewGraph()
+	jan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mar := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	apr := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, jan)
+	g.AddEdge(Edge{From: "b", To: "c", Kind: EdgeReads}, mar)
+	// In February only a->b existed, so c has no upstream yet.
+	if got := fmt.Sprint(g.ScopeAt([]string{"c"}, false, jan.Add(24*time.Hour))); got != "[c]" {
+		t.Errorf("in February = %s", got)
+	}
+	if got := fmt.Sprint(g.ScopeAt([]string{"c"}, false, apr)); got != "[a b c]" {
+		t.Errorf("in April = %s", got)
+	}
+	if got := fmt.Sprint(g.ScopeAt([]string{"a"}, true, jan.Add(24*time.Hour))); got != "[a b]" {
+		t.Errorf("downstream in February = %s", got)
 	}
 }
