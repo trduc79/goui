@@ -42,6 +42,9 @@ type Config struct {
 	DbxExe      string
 	DbxTimeout  time.Duration
 
+	// Blob: the account/container[/prefix] the blob family may read.
+	BlobAllow []BlobScope
+
 	// ScriptCache is how many PowerShell scripts the helper keeps in memory for the
 	// host to run again by hash. Zero: none.
 	ScriptCache int
@@ -208,6 +211,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	if cfg.DbxTimeout <= 0 {
 		cfg.DbxTimeout = 60 * time.Second
+	}
+	if err := blobAllowFromEnv(&cfg); err != nil {
+		return nil, err
 	}
 	s := &Service{
 		cfg:   cfg,

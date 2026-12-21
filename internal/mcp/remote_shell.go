@@ -128,6 +128,26 @@ func remoteShellTools() []tool {
 			},
 		},
 		{
+			Name: "goui_remote_blob",
+			Description: "Read blob metadata in the remote session through the goui helper's blob recipes (needs -shell az with az logged in, and the storage allowlist set on the remote: GOUI_BLOB_ALLOW). It never reads blob contents. " +
+				"Recipes: show <account/container/path> (size, times, lease state, type), leased <account/container> [prefix] (blobs whose lease is locked), ls <account/container> [prefix] [since=24h] (recent files). " +
+				"Only the accounts, containers and prefixes the remote's operator allowed can be named; anything else is refused.",
+			InputSchema: schema(shellQueryProps(map[string]any{
+				"recipe": desc(pStr, `Recipe name, e.g. "leased" or "blob.show".`),
+				"args":   map[string]any{"type": "array", "items": pStr, "description": `Recipe arguments, e.g. ["myacct/raw/orders"] or ["myacct/raw","prefix=orders/2026"].`},
+			}), "recipe"),
+			run: func(a args) (any, error) {
+				r := a.str("recipe")
+				if r == "" {
+					return nil, fmt.Errorf("recipe: give a recipe name, e.g. \"leased\"")
+				}
+				if !strings.Contains(r, ".") {
+					r = "blob." + r
+				}
+				return runRemoteShell("blob", shellQueryFlags(a), append([]string{r}, a.strs("args")...), shellSecs(a))
+			},
+		},
+		{
 			Name: "goui_remote_az",
 			Description: "Run one READ-ONLY Azure CLI command in the remote session through the goui helper (needs -shell az; the remote's az login is used). " +
 				"Only an allowlist runs (account/group/resource list and show, datafactory list/show/query commands, storage account list...); writes, tokens, keys, login and secrets are refused. " +

@@ -191,6 +191,12 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "ws", Kind: "alias"}}, run: dbxStatusRecipe},
 		{Name: "dbx.health", Doc: "per Databricks job: ok, failed, last failure: since=24h [ws=alias]",
 			Params: []recipeParam{sinceParam(), {Name: "ws", Kind: "alias"}}, run: dbxHealthRecipe},
+		{Name: "blob.show", Doc: "one blob's size, times, lease and type: blob.show <account/container/path>",
+			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}}, run: blobShow},
+		{Name: "blob.leased", Doc: "blobs under a prefix whose lease is locked: blob.leased <account/container> [prefix]",
+			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}}, run: blobLeased},
+		{Name: "blob.ls", Doc: "recent blobs under a prefix: blob.ls <account/container> [prefix] [since=24h]",
+			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}, sinceParam()}, run: blobLS},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},
@@ -369,6 +375,10 @@ func checkParam(p recipeParam, v string) (string, error) {
 		if _, err := sqlColumn(v); err != nil {
 			return "", err
 		}
+	case "path":
+		if v == "" || !blobPathRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q: use letters, digits and . _ - / ~", p.Name, shorten(v, 40))
+		}
 	case "idnum":
 		if !numIDRe.MatchString(v) {
 			return "", fmt.Errorf("%s=%q is not a number", p.Name, shorten(v, 20))
@@ -420,6 +430,9 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	}
 	if strings.HasPrefix(r.Name, "sql.") && !s.cfg.Has("sql") {
 		return nil, errors.New("the sql recipes need the sql family: start the helper with -shell sql")
+	}
+	if strings.HasPrefix(r.Name, "blob.") && !s.cfg.Has("az") {
+		return nil, errors.New("the blob recipes need the az family: start the helper with -shell az")
 	}
 	if r.Write {
 		if !s.cfg.ADFWrite {
