@@ -196,6 +196,56 @@ func TestScopeAtUsesTheMapOfThatTime(t *testing.T) {
 	}
 }
 
+func TestGraphSnapshotPlusTailEqualsFullReplay(t *testing.T) {
+	s, _ := openTemp(t)
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	g := NewGraph()
+	g.UpsertNode(Node{Key: "a", Name: "A"}, t0)
+	g.UpsertNode(Node{Key: "b", Name: "B"}, t0)
+	g.AddEdge(Edge{From: "a", To: "b", Kind: EdgeReads}, t0)
+	if err := SaveGraph(s, g, t0); err != nil {
+		t.Fatal(err)
+	}
+	// Changes after the snapshot.
+	g.UpsertNode(Node{Key: "c", Name: "C"}, t0.Add(time.Hour))
+	g.AddEdge(Edge{From: "b", To: "c", Kind: EdgeReads}, t0.Add(time.Hour))
+	g.RemoveEdge("a", EdgeReads, "b", t0.Add(time.Hour))
+	if err := SaveGraph(s, g, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	back, err := LoadGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Nodes(), g.Nodes()) || !reflect.DeepEqual(back.Edges(), g.Edges()) || !reflect.DeepEqual(back.Tombstones(), g.Tombstones()) {
+		t.Errorf("snapshot+tail differs:\n nodes %+v\n edges %+v\n removed %+v", back.Nodes(), back.Edges(), back.Tombstones())
+	}
+	// The second save appended deltas: 3 node records (a, b, c) and 3 edge
+	// records (a->b, b->c, the tombstone), not the whole graph twice.
+	if n := countRecords(t, s, "map-nodes"); n != 3 {
+		t.Errorf("node records = %d, want 3", n)
+	}
+	if n := countRecords(t, s, "map-edges"); n != 3 {
+		t.Errorf("edge records = %d, want 3", n)
+	}
+	// Nothing changed: a save appends no records.
+	if err := SaveGraph(s, back, t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRecords(t, s, "map-nodes"); n != 3 {
+		t.Errorf("an unchanged save appended: %d", n)
+	}
+}
+
+func countRecords(t *testing.T, s *Store, kind string) int {
+	t.Helper()
+	n := 0
+	if err := s.Replay(kind, func([]byte) error { n++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func TestGraphRemovalSurvivesRestart(t *testing.T) {
 	s, _ := openTemp(t)
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
