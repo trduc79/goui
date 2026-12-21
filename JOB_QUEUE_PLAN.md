@@ -210,7 +210,8 @@ func (j *Job) Result() (any, error)
 5. rdpbridge: helper-side dispatcher (done: `Executor.SetMaxParallel` +
    ordered worker queue); host-side per-session scheduling is the MCP queue
    with `session:<sid>` resources and the foreground lane (done); input
-   streaming (done at the session layer: `OpInput`, `Executor.RegisterStream`,
-   `HostSession.CallWithInput`/`RemoteEngine.CallStream`; wiring
-   `goui_queue_input` through the MCP remote tools still needs the tool layer
-   to expose a session/exec id).
+   streaming (done end-to-end: `OpInput`, `Executor.RegisterStream`,
+   `HostSession.CallWithInputStream`/`SendInput`, hub input routing,
+   `goui remote` stdin forwarding, MCP `stream` jobs, and `ExecPS` registered
+   as a stream op backed by `shellx.PSStream`, whose stdin a script reads with
+   `[Console]::In.ReadLine()`).

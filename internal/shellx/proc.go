@@ -22,8 +22,10 @@ type procSpec struct {
 	Env        []string // added to the helper's environment
 	// Scrub lists variable name prefixes (case-insensitive) that the child does not
 	// inherit: the link key and the SQL settings stay out of scripts and az.
-	Scrub     []string
-	Dir       string
+	Scrub []string
+	Dir   string
+	// Stdin, when set, is the child's standard input.
+	Stdin     io.Reader
 	MaxStdout int // bytes kept; the rest is read and thrown away
 	MaxStderr int // the last bytes are kept
 }
@@ -115,6 +117,9 @@ func runProc(ctx context.Context, s procSpec) (procResult, error) {
 	out.max = s.MaxStdout
 	errw.max, errw.tail = s.MaxStderr, true
 	cmd.Stdout, cmd.Stderr = &out, &errw
+	if s.Stdin != nil {
+		cmd.Stdin = s.Stdin
+	}
 	cmd.WaitDelay = 3 * time.Second
 	prepare(cmd, s)
 
@@ -170,6 +175,9 @@ func runProcStream(ctx context.Context, s procSpec, consume func(io.Reader) erro
 	var errw capWriter
 	errw.max, errw.tail = s.MaxStderr, true
 	cmd.Stderr = &errw
+	if s.Stdin != nil {
+		cmd.Stdin = s.Stdin
+	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return procResult{}, err

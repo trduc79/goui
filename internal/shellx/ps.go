@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +81,7 @@ var psPolicyRe = regexp.MustCompile(`(?i)running scripts is disabled|is not digi
 func (s *Service) PS(ctx context.Context, arg string) ([]byte, error) {
 	t0 := time.Now()
 	ent := auditEntry{Op: "ps", Family: "ps", Verb: "script", ArgsSHA: argSHA(ctx, arg)}
-	rep, err := s.ps(ctx, arg, &ent, t0)
+	rep, err := s.ps(ctx, arg, &ent, t0, nil)
 	ent.MS = time.Since(t0).Milliseconds()
 	if err != nil {
 		ent.Err = shorten(err.Error(), 200)
@@ -89,7 +90,39 @@ func (s *Service) PS(ctx context.Context, arg string) ([]byte, error) {
 	return rep, err
 }
 
-func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.Time) ([]byte, error) {
+// PSStream runs one PowerShell script with stdin lines available on its
+// standard input (read them in the script with [Console]::In.ReadLine()). It is
+// the streaming form of PS: the script decides when to read.
+func (s *Service) PSStream(ctx context.Context, arg string, stdin <-chan string) ([]byte, error) {
+	t0 := time.Now()
+	ent := auditEntry{Op: "ps", Family: "ps", Verb: "script-stdin", ArgsSHA: argSHA(ctx, arg)}
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		for {
+			select {
+			case line, ok := <-stdin:
+				if !ok {
+					return
+				}
+				if _, err := io.WriteString(pw, line+"\r\n"); err != nil {
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	rep, err := s.ps(ctx, arg, &ent, t0, pr)
+	ent.MS = time.Since(t0).Milliseconds()
+	if err != nil {
+		ent.Err = shorten(err.Error(), 200)
+	}
+	s.audit.write(ent)
+	return rep, err
+}
+
+func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.Time, stdin io.Reader) ([]byte, error) {
 	if !s.cfg.Has("ps") {
 		return nil, errors.New("the ps family is off: start the helper with -shell ps")
 	}
@@ -154,7 +187,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		return nil, err
 	}
 	content := buildPS(req.Script, as, s.cfg.PSCLM)
-	res, err := s.runPS(ctx, exe, content, env)
+	res, err := s.runPS(ctx, exe, content, env, stdin)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("ps did not finish: %w", ctx.Err())
@@ -166,7 +199,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 		// command passed on the command line is not a script file.
 		if enc := encodeCommand(content); len(enc) <= 30_000 {
 			res, err = runProc(ctx, procSpec{
-				Exe: exe, Env: env, Scrub: scrubEnv, Dir: s.tmpDir(), MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10,
+				Exe: exe, Env: env, Scrub: scrubEnv, Dir: s.tmpDir(), MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10, Stdin: stdin,
 				Args: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", enc},
 			})
 			if err != nil {
@@ -228,7 +261,7 @@ func (s *Service) ps(ctx context.Context, arg string, ent *auditEntry, t0 time.T
 }
 
 // runPS writes the script to a private temp file and runs it with -File.
-func (s *Service) runPS(ctx context.Context, exe, content string, env []string) (procResult, error) {
+func (s *Service) runPS(ctx context.Context, exe, content string, env []string, stdin io.Reader) (procResult, error) {
 	dir := s.tmpDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return procResult{}, err
@@ -248,7 +281,7 @@ func (s *Service) runPS(ctx context.Context, exe, content string, env []string) 
 		return procResult{}, werr
 	}
 	return runProc(ctx, procSpec{
-		Exe: exe, Env: env, Scrub: scrubEnv, Dir: dir, MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10,
+		Exe: exe, Env: env, Scrub: scrubEnv, Dir: dir, MaxStdout: s.cfg.CaptureMax, MaxStderr: 8 << 10, Stdin: stdin,
 		Args: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-File", path},
 	})
 }

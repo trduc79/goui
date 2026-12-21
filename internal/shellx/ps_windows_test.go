@@ -277,3 +277,23 @@ func TestLocateAzFindsPythonLayout(t *testing.T) {
 		t.Error("a missing -az-exe was accepted")
 	}
 }
+
+func TestPSStreamStdin(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	ctx := context.Background()
+	in := make(chan string, 3)
+	in <- "alpha"
+	in <- "beta"
+	close(in)
+	out, err := s.PSStream(ctx, psArg(t, shellreq.PSReq{
+		Script: `$a=[Console]::In.ReadLine(); $b=[Console]::In.ReadLine(); Write-Output "$a|$b"`,
+	}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := decodeReply(t, out)
+	if rep["text"] != "alpha|beta" {
+		t.Errorf("text = %q (%s)", rep["text"], out)
+	}
+}

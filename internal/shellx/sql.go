@@ -213,7 +213,7 @@ func (s *Service) defaultSQLRunner() sqlRunner {
 			return procResult{}, errors.New("the query and its parameters are larger than 30000 bytes")
 		}
 		env := sqlEnvFor(in, pj)
-		return s.runPS(ctx, exe, sqlScript(), env)
+		return s.runPS(ctx, exe, sqlScript(), env, nil)
 	}
 }
 

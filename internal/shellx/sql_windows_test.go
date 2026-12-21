@@ -36,7 +36,7 @@ for($k=0;$k -lt 3;$k++){
 $out=Read-GouiRows $t.CreateDataReader() 2
 ConvertTo-Json -InputObject $out -Compress -Depth 4
 `
-	res, err := s.runPS(context.Background(), exe, script, nil)
+	res, err := s.runPS(context.Background(), exe, script, nil, nil)
 	if err != nil || res.Exit != 0 {
 		t.Fatalf("run: %v %+v", err, res)
 	}
