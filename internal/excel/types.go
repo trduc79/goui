@@ -74,5 +74,6 @@ type Node struct {
 	HelpText     string
 	Value        string // ValuePattern value, when readable
 	Selected     bool   // SelectionItem state, when readable
+	Focused      bool   // HasKeyboardFocus, when readable
 	Offscreen    bool
 }

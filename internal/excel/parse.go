@@ -16,7 +16,8 @@ var addressRE = regexp.MustCompile(`(?i)^\$?([A-Z]{1,3})\$?([0-9]{1,7})(?:[^A-Za
 // ParseAddress parses an A1 address ("B7", "$B$7", "b7:") into 1-based column
 // and row.
 func ParseAddress(s string) (col, row int, ok bool) {
-	m := addressRE.FindStringSubmatchIndex(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	m := addressRE.FindStringSubmatchIndex(s)
 	if m == nil {
 		return 0, 0, false
 	}
@@ -104,10 +105,14 @@ func (r Range) String() string {
 	return Address(r.Col1, r.Row1) + ":" + Address(r.Col2, r.Row2)
 }
 
-// isCellType says whether a control type can be a grid cell. Excel exposes the
-// grid as data items; some builds use the "cell" name.
-func isCellType(t string) bool {
-	switch strings.ToLower(t) {
+// isCellType says whether a node can be a grid cell. Excel exposes the grid as
+// custom controls (XLSpreadsheetCell) rather than standard data items; some
+// builds use the "cell" or "dataitem" control type.
+func isCellType(n Node) bool {
+	if strings.Contains(strings.ToLower(n.ClassName), "spreadsheetcell") {
+		return true
+	}
+	switch strings.ToLower(n.Type) {
 	case "dataitem", "cell":
 		return true
 	}
@@ -117,16 +122,33 @@ func isCellType(t string) bool {
 // cellAddress finds a cell's address in the automation id, the help text or the
 // start of the name, and returns the inline value left in the name.
 func cellAddress(n Node) (addr, inline string, ok bool) {
+	name := strings.TrimSpace(n.Name)
+	// A name that is just an address ("A1") is not a value.
+	nameIsAddress := false
+	if _, _, ok := ParseAddress(name); ok {
+		nameIsAddress = true
+	}
 	if _, _, ok := ParseAddress(n.AutomationID); ok {
-		return AddressFromPrefix(n.AutomationID), strings.TrimSpace(n.Name), true
+		if !nameIsAddress {
+			inline = name
+		}
+		return AddressFromPrefix(n.AutomationID), inline, true
 	}
-	if _, _, ok := ParseAddress(n.HelpText); ok {
-		return AddressFromPrefix(n.HelpText), strings.TrimSpace(n.Name), true
+	if help := strings.TrimSpace(n.HelpText); help != "" {
+		// Help text is prose ("Cell C3"), so drop a leading "cell".
+		if len(help) > 4 && strings.EqualFold(help[:4], "cell") && (help[4] == ' ' || help[4] == ':') {
+			help = strings.TrimSpace(help[5:])
+		}
+		if _, _, ok := ParseAddress(help); ok {
+			if !nameIsAddress {
+				inline = name
+			}
+			return AddressFromPrefix(help), inline, true
+		}
 	}
-	if _, _, ok := ParseAddress(n.Name); ok {
-		end := addressRE.FindStringIndex(n.Name)[1]
-		col, row, _ := ParseAddress(n.Name[:end])
-		return Address(col, row), strings.TrimSpace(n.Name[end:]), true
+	if end := addressRE.FindStringIndex(name); end != nil {
+		col, row, _ := ParseAddress(name[:end[1]])
+		return Address(col, row), strings.TrimSpace(name[end[1]:]), true
 	}
 	return "", "", false
 }
@@ -142,12 +164,13 @@ func AddressFromPrefix(s string) string {
 
 // ExtractCells turns snapshot nodes into cells, one per grid item with an
 // address. The value is the value pattern when the client read it, else the
-// text after the address in the name.
+// text after the address in the name. Empty cells are dropped unless they carry
+// the selection, so a read returns content rather than the whole visible grid.
 func ExtractCells(nodes []Node) []Cell {
 	var out []Cell
 	at := map[string]int{}
 	for _, n := range nodes {
-		if !isCellType(n.Type) {
+		if !isCellType(n) {
 			continue
 		}
 		addr, inline, ok := cellAddress(n)
@@ -161,16 +184,26 @@ func ExtractCells(nodes []Node) []Cell {
 		}
 		c := Cell{Address: Address(col, row), Row: row, Col: col, Value: value, Selected: n.Selected, Index: n.Index}
 		if i, dup := at[c.Address]; dup {
-			// Excel can expose one cell as several elements. Keep the entry
-			// that carries content or the selection.
-			if out[i].Value == "" && !out[i].Selected && (c.Value != "" || c.Selected) {
-				out[i] = c
+			// Excel can expose one cell as several elements. Merge what each
+			// carries instead of dropping one aspect.
+			if out[i].Value == "" {
+				out[i].Value = c.Value
 			}
+			out[i].Selected = out[i].Selected || c.Selected
 			continue
 		}
 		at[c.Address] = len(out)
 		out = append(out, c)
 	}
+	// Drop the empty cells so a read returns content rather than the whole
+	// visible grid; the selection is reported separately (FocusedCell).
+	kept := out[:0]
+	for _, c := range out {
+		if c.Value != "" {
+			kept = append(kept, c)
+		}
+	}
+	out = kept
 	SortCells(out)
 	return out
 }
@@ -232,20 +265,61 @@ func SelectedCell(cells []Cell) string {
 	return ""
 }
 
-// SheetsFrom returns the tab items of a snapshot as sheets.
+// FocusedCell returns the address of the grid cell that holds the keyboard
+// focus, which is Excel's active cell. Excel's cell SelectionItem is unreliable,
+// so this is the selection source.
+func FocusedCell(nodes []Node) string {
+	for _, n := range nodes {
+		if !n.Focused || !isCellType(n) {
+			continue
+		}
+		if addr, _, ok := cellAddress(n); ok {
+			return addr
+		}
+	}
+	return ""
+}
+
+// markSelected flags the cell at the selection. The Name Box may hold a range
+// ("B2:D5"); the first address is the active cell.
+func markSelected(cells []Cell, selection string) {
+	addr := AddressFromPrefix(selection)
+	if addr == "" {
+		return
+	}
+	for i := range cells {
+		if strings.EqualFold(cells[i].Address, addr) {
+			cells[i].Selected = true
+			return
+		}
+	}
+}
+
+// SheetsFrom returns the worksheet tabs of a snapshot as sheets. Ribbon tabs
+// ("Home", "Insert", ...) are tab items too, so they are skipped: Excel marks
+// them with the NetUIRibbonTab class and Tab*/HelpTab automation ids, while
+// worksheet tabs carry the SheetTab id.
 func SheetsFrom(nodes []Node) []Sheet {
 	var out []Sheet
 	for _, n := range nodes {
-		if strings.ToLower(n.Type) != "tabitem" {
+		if !strings.EqualFold(n.Type, "tabitem") {
 			continue
 		}
 		name := strings.TrimSpace(n.Name)
-		if name == "" {
+		if name == "" || isRibbonTab(n) {
 			continue
 		}
 		out = append(out, Sheet{Name: name, Selected: n.Selected, Index: n.Index})
 	}
 	return out
+}
+
+func isRibbonTab(n Node) bool {
+	if strings.Contains(strings.ToLower(n.ClassName), "ribbon") {
+		return true
+	}
+	id := strings.ToLower(n.AutomationID)
+	return strings.HasPrefix(id, "tab") || strings.HasPrefix(id, "help")
 }
 
 // ActiveSheet returns the name of the selected sheet ("" if none).

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"goui/internal/appwin"
@@ -71,6 +72,26 @@ func (c *Client) snapshot() (uia.Snapshot, error) {
 	return c.UIA.Snapshot(c.HWND)
 }
 
+// windowLocks serializes the calls of one Excel window: the MCP server runs
+// tool calls concurrently, and two calls must not show/minimize the window or
+// drive its grid at the same time.
+var (
+	windowLocksMu sync.Mutex
+	windowLocks   = map[uintptr]*sync.Mutex{}
+)
+
+func (c *Client) lockWindow() func() {
+	windowLocksMu.Lock()
+	mu := windowLocks[c.HWND]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		windowLocks[c.HWND] = mu
+	}
+	windowLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 // keepMinimizedForAutomation shows a minimized Excel window without activation
 // for the duration of one call and puts it back afterwards.
 func (c *Client) keepMinimizedForAutomation() func() {
@@ -110,12 +131,15 @@ func (c *Client) nodes(snap uia.Snapshot) []Node {
 	valueReads := 0
 	for i := range nodes {
 		n := &nodes[i]
-		cell := isCellType(n.Type)
+		cell := isCellType(*n)
 		tab := strings.EqualFold(n.Type, "tabitem")
 		if !cell && !tab {
 			continue
 		}
-		if c.UIA.HasPattern(snap.Token, n.Index, uia.PatternSelectionItem) {
+		// Excel's cell SelectionItem reports several cells as selected even
+		// when one is; the Name Box is the reliable source for the selection,
+		// so only tabs are asked here.
+		if tab && c.UIA.HasPattern(snap.Token, n.Index, uia.PatternSelectionItem) {
 			n.Selected = c.UIA.IsSelected(snap.Token, n.Index)
 		}
 		if cell && valueReads < maxValueReads && c.UIA.HasPattern(snap.Token, n.Index, uia.PatternValue) {
@@ -123,6 +147,11 @@ func (c *Client) nodes(snap uia.Snapshot) []Node {
 			if v, err := c.UIA.Value(snap.Token, n.Index); err == nil {
 				n.Value = v
 			}
+		}
+		if cell {
+			// Excel's cell SelectionItem is unreliable, but the active cell
+			// holds the keyboard focus (even while Excel is in the background).
+			n.Focused = c.UIA.HasKeyboardFocus(snap.Token, n.Index)
 		}
 	}
 	return nodes
@@ -141,12 +170,27 @@ func (c *Client) statusLocked() (Status, error) {
 	st.Workbook = WorkbookName(st.WindowTitle)
 	st.Sheets = SheetsFrom(nodes)
 	st.ActiveSheet = ActiveSheet(st.Sheets)
+	st.Selection = FocusedCell(nodes)
+	if st.Selection == "" {
+		if i := FindNamedEdit(nodes, "name box"); i >= 0 && c.UIA.HasPattern(snap.Token, i, uia.PatternValue) {
+			if v, err := c.UIA.Value(snap.Token, i); err == nil {
+				st.Selection = strings.TrimSpace(v)
+			}
+		}
+	}
 	cells := ExtractCells(nodes)
 	st.Cells = len(cells)
-	st.Selection = SelectedCell(cells)
-	if i := FindNamedEdit(nodes, "formula"); i >= 0 && c.UIA.HasPattern(snap.Token, i, uia.PatternValue) {
-		if v, err := c.UIA.Value(snap.Token, i); err == nil {
-			st.FormulaBar = v
+	markSelected(cells, st.Selection)
+	if i := FindNamedEdit(nodes, "formula"); i >= 0 {
+		switch {
+		case c.UIA.HasPattern(snap.Token, i, uia.PatternValue):
+			if v, err := c.UIA.Value(snap.Token, i); err == nil {
+				st.FormulaBar = v
+			}
+		case c.UIA.HasPattern(snap.Token, i, uia.PatternText):
+			if v, err := c.UIA.Text(snap.Token, i); err == nil {
+				st.FormulaBar = v
+			}
 		}
 	}
 	return st, nil
@@ -154,6 +198,8 @@ func (c *Client) statusLocked() (Status, error) {
 
 // Status returns the workbook, sheets, active sheet, selection and formula bar.
 func (c *Client) Status() (Status, error) {
+	unlock := c.lockWindow()
+	defer unlock()
 	restore := c.keepMinimizedForAutomation()
 	defer restore()
 	return c.statusLocked()
@@ -161,16 +207,22 @@ func (c *Client) Status() (Status, error) {
 
 // Sheets lists the worksheet tabs.
 func (c *Client) Sheets() ([]Sheet, error) {
-	st, err := c.Status()
+	unlock := c.lockWindow()
+	defer unlock()
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+	snap, err := c.snapshot()
 	if err != nil {
 		return nil, err
 	}
-	return st.Sheets, nil
+	return SheetsFrom(c.nodes(snap)), nil
 }
 
 // Open selects a worksheet tab by name (exact first, then substring) and waits
 // until it is the active sheet.
 func (c *Client) Open(sheet string) (OpenResult, error) {
+	unlock := c.lockWindow()
+	defer unlock()
 	restore := c.keepMinimizedForAutomation()
 	defer restore()
 	return c.openLocked(sheet)
@@ -236,6 +288,8 @@ func (c *Client) openLocked(sheet string) (OpenResult, error) {
 // to rangeExpr when it is not empty. A limit of 0 means 200; the hard cap is
 // 5000.
 func (c *Client) Read(sheet, rangeExpr string, limit int) (ReadResult, error) {
+	unlock := c.lockWindow()
+	defer unlock()
 	restore := c.keepMinimizedForAutomation()
 	defer restore()
 	if sheet != "" {
@@ -258,6 +312,7 @@ func (c *Client) Read(sheet, rangeExpr string, limit int) (ReadResult, error) {
 	}
 	SortCells(cells)
 	res := ReadResult{HWND: uint64(snap.HWND), Sheet: ActiveSheet(SheetsFrom(nodes))}
+	markSelected(cells, FocusedCell(nodes))
 	if bounds, ok := CellBounds(cells); ok {
 		res.Range = bounds.String()
 		res.Rows = bounds.Row2 - bounds.Row1 + 1
@@ -283,11 +338,16 @@ func (c *Client) Read(sheet, rangeExpr string, limit int) (ReadResult, error) {
 // Select moves the selection to a cell (A1 form) and waits until it is
 // selected.
 func (c *Client) Select(address string) (SelectResult, error) {
+	if strings.Contains(address, ":") {
+		return SelectResult{}, fmt.Errorf("bad cell address %q: select one cell (A1), not a range", address)
+	}
 	col, row, ok := ParseAddress(address)
 	if !ok {
 		return SelectResult{}, fmt.Errorf("bad cell address %q: want A1", address)
 	}
 	address = Address(col, row)
+	unlock := c.lockWindow()
+	defer unlock()
 	restore := c.keepMinimizedForAutomation()
 	defer restore()
 	snap, err := c.snapshot()
@@ -296,22 +356,28 @@ func (c *Client) Select(address string) (SelectResult, error) {
 	}
 	nodes := c.nodes(snap)
 	cells := ExtractCells(nodes)
-	var target *Cell
-	for i := range cells {
-		if strings.EqualFold(cells[i].Address, address) {
-			target = &cells[i]
+	// Look for the cell among every visible grid item, not only the ones with
+	// content: an empty cell is a valid selection target.
+	i := -1
+	for _, n := range nodes {
+		if !isCellType(n) {
+			continue
+		}
+		if addr, _, ok := cellAddress(n); ok && strings.EqualFold(addr, address) {
+			i = n.Index
 			break
 		}
 	}
-	if target == nil {
-		bounds, _ := CellBounds(cells)
-		return SelectResult{}, fmt.Errorf("Excel cell %s is not in the visible grid (visible: %s); use the caller's window to scroll it into view", address, bounds.String())
+	if i < 0 {
+		visible := "no cells visible"
+		if bounds, ok := CellBounds(cells); ok {
+			visible = "visible content: " + bounds.String()
+		}
+		return SelectResult{}, fmt.Errorf("Excel cell %s is not in the visible grid (%s); scroll it into view first", address, visible)
 	}
-	i := target.Index
 	if c.UIA.HasPattern(snap.Token, i, uia.PatternScrollItem) {
 		_ = c.UIA.ScrollIntoView(snap.Token, i)
 		time.Sleep(150 * time.Millisecond)
-		snap, _ = c.snapshot()
 	}
 	switch {
 	case c.UIA.HasPattern(snap.Token, i, uia.PatternSelectionItem):
@@ -330,7 +396,7 @@ func (c *Client) Select(address string) (SelectResult, error) {
 		if err != nil {
 			return SelectResult{}, err
 		}
-		if strings.EqualFold(st.Selection, address) {
+		if AddressFromPrefix(st.Selection) == address {
 			return SelectResult{Status: st, Selected: address}, nil
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -345,6 +411,8 @@ func (c *Client) Select(address string) (SelectResult, error) {
 // Snapshot returns the plain UI Automation tree, for when a caller needs to
 // see the raw structure (element type, name, automation id).
 func (c *Client) Snapshot(max int) ([]Node, error) {
+	unlock := c.lockWindow()
+	defer unlock()
 	restore := c.keepMinimizedForAutomation()
 	defer restore()
 	snap, err := c.snapshot()

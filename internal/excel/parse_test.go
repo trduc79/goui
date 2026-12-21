@@ -16,6 +16,8 @@ func TestParseAddress(t *testing.T) {
 		{"B7", 2, 7, true},
 		{"$B$7", 2, 7, true},
 		{"b7: extra", 2, 7, true},
+		{" B7", 2, 7, true},
+		{"  $aa$10  ", 27, 10, true},
 		{"AA10", 27, 10, true},
 		{"XFD1048576", 16384, 1048576, true},
 		{"7B", 0, 0, false},
@@ -63,6 +65,10 @@ func TestParseRange(t *testing.T) {
 	if err != nil || rev != r {
 		t.Errorf("reversed range = %+v, %v; want %+v", rev, err, r)
 	}
+	spaced, err := ParseRange(" b2 : d4 ")
+	if err != nil || spaced != r {
+		t.Errorf("spaced range = %+v, %v; want %+v", spaced, err, r)
+	}
 	single, err := ParseRange("C3")
 	if err != nil || single.String() != "C3" {
 		t.Errorf("single = %+v, %v", single, err)
@@ -79,15 +85,20 @@ func TestExtractCells(t *testing.T) {
 		{Index: 0, Type: "dataitem", Name: "A1 10"},
 		{Index: 1, Type: "dataitem", AutomationID: "B2"},
 		{Index: 2, Type: "dataitem", Name: "C3", HelpText: "Cell C3", Value: "hello"},
-		{Index: 3, Type: "dataitem", Name: "A"},          // column header
-		{Index: 4, Type: "dataitem", Name: "12"},         // row header
-		{Index: 5, Type: "header", Name: "A1 header"},    // not a cell type
-		{Index: 6, Type: "cell", Name: "b2", Value: "x"}, // duplicate of B2 with content
-		{Index: 7, Type: "dataitem", Name: "AB12x"},      // not an address
+		{Index: 3, Type: "dataitem", Name: "A"},                                                                            // column header
+		{Index: 4, Type: "dataitem", Name: "12"},                                                                           // row header
+		{Index: 5, Type: "header", Name: "A1 header"},                                                                      // not a cell type
+		{Index: 6, Type: "cell", Name: "b2", Value: "x"},                                                                   // duplicate of B2 with content
+		{Index: 7, Type: "dataitem", Name: "AB12x"},                                                                        // not an address
+		{Index: 8, Type: "control(50029)", ClassName: "XLSpreadsheetCell", Name: "D4", AutomationID: "D4"},                 // empty: dropped
+		{Index: 9, Type: "control(50029)", ClassName: "XLSpreadsheetCell", Name: "E5", AutomationID: "E5", Selected: true}, // empty: dropped
+		{Index: 10, Type: "dataitem", Name: " B7 hello"},                                                                   // leading space
+		{Index: 11, Type: "dataitem", AutomationID: "F6", Value: "v"},                                                      // split across two elements
+		{Index: 12, Type: "dataitem", AutomationID: "F6", Selected: true},
 	}
 	cells := ExtractCells(nodes)
-	if len(cells) != 3 {
-		t.Fatalf("cells = %+v, want 3", cells)
+	if len(cells) != 5 {
+		t.Fatalf("cells = %+v, want 5", cells)
 	}
 	if cells[0].Address != "A1" || cells[0].Value != "10" {
 		t.Errorf("A1 = %+v", cells[0])
@@ -97,6 +108,39 @@ func TestExtractCells(t *testing.T) {
 	}
 	if cells[2].Address != "C3" || cells[2].Value != "hello" {
 		t.Errorf("C3 = %+v", cells[2])
+	}
+	if cells[3].Address != "F6" || cells[3].Value != "v" || !cells[3].Selected {
+		t.Errorf("F6 = %+v (duplicate should merge value and selection)", cells[3])
+	}
+	if cells[4].Address != "B7" || cells[4].Value != "hello" {
+		t.Errorf("B7 = %+v", cells[4])
+	}
+}
+
+func TestFocusedCell(t *testing.T) {
+	nodes := []Node{
+		{Index: 0, Type: "control(50029)", ClassName: "XLSpreadsheetCell", Name: "B2", AutomationID: "B2"},
+		{Index: 1, Type: "control(50029)", ClassName: "XLSpreadsheetCell", Name: "D4", AutomationID: "D4", Focused: true},
+		{Index: 2, Type: "edit", Name: "Name Box", Focused: true},
+	}
+	if got := FocusedCell(nodes); got != "D4" {
+		t.Errorf("FocusedCell = %q, want D4", got)
+	}
+	if got := FocusedCell(nil); got != "" {
+		t.Errorf("FocusedCell(nil) = %q", got)
+	}
+}
+
+func TestMarkSelected(t *testing.T) {
+	cells := []Cell{{Address: "B2", Row: 2, Col: 2}, {Address: "D5", Row: 5, Col: 4}}
+	markSelected(cells, "B2:D5")
+	if !cells[0].Selected || cells[1].Selected {
+		t.Errorf("markSelected(range) = %+v", cells)
+	}
+	markSelected(cells, "")
+	markSelected(cells, "nonsense")
+	if got := SelectedCell(cells); got != "B2" {
+		t.Errorf("SelectedCell = %q", got)
 	}
 }
 
@@ -122,8 +166,9 @@ func TestSelectedAndBounds(t *testing.T) {
 
 func TestSheets(t *testing.T) {
 	nodes := []Node{
-		{Index: 1, Type: "tabitem", Name: "Sheet1", Selected: true},
-		{Index: 2, Type: "tabitem", Name: "Invoices Q4"},
+		{Index: 0, Type: "tabitem", Name: "Home", ClassName: "NetUIRibbonTab", AutomationID: "TabHome"},
+		{Index: 1, Type: "tabitem", Name: "Sheet1", Selected: true, AutomationID: "SheetTab"},
+		{Index: 2, Type: "tabitem", Name: "Invoices Q4", AutomationID: "SheetTab"},
 		{Index: 3, Type: "tabitem", Name: ""},
 		{Index: 4, Type: "dataitem", Name: "Sheet9"},
 	}
