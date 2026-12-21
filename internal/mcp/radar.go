@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"time"
@@ -157,6 +158,46 @@ func radarTools() []tool {
 			Description: "Resolve an incident, with a note and an optional Jira key. Writes to the Radar folder; refused while the hub holds it.",
 			InputSchema: radarChangeSchema("incident", "text", "jira"),
 			run:         radarChange("resolve"),
+		},
+		{
+			Name:        "radar_propose",
+			Description: "File a proposed map edge or classifier rule for a person to review in Radar's Review page (it is never used until accepted). Writes to the Radar folder (GOUI_RADAR_DIR); refused while the hub holds it.",
+			InputSchema: schema(map[string]any{
+				"from":       desc(pStr, "edge: the dataset that feeds"),
+				"to":         desc(pStr, "edge: the dataset it feeds"),
+				"kind":       desc(pStr, "edge kind (default reads)"),
+				"rule":       desc(pStr, "rule: the proposed rule as JSON (instead of from/to)"),
+				"why":        desc(pStr, "the evidence for the proposal"),
+				"confidence": desc(pStr, "low, medium or high (default low)"),
+			}),
+			run: func(a args) (any, error) {
+				sug := radar.Suggestion{Why: a.str("why"), Conf: a.str("confidence"), Src: "ai"}
+				if from, to := a.str("from"), a.str("to"); from != "" || to != "" {
+					kind := a.str("kind")
+					if kind == "" {
+						kind = radar.EdgeReads
+					}
+					sug.Kind, sug.Edge = "edge", &radar.Edge{From: from, To: to, Kind: kind}
+				} else if r := a.str("rule"); r != "" {
+					sug.Kind, sug.Rule = "rule", json.RawMessage(r)
+				} else {
+					return nil, fmt.Errorf("give from/to (an edge) or rule")
+				}
+				dir := os.Getenv("GOUI_RADAR_DIR")
+				if dir == "" {
+					return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+				}
+				st, err := radar.Open(dir)
+				if err != nil {
+					return nil, fmt.Errorf("radar: %w", err)
+				}
+				defer st.Close()
+				got, isNew, err := radar.Propose(st, time.Now(), sug)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"suggestion": got, "new": isNew}, nil
+			},
 		},
 	}
 }

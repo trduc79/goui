@@ -65,6 +65,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
 	mux.HandleFunc("GET /api/radar/suggestions", a.listSuggestions)
+	mux.HandleFunc("POST /api/radar/suggestions", a.proposeSuggestion)
 	mux.HandleFunc("POST /api/radar/suggestions/{id}/{op}", a.changeSuggestion)
 	return a.guard(mux)
 }
@@ -296,6 +297,43 @@ func (a *API) listSuggestions(w http.ResponseWriter, r *http.Request) {
 		list = kept
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// proposeSuggestion is POST /suggestions: file a proposed edge or rule for a
+// person to review. It is never used until accepted.
+func (a *API) proposeSuggestion(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Edge       *Edge           `json:"edge"`
+		Rule       json.RawMessage `json:"rule"`
+		Why        string          `json:"why"`
+		Confidence string          `json:"confidence"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	sug := Suggestion{Why: body.Why, Conf: body.Confidence, Src: "ai"}
+	switch {
+	case body.Edge != nil:
+		sug.Kind, sug.Edge = "edge", body.Edge
+	case len(body.Rule) > 0:
+		sug.Kind, sug.Rule = "rule", body.Rule
+	default:
+		fail(w, http.StatusBadRequest, "give an edge or a rule")
+		return
+	}
+	a.mu.Lock()
+	got, isNew, err := Propose(a.store, time.Now(), sug)
+	a.mu.Unlock()
+	if err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	code := http.StatusOK
+	if isNew {
+		code = http.StatusCreated
+	}
+	writeJSON(w, code, map[string]any{"suggestion": got, "new": isNew})
 }
 
 // changeSuggestion is POST /suggestions/{id}/{accept|reject}: a person decides,

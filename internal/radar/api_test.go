@@ -168,6 +168,17 @@ func TestAPI(t *testing.T) {
 	if !strings.Contains(string(changes2), `"file":"suggestions.json"`) {
 		t.Errorf("the suggestion decision is not audited: %s", changes2)
 	}
+	// A proposal can be filed through the API too.
+	if code, body := req("POST", "/api/radar/suggestions", `{"edge":{"from":"x","to":"y","kind":"reads"},"why":"test"}`); code != 201 || !strings.Contains(body, `"new":true`) {
+		t.Errorf("propose = %d %s", code, body)
+	}
+	if code, body := req("POST", "/api/radar/suggestions", `{"edge":{"from":"x","to":"y","kind":"reads"},"why":"test"}`); code != 200 || !strings.Contains(body, `"new":false`) {
+		t.Errorf("propose twice = %d %s", code, body)
+	}
+	if code, _ := req("POST", "/api/radar/suggestions", `{}`); code != 400 {
+		t.Errorf("empty proposal = %d", code)
+	}
+
 	// Time travel: the accepted edge did not exist at the fixture time, and
 	// does exist at a later one.
 	if _, body := req("GET", "/api/radar/map/lineage?node=b&dir=up", ""); !strings.Contains(body, `"a"`) {

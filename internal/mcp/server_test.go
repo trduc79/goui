@@ -65,8 +65,8 @@ func TestServeProtocol(t *testing.T) {
 	}
 
 	tools, _ := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 84 {
-		t.Errorf("got %d tools, want 84", len(tools))
+	if len(tools) != 85 {
+		t.Errorf("got %d tools, want 85", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tv := range tools {
