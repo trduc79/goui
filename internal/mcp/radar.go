@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"goui/internal/radar"
@@ -158,6 +159,36 @@ func radarTools() []tool {
 			Description: "Resolve an incident, with a note and an optional Jira key. Writes to the Radar folder; refused while the hub holds it.",
 			InputSchema: radarChangeSchema("incident", "text", "jira"),
 			run:         radarChange("resolve"),
+		},
+		{
+			Name:        "radar_brief",
+			Description: "The morning brief: the incidents of a day (default today), worst impact first, with roots, runs, matching commitments, latest notes and Jira keys. Read-only from the Radar folder; it is not posted anywhere.",
+			InputSchema: schema(map[string]any{
+				"day": desc(pStr, "Optional day, YYYY-MM-DD."),
+			}),
+			run: func(a args) (any, error) {
+				dir := os.Getenv("GOUI_RADAR_DIR")
+				if dir == "" {
+					return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+				}
+				st, err := radar.OpenRead(dir)
+				if err != nil {
+					return nil, err
+				}
+				inc, err := radar.LoadIncidents(st)
+				if err != nil {
+					return nil, err
+				}
+				var cf radar.CommitFile
+				if err := radar.LoadConfig(filepath.Join(dir, "config", "commitments.json"), &cf); err != nil {
+					return nil, err
+				}
+				day := a.str("day")
+				if day == "" {
+					day = time.Now().Format("2006-01-02")
+				}
+				return radar.Brief(inc.List(day), cf.Commitments, time.Now()), nil
+			},
 		},
 		{
 			Name:        "radar_propose",

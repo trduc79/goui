@@ -101,6 +101,10 @@ async function load(tab) {
     }
     $("#colTrace").textContent = (rep.columns || []).length + " columns, " + (rep.edges || []).length + " edges (click one to trace it)";
   }
+  if (tab === "brief") {
+    const rep = await api("/api/radar/brief");
+    $("#briefText").textContent = rep.brief;
+  }
 }
 
 // trace shows one column's upstream and downstream.

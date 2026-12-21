@@ -63,6 +63,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/map/lineage", a.mapLineage)
 	mux.HandleFunc("GET /api/radar/map/columns", a.mapColumns)
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
+	mux.HandleFunc("GET /api/radar/brief", a.brief)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
@@ -404,6 +405,23 @@ func (a *API) changeSuggestion(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Radar-Audit-Error", err.Error())
 	}
 	writeJSON(w, http.StatusOK, *cur)
+}
+
+// brief is GET /brief?day=: the morning brief as text.
+func (a *API) brief(w http.ResponseWriter, r *http.Request) {
+	day := r.URL.Query().Get("day")
+	if day == "" {
+		day = time.Now().Format("2006-01-02")
+	}
+	a.mu.Lock()
+	list := a.inc.List(day)
+	a.mu.Unlock()
+	var cf CommitFile
+	if err := LoadConfig(filepath.Join(a.store.Dir(), "config", "commitments.json"), &cf); err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"brief": Brief(list, cf.Commitments, time.Now())})
 }
 
 // colReply is the column view: the columns and edges, and the walks of one

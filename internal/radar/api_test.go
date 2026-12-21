@@ -90,6 +90,13 @@ func TestAPI(t *testing.T) {
 	if code, _ := req("GET", "/api/radar/map/columns?id=nope", ""); code != 404 {
 		t.Errorf("unknown column = %d", code)
 	}
+	// The morning brief of the seeded incident's day.
+	if _, body := req("GET", "/api/radar/brief?day=2026-12-21", ""); !strings.Contains(body, "# Radar brief") || !strings.Contains(body, "#12") {
+		t.Errorf("brief = %s", body)
+	}
+	if _, body := req("GET", "/api/radar/brief?day=2020-01-01", ""); !strings.Contains(body, "No incidents") {
+		t.Errorf("empty brief = %s", body)
+	}
 	if _, body := req("GET", "/api/radar/incidents?day=2026-12-21", ""); !strings.Contains(body, `"id":"12"`) {
 		t.Errorf("incidents = %s", body)
 	}
