@@ -730,3 +730,25 @@ func TestQueueInputEOF(t *testing.T) {
 		t.Fatalf("wait = %v, %v", v, werr)
 	}
 }
+
+func TestQueueInputRejectsLineAndEOF(t *testing.T) {
+	reg := map[string]tool{"streamy": {Name: "streamy",
+		runInput: func(_ args, in <-chan jobs.Input) (any, error) {
+			for range in {
+			}
+			return nil, nil
+		}}}
+	q := testQueue(t, 1, reg)
+	out, err := q.submit(args{"tool": "streamy", "stream": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := out.(map[string]any)["job_id"].(uint64)
+	inTool := queueToolByName(q, "goui_queue_input")
+	if _, err := inTool.run(args{"job_id": float64(id), "input": "a", "eof": true}); err == nil {
+		t.Fatal("input together with eof accepted")
+	}
+	if _, err := inTool.run(args{"job_id": float64(id), "eof": true}); err != nil {
+		t.Fatal(err)
+	}
+}

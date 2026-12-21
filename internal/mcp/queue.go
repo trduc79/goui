@@ -576,7 +576,7 @@ func queueTools(q *queueState) []tool {
 		},
 		{
 			Name:        "goui_queue_input",
-			Description: "Send one more input line to a running input-safe job. Batch jobs (submitted with batch_argument) re-run their tool with the line. Fails when the job is not running, does not accept input, or its mailbox is full.",
+			Description: "Send one more input line to a running input-safe job. Batch jobs (submitted with batch_argument) re-run their tool with the line. eof=true closes the job's input instead (give input or eof, not both). Fails when the job is not running, does not accept input, or its mailbox is full.",
 			InputSchema: schema(map[string]any{
 				"job_id": desc(pAnyID, "Job id returned by goui_queue_submit."),
 				"input":  desc(pStr, "Input line."),

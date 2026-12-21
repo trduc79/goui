@@ -77,3 +77,17 @@ func TestScriptCacheBytesOnTheLink(t *testing.T) {
 		t.Errorf("the repeat (%d B) is not much smaller than the first call (%d B)", w(second), w(first))
 	}
 }
+
+func TestScriptCacheSkipsStreamOp(t *testing.T) {
+	script := strings.Repeat("Write-Output 1; ", 50) // over MinCacheScript
+	arg, _ := marshalArg(shellreq.PSReq{Script: script})
+	var c scriptsSent
+	if _, h, _ := c.shorten(rdpbridge.ExecPS, arg); h == "" {
+		t.Fatal("normal ps was not shortenable")
+	} else {
+		c.sent(h) // the helper now knows the hash
+	}
+	if send, h, inline := c.shorten(rdpbridge.ExecPSStream, arg); send != arg || h != "" || inline {
+		t.Fatalf("stream op was shortened: %q %q %v", send, h, inline)
+	}
+}

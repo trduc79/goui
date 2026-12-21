@@ -73,9 +73,14 @@ func TestHubInputEarlyThenDelivered(t *testing.T) {
 		t.Fatalf("another call's early input leaked in: %+v", item)
 	default:
 	}
-	// While t1 runs, input for t2 is refused rather than closing t1's stdin.
-	if rep := h.handleInput(hubRequest{Call: "t2", Data: "x"}); rep.OK {
-		t.Fatalf("input for another call accepted: %+v", rep)
+	// While t1 runs, input for t2 is buffered for t2 (not delivered to t1).
+	if rep := h.handleInput(hubRequest{Call: "t2", Data: "queued"}); !rep.OK {
+		t.Fatalf("input for queued call: %+v", rep)
+	}
+	select {
+	case item := <-inCh:
+		t.Fatalf("queued input leaked into the running call: %+v", item)
+	default:
 	}
 	if rep := h.handleInput(hubRequest{Call: "t1", Data: "live"}); !rep.OK {
 		t.Fatalf("live input: %+v", rep)
@@ -233,4 +238,28 @@ func TestForwardInputStopsOnSendError(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("kept sending after an error: %d calls", calls)
 	}
+}
+
+func TestHubInputForQueuedCallBuffered(t *testing.T) {
+	h := &hubServer{}
+	inCh1 := h.beginInput("t1")
+	// Input for a call that is queued behind t1 is buffered, not refused.
+	if rep := h.handleInput(hubRequest{Call: "t2", Data: "queued"}); !rep.OK {
+		t.Fatalf("queued call input: %+v", rep)
+	}
+	select {
+	case item := <-inCh1:
+		t.Fatalf("queued input leaked into the running call: %+v", item)
+	default:
+	}
+	h.endInput("t1", inCh1)
+	// Late input for the ended call is refused, not buffered forever.
+	if rep := h.handleInput(hubRequest{Call: "t1", Data: "late"}); rep.OK {
+		t.Fatal("late input for a finished call accepted")
+	}
+	inCh2 := h.beginInput("t2")
+	if item := <-inCh2; item.data != "queued" {
+		t.Fatalf("queued item = %+v", item)
+	}
+	h.endInput("t2", inCh2)
 }

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -89,10 +90,11 @@ type hubServer struct {
 
 	// stdin routing for the running command, shared with the connection
 	// goroutines that carry input requests
-	inMu  sync.Mutex
-	inCh  chan execInput
-	call  string // token of the running call
-	early map[string][]execInput
+	inMu     sync.Mutex
+	inCh     chan execInput
+	call     string // token of the running call
+	early    map[string][]execInput
+	finished map[string]time.Time // calls that ended, so late input is refused
 
 	// owned by the worker goroutine
 	scripts  scriptsSent
@@ -119,16 +121,18 @@ type inputSender interface {
 	SendInputEOF(ctx context.Context, id uint32) error
 }
 
-// handleInput routes a stdin line to the call that owns it, or buffers it until
-// that call starts. It never touches the session itself: only the pump does.
+// handleInput routes a stdin line to the call that owns it: the running call
+// gets it directly, a queued call has it buffered until it starts, and a call
+// that already ended refuses it. It never touches the session itself: only the
+// pump does.
 func (h *hubServer) handleInput(req hubRequest) hubReply {
 	item := execInput{data: req.Data, eof: req.EOF}
 	h.inMu.Lock()
 	defer h.inMu.Unlock()
-	if h.inCh != nil {
-		if req.Call == "" || req.Call != h.call {
-			return hubReply{Err: "no running command for this call id"}
-		}
+	if _, ok := h.finished[req.Call]; ok {
+		return hubReply{Err: "the call for this input has already ended"}
+	}
+	if h.inCh != nil && req.Call == h.call {
 		select {
 		case h.inCh <- item:
 			return hubReply{OK: true}
@@ -136,21 +140,21 @@ func (h *hubServer) handleInput(req hubRequest) hubReply {
 			return hubReply{Err: "input buffer full"}
 		}
 	}
+	// Buffered for a call that is queued (or has not started yet).
 	if h.early == nil {
 		h.early = map[string][]execInput{}
-	}
-	if len(h.early) > 64 { // drop stale buffers from failed calls
-		for k := range h.early {
-			if k != req.Call {
-				delete(h.early, k)
-			}
-		}
 	}
 	if len(h.early[req.Call]) >= inputQueueSize {
 		return hubReply{Err: "input buffer full"}
 	}
 	h.early[req.Call] = append(h.early[req.Call], item)
 	return hubReply{OK: true}
+}
+
+// retryableHubInputErr reports whether an input reply error is transient: the
+// hub is up but the call's mailbox is momentarily full.
+func retryableHubInputErr(msg string) bool {
+	return strings.Contains(msg, "input buffer full")
 }
 
 // beginInput installs the stdin channel for the call identified by token and
@@ -174,6 +178,15 @@ func (h *hubServer) endInput(token string, inCh chan execInput) {
 		h.inCh, h.call = nil, ""
 	}
 	delete(h.early, token)
+	if h.finished == nil {
+		h.finished = map[string]time.Time{}
+	}
+	h.finished[token] = time.Now()
+	for k, at := range h.finished { // late senders stop after a few seconds
+		if time.Since(at) > time.Minute {
+			delete(h.finished, k)
+		}
+	}
 	h.inMu.Unlock()
 	close(inCh)
 }
@@ -554,10 +567,17 @@ func fingerprint(key []byte) string { return rdpbridge.KeyFingerprint(key) }
 
 // ---- client ----
 
+// hubDialError means the hub is not reachable, so the request was definitely
+// not delivered and may be retried after starting the hub.
+type hubDialError struct{ err error }
+
+func (e *hubDialError) Error() string { return e.err.Error() }
+func (e *hubDialError) Unwrap() error { return e.err }
+
 func hubExchange(req hubRequest, wait time.Duration) (hubReply, error) {
 	c, err := net.DialTimeout("unix", hubSocketPath(), 2*time.Second)
 	if err != nil {
-		return hubReply{}, err
+		return hubReply{}, &hubDialError{err: err}
 	}
 	defer c.Close()
 	b, _ := json.Marshal(req)
@@ -636,6 +656,9 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 				return nil
 			}
 			if err == nil {
+				if !retryableHubInputErr(rep.Err) {
+					return errors.New(rep.Err)
+				}
 				err = errors.New(rep.Err)
 			}
 			select {
@@ -661,7 +684,12 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 	wait := time.Duration(req.TimeoutMs)*time.Millisecond + 30*time.Second
 	rep, err := hubExchange(req, wait)
 	if err != nil {
-		// Not running (or a stale socket): start it and try once more.
+		// Only a dial failure proves the request was not delivered: start the
+		// hub and try once. Any other error may mean it already ran.
+		var de *hubDialError
+		if !errors.As(err, &de) {
+			return err
+		}
 		if serr := startHub(); serr != nil {
 			return fmt.Errorf("hub: %w", serr)
 		}

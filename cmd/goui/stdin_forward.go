@@ -10,17 +10,19 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
+	"sync/atomic"
 )
+
+var tokenSeq atomic.Uint64
 
 // inputToken identifies one streamed call so input requests are routed to it
 // and not to another call running in the hub.
 func inputToken() string {
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("t%d", time.Now().UnixNano())
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
 	}
-	return hex.EncodeToString(b[:])
+	return fmt.Sprintf("t%d-%d", os.Getpid(), tokenSeq.Add(1))
 }
 
 // stdinIsPiped reports whether f is not a console, i.e. input is being piped
