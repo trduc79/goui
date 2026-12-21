@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"goui/internal/audit"
 	"goui/internal/jobstore"
 	"goui/internal/portal"
 )
@@ -19,6 +20,17 @@ import (
 // cancel from.
 func (q *queueState) portalSources(opts ServeOptions) portal.Sources {
 	s := opts.PortalSources
+	// A caller that does not supply a log still gets its actions recorded:
+	// silently unaudited mutations are worse than a default file.
+	if s.Audit == nil || s.AuditLog == nil {
+		al := audit.New(audit.DefaultPath())
+		if s.Audit == nil {
+			s.Audit = func(e audit.Entry) { _ = al.Append(e) }
+		}
+		if s.AuditLog == nil {
+			s.AuditLog = al.Tail
+		}
+	}
 	started := time.Now()
 	if s.Status == nil {
 		s.Status = func() portal.Status {

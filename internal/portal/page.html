@@ -302,9 +302,10 @@ async function logsView() {
 const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, metrics: metricsView, logs: logsView };
 let tab = "overview", renderedTab = "", generation = 0;
 
-async function refresh() {
+async function refresh(auto) {
   const focused = document.activeElement;
   if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
+  if (auto && tab === "audit") return; // the audit log is read when shown, not polled
   const gen = ++generation, myTab = tab;
   // Keep the log box where the reader left it when the same tab re-renders.
   const oldPre = document.querySelector("#view pre");
@@ -386,7 +387,7 @@ document.addEventListener("click", async e => {
   }
   refresh();
 });
-loadEndpoints().then(refresh); setInterval(refresh, 2000);
+loadEndpoints().then(() => refresh()); setInterval(() => refresh(true), 2000);
 const tokenInput = document.getElementById("token");
 tokenInput.value = token;
 tokenInput.addEventListener("input", () => {

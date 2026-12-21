@@ -28,20 +28,21 @@ type Entry struct {
 }
 
 const (
-	fileName = "audit.jsonl"
-	oldName  = "audit.1.jsonl"
-	maxBytes = 4 << 20
-	lockWait = 2 * time.Second
+	fileName      = "audit.jsonl"
+	maxBytes      = 4 << 20
+	lockWait      = 5 * time.Second
+	rotatedSuffix = ".1"
 )
 
 // Log appends entries to one file. It is safe for concurrent use.
 type Log struct {
-	path string
-	mu   sync.Mutex
+	path     string
+	maxBytes int
+	mu       sync.Mutex
 }
 
 // New returns a log writing to path.
-func New(path string) *Log { return &Log{path: path} }
+func New(path string) *Log { return &Log{path: path, maxBytes: maxBytes} }
 
 // DefaultPath is $GOUI_AUDIT_FILE, or <home>\goui\audit.jsonl.
 func DefaultPath() string {
@@ -58,8 +59,9 @@ func DefaultPath() string {
 // Path returns the file the log writes to.
 func (l *Log) Path() string { return l.path }
 
-// Append adds one entry, rotating the file to audit.1.jsonl when it has grown
-// too large. A rotation that fails (a reader on Windows) is retried next time.
+// Append adds one entry, rotating the file to audit.jsonl.1 when it has grown
+// too large. A rotation that fails (a reader on Windows) is retried next time
+// and loses nothing: the current file is only renamed, never removed.
 func (l *Log) Append(e Entry) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now()
@@ -78,11 +80,8 @@ func (l *Log) Append(e Entry) error {
 		return err
 	}
 	defer lock.Release()
-	if st, err := os.Stat(l.path); err == nil && st.Size() > maxBytes {
-		_ = os.Remove(l.path + ".1")
-		if os.Rename(l.path, l.path+".1") == nil {
-			// rotated: the new file starts empty
-		}
+	if st, err := os.Stat(l.path); err == nil && st.Size() > int64(l.maxBytes) {
+		_ = os.Rename(l.path, l.path+rotatedSuffix) // replaces the old generation
 	}
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
@@ -99,16 +98,22 @@ func (l *Log) Append(e Entry) error {
 	}
 	line = append(line, b...)
 	line = append(line, '\n')
-	_, err = f.Write(line)
-	return err
+	if _, err := f.Write(line); err != nil {
+		return err
+	}
+	return f.Sync() // an audit entry should survive a crash
 }
 
 // Tail returns the newest limit entries, oldest first (limit <= 0 means all),
 // reading the rotated file first. It never fails: a missing or damaged file
-// just yields fewer entries.
+// just yields fewer entries. It takes the writer's lock when it can, so a
+// rotation cannot split one answer across two generations.
 func (l *Log) Tail(limit int) []Entry {
+	if lock, err := filelock.Acquire(l.path+".lock", time.Second); err == nil {
+		defer lock.Release()
+	}
 	var out []Entry
-	for _, p := range []string{l.path + ".1", l.path} {
+	for _, p := range []string{l.path + rotatedSuffix, l.path} {
 		out = append(out, readEntries(p)...)
 	}
 	if limit > 0 && len(out) > limit {

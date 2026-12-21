@@ -456,6 +456,32 @@ func TestAuditEndpoint(t *testing.T) {
 	}
 }
 
+func TestRejectedMutationsAreAudited(t *testing.T) {
+	var got []string
+	mux := http.NewServeMux()
+	Register(mux, Sources{
+		Submit: func(map[string]any) (any, error) { return nil, nil },
+		Cancel: func(uint64) (any, error) { return nil, nil },
+		Audit:  func(e audit.Entry) { got = append(got, e.Action) },
+	})
+	// Wrong content type is refused before the handler runs, but recorded.
+	req := httptest.NewRequest("POST", "/api/jobs", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "text/plain")
+	mux.ServeHTTP(httptest.NewRecorder(), req)
+	// A malformed id and a null body are recorded by their handlers.
+	postJSON(mux, "/api/jobs/abc/cancel", `{}`)
+	postJSON(mux, "/api/jobs", `null`)
+	want := []string{"rejected", "job.cancel", "job.submit"}
+	if len(got) != len(want) {
+		t.Fatalf("audit = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("audit = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestPluginsAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, Sources{

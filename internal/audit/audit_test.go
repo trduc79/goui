@@ -1,9 +1,11 @@
 package audit
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -62,6 +64,44 @@ func TestTailSkipsDamagedLine(t *testing.T) {
 	all := l.Tail(0)
 	if len(all) != 2 || all[0].Action != "good" || all[1].Action != "after" {
 		t.Fatalf("tail = %+v", all)
+	}
+}
+
+func TestRotation(t *testing.T) {
+	l := New(filepath.Join(t.TempDir(), "audit.jsonl"))
+	l.maxBytes = 200
+	for i := 0; i < 20; i++ {
+		if err := l.Append(Entry{Action: fmt.Sprintf("act-%d", i), Outcome: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(l.Path() + ".1"); err != nil {
+		t.Fatalf("no rotated file: %v", err)
+	}
+	newest := l.Tail(3)
+	if len(newest) != 3 || newest[0].Action != "act-17" || newest[2].Action != "act-19" {
+		t.Fatalf("newest = %+v", newest)
+	}
+}
+
+func TestTwoLogsAppend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	a, b := New(path), New(path)
+	var wg sync.WaitGroup
+	for _, l := range []*Log{a, b} {
+		wg.Add(1)
+		go func(l *Log) {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				if err := l.Append(Entry{Action: "x", Outcome: "ok"}); err != nil {
+					t.Errorf("append: %v", err)
+				}
+			}
+		}(l)
+	}
+	wg.Wait()
+	if all := a.Tail(0); len(all) != 10 {
+		t.Fatalf("entries = %d, want 10", len(all))
 	}
 }
 

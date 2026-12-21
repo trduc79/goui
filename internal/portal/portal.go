@@ -235,11 +235,15 @@ func (h handler) post(fn http.HandlerFunc) http.HandlerFunc {
 func (h handler) guarded(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-			writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
+			err := errors.New("Content-Type must be application/json")
+			h.record(r, "rejected", r.URL.Path, err)
+			writeError(w, http.StatusUnsupportedMediaType, err)
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
-			writeError(w, http.StatusForbidden, errors.New("cross-origin requests are refused"))
+			err := errors.New("cross-origin requests are refused")
+			h.record(r, "rejected", r.URL.Path, err)
+			writeError(w, http.StatusForbidden, err)
 			return
 		}
 		fn(w, r)
@@ -309,7 +313,9 @@ func (h handler) pluginSet(enabled bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		if name == "" {
-			writeError(w, http.StatusBadRequest, errors.New("plugin name is required"))
+			err := errors.New("plugin name is required")
+			h.record(r, pluginAction(enabled), "", err)
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		if err := h.s.PluginSet(name, enabled); err != nil {
@@ -355,6 +361,12 @@ func (h handler) record(r *http.Request, action, target string, err error) {
 	h.s.Audit(e)
 }
 
+// reject records a refused mutation and answers it with 400.
+func (h handler) reject(w http.ResponseWriter, r *http.Request, action, target string, err error) {
+	h.record(r, action, target, err)
+	writeError(w, http.StatusBadRequest, err)
+}
+
 func (h handler) logs(w http.ResponseWriter, r *http.Request) {
 	source := strings.TrimSpace(r.URL.Query().Get("source"))
 	if source == "" {
@@ -378,12 +390,12 @@ func (h handler) control(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("body must be JSON: %w", err))
+		h.reject(w, r, "control", "", fmt.Errorf("body must be JSON: %w", err))
 		return
 	}
 	action := strings.TrimSpace(req.Action)
 	if action == "" {
-		writeError(w, http.StatusBadRequest, errors.New("action is required"))
+		h.reject(w, r, "control", "", errors.New("action is required"))
 		return
 	}
 	res, err := h.s.Control(action)
@@ -412,16 +424,16 @@ func (h handler) submit(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 8<<20))
 	var body map[string]any
 	if err := dec.Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("body must be a JSON object: %w", err))
+		h.reject(w, r, "job.submit", "", fmt.Errorf("body must be a JSON object: %w", err))
 		return
 	}
 	if body == nil {
-		writeError(w, http.StatusBadRequest, errors.New("body must be a JSON object"))
+		h.reject(w, r, "job.submit", "", errors.New("body must be a JSON object"))
 		return
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		writeError(w, http.StatusBadRequest, errors.New("body must be a single JSON object"))
+		h.reject(w, r, "job.submit", "", errors.New("body must be a single JSON object"))
 		return
 	}
 	out, err := h.s.Submit(body)
@@ -437,7 +449,7 @@ func (h handler) submit(w http.ResponseWriter, r *http.Request) {
 func (h handler) cancel(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		h.reject(w, r, "job.cancel", r.PathValue("id"), err)
 		return
 	}
 	out, err := h.s.Cancel(id)

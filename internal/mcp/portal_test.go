@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 // The portal mounted beside the MCP server sees the live queue and can submit
 // and cancel jobs through it.
 func TestQueuePortalSources(t *testing.T) {
+	t.Setenv("GOUI_AUDIT_FILE", filepath.Join(t.TempDir(), "audit.jsonl"))
 	release := make(chan struct{})
 	reg := map[string]tool{
 		"block": {Name: "block", run: func(args) (any, error) { <-release; return "ok", nil }},
