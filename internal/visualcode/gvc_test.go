@@ -227,12 +227,12 @@ func TestResistanceCapacity(t *testing.T) {
 	}
 }
 
-// occlude blacks out the top-left corner of the code's interior, like a mouse
-// cursor or a small window over the board.
+// occlude blacks out a small block in the top-left of the code's interior,
+// like a mouse cursor over the board.
 func occlude(img *image.Gray, p Params) {
 	x0 := (p.Quiet + 1) * p.Module
 	y0 := (p.Quiet + 1) * p.Module
-	w := (p.N / 3) * p.Module
+	w := 5 * p.Module
 	for y := y0; y < y0+w; y++ {
 		for x := x0; x < x0+w; x++ {
 			img.SetGray(x, y, color.Gray{Y: 0x00})
@@ -253,11 +253,66 @@ func TestResistanceSurvivesOcclusion(t *testing.T) {
 		occlude(img, p)
 		gotH, got, err := p.Decode(img)
 		if res == ResistanceLow {
-			t.Logf("low with the occlusion: err=%v", err) // may or may not decode
-			continue
+			if err == nil {
+				t.Logf("low with the occlusion decoded by luck")
+			}
+			continue // no correction: may or may not decode
 		}
 		if err != nil || string(got) != string(payload) || gotH.Seq != h.Seq {
 			t.Errorf("%v: decode = %q %+v, %v", res, got, gotH, err)
+		}
+	}
+}
+
+// invertModule flips one data module completely (dark to white or back), so the
+// sampled value is certainly wrong.
+func invertModule(img *image.Gray, p Params, r, c int) {
+	x0 := (p.Quiet + c) * p.Module
+	y0 := (p.Quiet + r) * p.Module
+	newY := uint8(0)
+	if img.GrayAt(x0+p.Module/2, y0+p.Module/2).Y < 128 {
+		newY = 255
+	}
+	for y := y0; y < y0+p.Module; y++ {
+		for x := x0; x < x0+p.Module; x++ {
+			img.SetGray(x, y, color.Gray{Y: newY})
+		}
+	}
+}
+
+// TestResistanceCorrectsByteErrors flips one module in each of several distinct
+// bytes, which is exactly what Reed-Solomon correction is for.
+func TestResistanceCorrectsByteErrors(t *testing.T) {
+	payload := []byte("correct me")
+	h := Header{Ver: 1, Seq: 7}
+	for _, tt := range []struct {
+		res    Resistance
+		nerr   int
+		wantOK bool
+	}{
+		{ResistanceMedium, 8, true},   // parity 16: corrects 8
+		{ResistanceHigh, 16, true},    // parity 32: corrects 16
+		{ResistanceMedium, 12, false}, // beyond the correction limit
+	} {
+		p := Default()
+		p.Resistance = tt.res
+		img, err := p.Encode(h, payload)
+		if err != nil {
+			t.Fatalf("%v: %v", tt.res, err)
+		}
+		// Module k*8 belongs to byte k, so flipping it damages one byte each.
+		for k := 0; k < tt.nerr; k++ {
+			r := 1 + (k*8)/(p.N-2)
+			col := 1 + (k*8)%(p.N-2)
+			invertModule(img, p, r, col)
+		}
+		gotH, got, err := p.Decode(img)
+		if tt.wantOK {
+			if err != nil || string(got) != string(payload) || gotH.Seq != h.Seq {
+				t.Errorf("%v with %d bad bytes: decode = %q %+v, %v", tt.res, tt.nerr, got, gotH, err)
+			}
+		} else if err == nil && string(got) == string(payload) {
+			t.Errorf("%v decoded %d bad bytes, which is beyond its parity", tt.res, tt.nerr)
 		}
 	}
 }

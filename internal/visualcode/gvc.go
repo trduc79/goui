@@ -27,36 +27,37 @@ import (
 
 // Params describes a GVC-1 grid. A code is N*N modules with a 1-module black
 // border ring; Quiet white modules surround it so the ring's bounding box is
-// findable; each module is Module pixels square when rendered. Resistance
-// repeats the frame in separate regions of the board.
+// findable; each module is Module pixels square when rendered. Resistance adds
+// Reed-Solomon parity bytes for error correction.
 type Params struct {
 	N          int        // modules per side (including the border ring), e.g. 32
 	Module     int        // pixels per module when rendering, e.g. 12
 	Quiet      int        // white margin in modules, e.g. 4
-	Resistance Resistance // how many copies of the frame are spread over the board
+	Resistance Resistance // Reed-Solomon parity strength
 }
 
-// Resistance trades payload capacity for tolerance to a damaged (occluded)
-// part of the board: the whole frame is repeated in spatially separate
-// regions, so a mouse cursor or a window over one region leaves the others
-// readable (QR-style redundancy, sized by a flag or GOUI_CODE_RESISTANCE).
+// Resistance trades payload capacity for Reed-Solomon error correction, so a
+// damaged (occluded, blurred) part of the board is recovered the way a QR
+// code's redundancy recovers it: low = no correction (CRC detection only),
+// medium = 16 check bytes (corrects 8 damaged bytes), high = 32 check bytes
+// (corrects 16). Configured by a flag or GOUI_CODE_RESISTANCE.
 type Resistance int
 
 const (
-	ResistanceLow    Resistance = iota // one copy (no redundancy)
-	ResistanceMedium                   // two copies
-	ResistanceHigh                     // three copies
+	ResistanceLow    Resistance = iota // no correction (CRC only)
+	ResistanceMedium                   // 16 parity bytes
+	ResistanceHigh                     // 32 parity bytes
 )
 
-// Copies is the number of frame copies on the board.
-func (r Resistance) Copies() int {
+// ParityBytes is the Reed-Solomon check length for the level.
+func (r Resistance) ParityBytes() int {
 	switch r {
 	case ResistanceMedium:
-		return 2
+		return 16
 	case ResistanceHigh:
-		return 3
+		return 32
 	}
-	return 1
+	return 0
 }
 
 func (r Resistance) String() string {
@@ -118,18 +119,20 @@ var (
 // border ring).
 func (p Params) interiorModules() int { return (p.N - 2) * (p.N - 2) }
 
-// CapacityBytes is the largest payload one frame can carry (per copy, which is
-// the whole board at low resistance).
+// codewordBytes is the number of whole bytes the interior carries.
+func (p Params) codewordBytes() int { return p.interiorModules() / 8 }
+
+// dataBytes is the message length after the Reed-Solomon parity bytes.
+func (p Params) dataBytes() int { return p.codewordBytes() - p.Resistance.ParityBytes() }
+
+// CapacityBytes is the largest payload one frame can carry.
 func (p Params) CapacityBytes() int {
-	c := p.interiorModules()/p.Resistance.Copies()/8 - headerLen - crcLen
+	c := p.dataBytes() - headerLen - crcLen
 	if c < 0 {
 		return 0
 	}
 	return c
 }
-
-// regionBits is the number of modules of one frame copy.
-func (p Params) regionBits() int { return p.interiorModules() / p.Resistance.Copies() }
 
 func (p Params) valid() bool { return p.N >= 8 && p.Module >= 3 && p.Quiet >= 1 }
 
@@ -154,15 +157,12 @@ func (p Params) Encode(h Header, payload []byte) (*image.Gray, error) {
 	crc := crc32.ChecksumIEEE(buf)
 	buf = binary.BigEndian.AppendUint32(buf, crc)
 
-	// Each copy of the frame goes in its own contiguous region of the interior,
-	// so damage to one region leaves the others intact.
-	m := p.interiorModules()
-	seg := p.regionBits()
-	copyBits := bytesToBits(buf, seg)
-	full := make([]bool, m)
-	for k := 0; k < p.Resistance.Copies(); k++ {
-		copy(full[k*seg:], copyBits)
-	}
+	// Pad the frame to the message length, add Reed-Solomon parity, and lay the
+	// codeword out over the interior. Damage anywhere is corrected on decode.
+	msg := make([]byte, p.dataBytes())
+	copy(msg, buf)
+	code := rsEncode(msg, p.Resistance.ParityBytes())
+	bits := bytesToBits(code, p.interiorModules())
 
 	// Render: white canvas, black border ring, data modules black where bit=1.
 	side := (p.N + 2*p.Quiet) * p.Module
@@ -174,7 +174,7 @@ func (p Params) Encode(h Header, payload []byte) (*image.Gray, error) {
 			ring := r == 0 || c == 0 || r == p.N-1 || c == p.N-1
 			dark := ring
 			if !ring {
-				if full[bitIdx] {
+				if bits[bitIdx] {
 					dark = true
 				}
 				bitIdx++
@@ -263,22 +263,12 @@ func (p Params) decodeBox(img image.Image, box image.Rectangle, thr int) (Header
 			i++
 		}
 	}
-	// Try every copy: a damaged region fails its CRC, the others still decode.
-	seg := p.regionBits()
-	var firstErr error
-	for k := 0; k < p.Resistance.Copies(); k++ {
-		h, payload, err := parseFrame(bitsToBytes(full[k*seg : (k+1)*seg]))
-		if err == nil {
-			return h, payload, nil
-		}
-		if firstErr == nil {
-			firstErr = err
-		}
+	// Correct damaged bytes with the Reed-Solomon parity, then parse the frame.
+	msg, err := rsDecode(bitsToBytes(full), p.Resistance.ParityBytes())
+	if err != nil {
+		return Header{}, nil, err
 	}
-	if firstErr == nil {
-		firstErr = ErrTooSmall
-	}
-	return Header{}, nil, firstErr
+	return parseFrame(msg)
 }
 
 // parseFrame validates one copy of a frame and returns its header and payload.
