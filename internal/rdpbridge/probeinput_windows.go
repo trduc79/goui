@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,10 +25,13 @@ type ProbeInputOptions struct {
 
 // ProbeInputReport is what ProbeInput found.
 type ProbeInputReport struct {
-	Client   string         `json:"client"`    // the remote desktop client and its version
-	CapsLock bool           `json:"caps_lock"` // Caps Lock was on (row #10 reads case)
-	Delivers []string       `json:"delivers"`  // techniques whose clean probe line came back whole
-	Outcomes []ProbeOutcome `json:"outcomes"`
+	Client   string   `json:"client"`    // the remote desktop client and its version
+	CapsLock bool     `json:"caps_lock"` // Caps Lock was on (row #10 reads case)
+	Delivers []string `json:"delivers"`  // techniques whose clean probe line came back whole
+	// TakesForeground are techniques whose baseline brought the session to the
+	// front by itself: not usable in the background, so not measured.
+	TakesForeground []string       `json:"takes_foreground,omitempty"`
+	Outcomes        []ProbeOutcome `json:"outcomes"`
 }
 
 const (
@@ -61,9 +65,9 @@ func ReleaseProbeKeys() {
 // (plan 13.7). It needs an idle helper that echoes probe lines; no link key and
 // no session are involved. A small goui window (the decoy) takes the local
 // foreground for the rows that need it; row #11 brings the session forward.
-// Both are activated without any key, and the user's window is given back at
-// the end. Real keys go only to the decoy and to the session's billboard; real
-// Ctrl is never pressed.
+// Both are activated without any key, and the user's window is given back on
+// every way out. Real keys go only to the decoy and to the session's billboard;
+// real Ctrl is never pressed.
 func ProbeInput(ctx context.Context, session, input uintptr, p visualcode.Params, o ProbeInputOptions) (ProbeInputReport, error) {
 	var rep ProbeInputReport
 	rows := o.Rows
@@ -77,6 +81,18 @@ func ProbeInput(ctx context.Context, session, input uintptr, p visualcode.Params
 	if !validInputTarget(session, input) {
 		return rep, fmt.Errorf("rdpbridge: window %#x is not the input window of session %#x", input, session)
 	}
+	// The user's window, given back on every way out: the rows move the
+	// foreground on purpose, and a technique may move it on its own (attach did
+	// in mstsc: its SetFocus activates the session's top-level window).
+	user := w32.GetForegroundWindow()
+	giveBack := func() {
+		if user != 0 && w32.IsWindow(user) && !w32.IsForegroundWindow(user) {
+			if !w32.ActivateWithoutKeys(user) {
+				Logf("host: probe-input could not give your window %#x the foreground back", user)
+			}
+		}
+	}
+	defer giveBack()
 	if w32.IsIconic(session) && !restoreSessionBehind(session) {
 		return rep, ErrSessionMinimized
 	}
@@ -111,19 +127,31 @@ func ProbeInput(ctx context.Context, session, input uintptr, p visualcode.Params
 	rep.CapsLock = w32.CapsLockOn()
 
 	// Baseline: which techniques deliver a probe line with every gate on and
-	// nothing else happening. Only those are measured.
+	// nothing else happening. Only those are measured. One that brings the
+	// session forward by itself is not a background technique: it is reported,
+	// the user's window is given back, and it is left out.
 	var delivers []InputTechnique
 	for _, tech := range techs {
 		probe, err := newProbeLine()
 		if err != nil {
 			return rep, err
 		}
+		if w32.IsForegroundWindow(session) {
+			return rep, errors.New("rdpbridge: the session was in front during the baseline; leave it behind your windows and run this again")
+		}
 		echo, inFront, err := typer.probe(ctx, tech, probe)
 		if err != nil {
 			return rep, err
 		}
 		if inFront {
-			return rep, errors.New("rdpbridge: the session was in front during the baseline; leave it behind your windows and run this again")
+			Logf("host: probe-input baseline with %s: it brought the session to the front; not a background technique, left out", tech)
+			rep.TakesForeground = append(rep.TakesForeground, tech.String())
+			giveBack()
+			// Let the session settle behind before the next technique.
+			if err := w.waitBlack(ctx, time.Now(), 5*time.Second, nil); err != nil {
+				return rep, err
+			}
+			continue
 		}
 		r, _ := classifyEcho(probe, echo)
 		Logf("host: probe-input baseline with %s: %s", tech, r)
@@ -133,6 +161,9 @@ func ProbeInput(ctx context.Context, session, input uintptr, p visualcode.Params
 		}
 	}
 	if len(delivers) == 0 {
+		if len(rep.TakesForeground) > 0 {
+			return rep, fmt.Errorf("%w in the background (%s brought the session to the front)", ErrNoTechnique, strings.Join(rep.TakesForeground, ", "))
+		}
 		return rep, ErrNoTechnique
 	}
 
@@ -147,14 +178,6 @@ func ProbeInput(ctx context.Context, session, input uintptr, p visualcode.Params
 			return postKeysChecked(input, text, time.Duration(typeDelay.Load()), postedTechniqueFor(tech, w32.IsForegroundWindow(session)), checkModifiers)
 		},
 	}
-	user := w32.GetForegroundWindow()
-	giveBack := func() {
-		if user != 0 && w32.IsWindow(user) && !w32.IsForegroundWindow(user) {
-			w32.ActivateWithoutKeys(user)
-		}
-	}
-	defer giveBack()
-
 	if needsDecoy(rows) {
 		decoy, err := NewBillboard("goui input probe - keep your hands off the keyboard", 200, 200, 520, 160)
 		if err != nil {

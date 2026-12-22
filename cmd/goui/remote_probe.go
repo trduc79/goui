@@ -148,6 +148,9 @@ func probeReportText(rep rdpbridge.ProbeInputReport) string {
 		caps = "on"
 	}
 	fmt.Fprintf(&b, "client: %s, Caps Lock %s; techniques that deliver: %s\n", rep.Client, caps, strings.Join(rep.Delivers, ", "))
+	if len(rep.TakesForeground) > 0 {
+		fmt.Fprintf(&b, "brought the session to the front, left out: %s\n", strings.Join(rep.TakesForeground, ", "))
+	}
 	for _, o := range rep.Outcomes {
 		fmt.Fprintf(&b, "#%-3s %-28s %-13s %s\n", o.Row, o.Technique, o.Verdict, o.Detail)
 	}

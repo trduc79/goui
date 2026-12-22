@@ -56,10 +56,10 @@ func TestProbeWarning(t *testing.T) {
 
 func TestProbeReportText(t *testing.T) {
 	out := probeReportText(rdpbridge.ProbeInputReport{
-		Client: "mstsc.exe 10.0.26100.1", Delivers: []string{"focus", "attach"},
+		Client: "mstsc.exe 10.0.26100.1", Delivers: []string{"focus", "attach"}, TakesForeground: []string{"sendtimeout"},
 		Outcomes: []rdpbridge.ProbeOutcome{{Row: rdpbridge.ProbeModifierBleed, Technique: "focus", Verdict: rdpbridge.ProbeClean, Detail: "no posted key was shifted"}},
 	})
-	for _, want := range []string{"mstsc.exe 10.0.26100.1", "Caps Lock off", "focus, attach", "#10", "clean", "no posted key was shifted"} {
+	for _, want := range []string{"mstsc.exe 10.0.26100.1", "Caps Lock off", "focus, attach", "front, left out: sendtimeout", "#10", "clean", "no posted key was shifted"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the report does not show %q:\n%s", want, out)
 		}
