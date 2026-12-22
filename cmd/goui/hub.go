@@ -466,8 +466,20 @@ func (h *hubServer) dropSession(say bool) {
 	_ = s.Close()
 }
 
+// hubInputKey names the input settings a session was opened with, as part of
+// the reuse key. A session opened in one mode is never reused in another:
+// background mode checks at connect that the helper decodes lower-case lines,
+// and a session opened in the foreground skipped that check. The technique
+// only matters for background (posted) input.
+func hubInputKey(posted bool, tech rdpbridge.InputTechnique) string {
+	if !posted {
+		return "fg"
+	}
+	return "bg-" + tech.String()
+}
+
 // ensure returns a session for req: the open one when it is recent enough and
-// was made with the same window and code settings, otherwise a new one.
+// was made with the same window, code and input settings, otherwise a new one.
 func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet int, resistance string) (sess *rdpbridge.HostSession, session uintptr, reused bool, connectMs int64, err error) {
 	res, err := visualcode.ParseResistance(resistance)
 	if err != nil {
@@ -481,7 +493,8 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
-	k := fmt.Sprintf("%x/%d/%d/%s/%d", session, module, quiet, res, h.linkKeyGeneration())
+	tech, _ := rdpbridge.ParseInputTechnique(req.Technique) // run has refused an unknown one
+	k := fmt.Sprintf("%x/%d/%d/%s/%d/%s", session, module, quiet, res, h.linkKeyGeneration(), hubInputKey(req.Posted, tech))
 	if h.sess != nil && h.sess.Alive() && h.sessKey == k && time.Since(h.lastDone) < h.reuse {
 		h.sess.SendTimeout = 8 * time.Second
 		return h.sess, session, true, 0, nil
@@ -505,13 +518,18 @@ func (h *hubServer) run(job *hubJob) hubReply {
 	h.stats.setRunning(true)
 	defer h.stats.setRunning(false)
 	module, quiet, resistance := req.Module, req.Quiet, req.Resistance
+	// Every request sets all of its input settings: they are process globals,
+	// so a setting left out would otherwise keep the previous request's value.
+	// An empty technique (an older CLI) means the default; an unknown one is
+	// refused rather than replaced by whatever ran last.
+	tech, err := rdpbridge.ParseInputTechnique(req.Technique)
+	if err != nil {
+		h.abandonInput(req.Call)
+		return hubReply{Err: err.Error(), QueuedMs: time.Since(job.queued).Milliseconds()}
+	}
 	rdpbridge.SetPostedInput(req.Posted)
 	rdpbridge.SetStrict(req.Strict)
-	if req.Technique != "" {
-		if tech, err := rdpbridge.ParseInputTechnique(req.Technique); err == nil {
-			rdpbridge.SetInputTechnique(tech)
-		}
-	}
+	rdpbridge.SetInputTechnique(tech)
 	if module == 0 {
 		module = defaultCodeModule
 	}

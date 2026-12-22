@@ -2,10 +2,11 @@
 
 Status: probe done for mstsc (section 11). Background typing works with
 `-direct -technique focus` while the session is behind another window. The
-normal path (the hub, and so every MCP remote tool) does not work yet, for the
-reasons in section 12. Sections 13-15 are the design and the order of work
-that unblock it; section 16 is the checklist. Sections 1-10 are the original
-plan, kept for the reasoning, with corrections marked.
+hub (and so every MCP remote tool) carries the technique too since #79; that
+path still needs its live check. Section 12 lists what blocked the work,
+sections 13-15 are the design, the order of work and the owner's decisions,
+and section 16 is the checklist. Sections 1-10 are the original plan, kept
+for the reasoning, with corrections marked.
 
 Goal: drive the remote session (keys, text and, if possible, clicks)
 without bringing the Remote Desktop window to the foreground, without moving
@@ -352,6 +353,7 @@ only the CLI process calls `SetInputTechnique` (`-technique` in
 through the hub, and every MCP remote tool, posts plain messages and gets no
 answer while the session is behind. The old checklist item "hub carries
 posted/strict/technique" was wrong about the technique. Fix: 13.1.
+**Fixed** in #79.
 
 **B2. `auto` cannot fall back quickly or reliably.**
 
@@ -394,7 +396,8 @@ Fix: 13.3.
 session opened in the foreground and reused for a background job skips the
 `HelperSupportsLowerLines` check, which runs only at connect. The typer reads
 the global `PostedInput()` per line, so one session changes mode between jobs
-without anything deciding it. Fix: 13.1 and 13.6.
+without anything deciding it. Fix: 13.1 and 13.6. The reuse key is
+**fixed** in #PRNUM; the mode fixed in the typer comes with 13.6.
 
 **B5. No signal tells the failures apart.** The knock is the only test.
 "Keys not delivered", "wrong layout" and "helper busy with another session"
@@ -405,7 +408,7 @@ to need the user's hands. Fix: 13.4 and 13.7.
 calling OS thread without `runtime.LockOSThread`, so the goroutine can move to
 another thread while attached. Its `SetFocus` is a synchronous cross-thread
 call that blocks if the client hangs: the risk `sendtimeout` exists to avoid.
-Fix it before it joins the ladder (13.5).
+Fix it before it joins the ladder (13.5). **Fixed** in #81.
 
 **B7. Watcher and typer are one struct.** Sighting, focus waiting and line
 pacing all live in `ForegroundTyper`, with seven `PostedInput()` branches in
@@ -674,22 +677,48 @@ In `postedDelivery.beforePiece` and inside `postTextKeys`:
    fails while locked.
 5. If #12 is positive: wait for 500 ms of keyboard idle before every piece.
 
-### 13.9 Queue lane
+### 13.9 Queue lanes and parallelism
 
-- Today the lane is whatever the caller passes to `goui_queue_submit`, and
-  the default is background for every tool (`submitArgs` in
-  [queue.go](../internal/mcp/queue.go)). A remote command submitted without a
-  mode already runs in the background lane while foreground input takes the
-  window. That is a bug today, independent of this plan.
-- The hub runs one command at a time, so remote commands never run in
-  parallel with each other, whatever their lane. The lane only decides
-  whether a remote command may run while a local foreground job does.
-- Rule: only `-input background` may use the background lane. `foreground`
-  and `auto` (which can still bring the session forward at connect, 13.2) use
-  the foreground lane. When the caller gives no mode, `submitArgs` picks the
-  lane from the tool's input mode.
-- Resources: `window:<session hwnd>` and `session:<session hwnd>`, exclusive,
-  so a `remotedesktop` tool cannot move or close the window mid-command.
+Decided on 2026-12-22 (section 15, decision 2). There are two lanes:
+
+- **Foreground lane:** every action that needs the foreground (real input,
+  activation, or a remote command that may bring the session forward) runs
+  alone, one at a time. `jobs.Foreground` already behaves this way.
+- **Background lane:** up to **2** actions at once by default, and never two
+  on the same app or tab. A job locks its app or tab (`app:<name>`,
+  `tab:<profile>/<tab>`, `window:<hwnd>`), not the catch-all `app:goui`.
+
+Local queue ([queue.go](../internal/mcp/queue.go)):
+
+- The background limit drops from 4 (hard-coded in
+  [server.go](../internal/mcp/server.go)) to 2.
+- Today `submitArgs` puts every tool in the background lane when the caller
+  gives no mode, and locks `app:goui` unless an `hwnd` is given. A remote
+  command submitted without a mode therefore already runs in the background
+  lane while foreground input takes the window: a bug today, independent of
+  this plan. When the caller gives none, the lane and the resources come from
+  the tool.
+
+Remote commands:
+
+- `-input background` uses the background lane. `foreground` and `auto`
+  (which can still bring the session forward at connect, 13.2) use the
+  foreground lane.
+- Every remote command holds `session:<session hwnd>` shared, so a
+  `remotedesktop` tool (exclusive on it) cannot move or close the window
+  mid-command, and holds its remote target exclusively: `remote:<shell>`
+  (`ps`, `cmd`, `az`, `sql`, ...), `remote:edge/<tab>`, `remote:act/<app>`.
+- The hub and the helper follow the same two lanes: a remote command that
+  drives remote windows with real input (`act` click/type/key, the UI parts of
+  Teams/Slack) runs alone; up to 2 others (shells, Edge over CDP, disk) may
+  run at once on one session when their targets differ. Step 10.
+- **Prerequisite, found while recording this decision:** the helper turns its
+  code yellow while *any* command runs (`exec.SetWorkHook(bb.SetBusy)` in
+  [remote.go](../cmd/goui/remote.go)), and the host never types into a yellow
+  code. So today a second remote command cannot even be delivered while the
+  first runs, whatever the hub does. Yellow must come to mean "a command is
+  driving remote windows", set by those commands only. Shell and CDP commands
+  leave the code black, and the billboard keeps focus while they run.
 - `goui_input_modes` ([inputmode.go](../internal/inputmode/inputmode.go)) and
   [input-modes.md](input-modes.md) get a "remote host,
   `GOUI_REMOTE_INPUT=background`" row: background, measured.
@@ -701,26 +730,28 @@ default throughout.
 
 | # | PR | Contents | Done when |
 | --- | --- | --- | --- |
-| 1 | Technique through the hub | 13.1 without the refactor: `Input` and `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key | JSON round-trip test passes, and `goui remote ping -input background` **without** `-direct`, session behind another window, answers `pong`. Smallest change, largest effect: background then works through the hub and MCP |
-| 2 | Watcher and delivery | 13.6, a pure move; delete `KeyTyper` | watcher tests pass on any OS; live tests pass; foreground ping connects |
+| 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #PRNUM). Still to see live: `goui remote ping -input background` **without** `-direct`, session behind another window, answers `pong` (the running hub must be restarted to pick up the build) |
+| 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | watcher tests pass on any OS; live tests pass; foreground ping connects |
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | a background command waits through a yellow code instead of failing; holding Shift pauses it |
-| 4 | Mode at connect | 13.2; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
+| 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | payload tests pass; a live test posts a probe line to a local `Billboard` and reads the echo |
-| 6 | Ladder and layout | 13.5 with the `attach` fixes | pure test of rung order and memory; first run against the Windows App (msrdc) |
-| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps | results recorded in section 11 (needs decision 1 in section 15) |
+| 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | pure test of rung order and memory; first run against the Windows App (msrdc) |
+| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | results recorded in section 11 |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | a locked workstation pauses a background command instead of failing it; R4 recorded |
-| 9 | Lane, docs, audit | 13.9; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | the input-modes table matches the measured behaviour |
-| 10 | Default | `auto` as the default | only after step 7 is clean and decision 4 in section 15 is made |
+| 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | a remote tool queued without a mode lands in the lane its input mode needs; two background jobs on the same app never overlap |
+| 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code |
+| 11 | Default | `auto` as the default | only after step 7 is clean and decision 4 in section 15 is made |
 
 ## 15. Decisions needed from the owner
 
-1. **Decoy probes (13.7, 7b).** They take the local foreground for about
-   5 s and send synthetic keys only to goui's own windows and the billboard.
-   Recommended: yes, once on mstsc and once on the Windows App, with the user
-   told beforehand.
-2. **Lane (13.9).** May a `background` remote command run while a local
-   foreground job runs? Recommended: yes, for `background` only, once #12 is
-   clean.
+1. **Decoy probes (13.7, 7b).** **Decided 2026-12-22:** run #10 only in the
+   decoy form (Shift only, keys into a goui-owned window, read from the echo),
+   after the echo exists (step 5). Real Ctrl is never pressed, and no key goes
+   to whatever app the user has in front. The same applies to #11 and #12.
+2. **Lanes and parallelism (13.9).** **Decided 2026-12-22:** two lanes. Actions
+   that need the foreground run one at a time. Background actions run up to 2
+   at once by default, and never two on the same app or tab. This holds for
+   the local queue and for remote commands on one session.
 3. **Echo scope (13.4).** Echo only `xj` probe lines (recommended), or any
    partial line while idle (simpler, but stray typing becomes visible in the
    code).
@@ -751,14 +782,16 @@ Probe rows
 - [x] #2 `WM_CHAR` negative
 - [x] #4 `WM_SETFOCUS`, #5 `AttachThreadInput` + `SetFocus`, #6 `SendMessageTimeout`: all work behind, measured with `-direct`
 - [x] #3a upper case not needed (case-insensitive helper)
-- [ ] (!) #10, #11, #12 and 7b with the decoy (step 7)
+- [ ] #10, #11, #12 and 7b with the decoy, after the echo (step 7; decided: never real Ctrl, never into the user's app)
 - won't do: #8 wheel (the link does not need it), #9 clipboard
 
 Hub and mode
 
 - [x] `-input foreground|background|auto` (`GOUI_REMOTE_INPUT`); the hub carries posted and strict
-- [ ] **the hub carries the technique; package default `focus`; mode and technique in the reuse key** (B1, B4; step 1)
-- [ ] hub propagation test (step 1)
+- [x] the hub carries the technique; package default `focus` (B1; #79)
+- [x] hub propagation test (#80)
+- [x] mode and technique in the hub's reuse key; an unknown or missing technique no longer keeps the previous request's (B4; #PRNUM)
+- [ ] live check through the hub: `goui remote ping -input background` with the session behind (step 1)
 - [ ] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors"
 
 Typer
@@ -766,10 +799,11 @@ Typer
 - [x] `InputTechnique` post, focus, attach, sendtimeout, char
 - [x] target validation (session root, `IHWindowClass`, mstsc/msrdc) and click bounds
 - [x] helper `HelloCapLowerLines` check and minimized-session refusal
-- [ ] **`codeWatcher` and `lineDelivery` split; delete `KeyTyper` and `NewWindowsHostTransport`** (B7; step 2)
+- [x] delete `KeyTyper` and `NewWindowsHostTransport` (#82, #83)
+- [ ] **`codeWatcher` and `lineDelivery` split** (B7; step 2)
 - [ ] background: no click per line, wait for black, yellow waits (B3; step 3)
 - [ ] gates: modifiers per key, session in front (13.8; step 3)
-- [ ] `attach`: `LockOSThread` and the hung-client ping (B6; step 6)
+- [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
 - [ ] technique ladder with memory (step 6)
 
 Helper
@@ -780,7 +814,8 @@ Helper
 
 Queue, metrics and docs
 
-- [ ] (!) background lane for `-input background` only; default lane from the tool's input mode (13.9; step 9)
+- [ ] local queue: background limit 2, never two jobs on one app or tab; lane and resources from the tool when the caller gives none (13.9; step 9)
+- [ ] remote: yellow only while driving remote windows; helper parallel limit 2; hub lanes per remote target (13.9; step 10)
 - [x] `type.lines.foreground`/`background`, `type.mode.fallback`
 - [ ] dashboard rows for the input-mode counters (step 9)
 - [ ] input-modes.md measured rows for the remote host (step 9)
