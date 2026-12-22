@@ -100,10 +100,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   notifications. Wire probes to those updates; implement period inference,
   agreement/quality checks, restatement and compaction/retention. Prove report freshness, needed-by
   propagation, normal/volume/runtime warnings and ETA against the three pilots.
-- [ ] Expose/configure the planned `goui radar config export|import`,
-  `map up|down`, `find`, `eta` CLI flows (today `cmd/goui/radar.go` only accepts
-  `serve`), and test config/version history, group scope and overrides against
-  actual graph edges.
+- [~] The `goui radar config export|import`, `map up|down`, `find` and `eta`
+  CLI flows call the token-guarded localhost hub. Imports require a reason and
+  use the hub's config validation and audit path. Test config/version history,
+  group scope and overrides against actual graph edges; add any remaining
+  planned pull/incident CLI operations.
 
 ### 4. Close the unattended monitoring loop (R4)
 

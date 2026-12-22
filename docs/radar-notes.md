@@ -207,6 +207,16 @@ configuration, an active hub writer lock, and replay of an updated incident.
 This is context retrieval only: it does not refresh stale remote data, perform
 actions, invent runbook links or complete the remaining R6 triage workflows.
 
+## Host CLI through the Radar hub (2026-12-22)
+
+`goui radar find|eta|map up|down` queries the localhost hub; `goui radar
+config export|import <name> -file <path>` reads or changes a named
+configuration there. These commands require `-token` (and accept `-addr`);
+config imports also require `-reason`. The hub, not the CLI, validates and
+audits the change. The client refuses non-loopback addresses, bounds responses
+to 1 MiB, and surfaces HTTP and audit errors. This is not a replacement for
+testing group scopes, override/version history or real pilot graph quality.
+
 ## Reviewed helper classifier rules (2026-12-22)
 
 The helper accepts `-radar-rules <path-to-rules.json>` when started with

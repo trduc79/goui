@@ -33,8 +33,11 @@ var radarJS []byte
 // cmdRadar: the Radar hub. `serve` runs the one-writer JSON API the dashboard,
 // the CLI and the MCP tools use.
 func cmdRadar(args []string) error {
-	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: goui radar serve [-addr 127.0.0.1:8788] [-dir <folder>] [-token <token>]")
+	if len(args) == 0 {
+		return errors.New("usage: goui radar serve|find|eta|map|config ...")
+	}
+	if args[0] != "serve" {
+		return cmdRadarClient(args)
 	}
 	fs := flag.NewFlagSet("radar serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8788", "listen address (localhost only)")
