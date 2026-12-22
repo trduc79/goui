@@ -173,18 +173,29 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 The full questions and their owners are in [plan section 13](plan-radar.md#13-open-questions-owner-you-and-compliance-where-marked).
 Record decisions there or in a reviewed configuration change, not as guessed
-defaults. In particular:
+defaults. [The recorded answers](plan-radar.md#answers-recorded-for-the-current-phase-2026-12-22)
+scope the current phase: host cache under `~/goui` before bounded disktalk
+transfer; no five-minute datasets, Snowflake/AWS/SFTP probes, Power BI
+Scanner/Build work, automatic briefs, shared hosting, or rerun yet. Runbooks
+start as repository Markdown; reports/SLAs/audiences come from a CSV not yet
+identified; ETL repos will be pulled to configured host paths. Daily/slower
+history is retained until an explicit prune, and future five-minute series
+default to two years. Do not treat these answers as verified access or
+compliance sign-off. In particular:
 
 - **Permissions and unattended operation (13.1, 13.2, 13.7, 13.17, 13.20-23):**
-  scheduled/locked-session reads, lease-breaking scope, AI-visible redacted
-  metadata, automated alerts, Graph/HTTP/count probes, remote CLIs/accounts.
+  scheduled/locked-session reads, specific lease-breaking scope, AI-visible
+  redacted metadata, automated alerts, Graph/HTTP probes, effective Databricks
+  and UC access, and approved aggregate-table allowlists. The operator prefers
+  trying a lease break without a separate state check, but no container/blob
+  scope was supplied; the existing gated write must not be silently weakened.
 - **Product and ownership (13.3-6, 13.8-9, 13.15-18):** rerun, report/SLA
-  ownership, runbook home, daily brief/channel, local vs hosted dashboard,
-  group/commitment stewardship and always-on availability.
+  CSV ownership/schema, initial business groups, commitment stewardship,
+  business time zone and holidays, and always-on availability. Rerun, automatic
+  brief, and shared dashboard are deferred rather than approved for this stage.
 - **Source capability and policy (13.4, 13.10-14, 13.19, 13.24-25):**
-  PBI scanner/Build/definitions, Databricks identity and UC lineage, blob
-  metrics, time zone/holidays, five-minute scope, history retention, ETL repos,
-  Snowflake lineage.
+  actual blob-metrics source/cursor and cache format, authorized ETL repo paths,
+  Power BI report definitions when that stage resumes, and pruning mechanics.
 
 ## Suggested next milestone
 
