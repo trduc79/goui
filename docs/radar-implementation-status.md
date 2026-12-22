@@ -67,7 +67,7 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   when time-window heuristics are ambiguous.
 - [~] The helper watch now emits bounded, redacted failure packets with
   read-only rule follow-ups (details in `radar-notes.md`). Still add mapped
-  SSIS output prefixes, upstream dependency status, robust real-environment
+  SSIS output prefixes to automatic watch packets, upstream dependency status, robust real-environment
   identifier extraction and live host packet verification. Restart replay now restores
   the helper-side cursor/sequence (see `radar-notes.md`).
 - [~] `adf.pipeline` shows static SSIS package paths and `adf.ssis` correlates
@@ -75,6 +75,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   using locally configured host/database fingerprints (bounded fallback when
   ADF metadata lacks the pair). `ssis.status` reads one execution directly.
   The remote output shapes and permissions still need live verification.
+- [~] `adf.ssis-outputs` now offers read-only, allowlisted blob lease
+  candidates from ADF output metadata, lease errors and an optional reviewed
+  package-to-path/prefix map. It caps results at three per activity and never
+  reruns or breaks a lease. No actual package source/output mapping or live
+  Theobald lease validation has been supplied yet.
 - [~] The named read-only MCP triage tools (`adf_copy`, `dbx_run/runs`,
   `ssis_errors`, `blob_show/leased`, `sql_dups`) now forward to the existing
   checked remote recipes. `fix_break_lease` exposes the helper's preview and

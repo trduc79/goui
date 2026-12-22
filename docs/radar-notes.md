@@ -66,6 +66,40 @@ are surfaced rather than silently attributed to another server. The helper
 caps the ADF result at 20 SSIS activities. Real ADF input/output shapes and
 SSISDB permissions still require a sanitized live acceptance check.
 
+## Theobald/SSIS blob output candidates
+
+`goui remote adf ssis-outputs <ADF-run-id>` reads Execute SSIS Package
+activity-run metadata and returns up to three allowlisted blob candidates per
+activity with source evidence and current lease metadata. It recognizes blob
+URLs/paths in ADF output fields, output/destination package parameters and
+lease errors; URL query strings (including SAS values) never enter the
+candidate path. A candidate is **not proof** that this run wrote the blob.
+Only a person may choose a candidate for the existing preview-and-confirm
+lease-break flow. This command never reruns a pipeline or breaks a lease.
+
+For packages whose output is opaque to ADF, the operator can start the helper
+with `-ssis-outputs <reviewed-json>` and an existing `GOUI_BLOB_ALLOW`. The
+file is local to the remote helper and has this shape (illustrative names):
+
+```json
+{"packages":{"Ops/Load/Orders.dtsx":["acct/raw/orders/file.csv","acct/raw/orders/daily/"]}}
+```
+
+Each package has one to three exact blob paths or narrow prefixes ending in
+`/`. Startup rejects malformed, duplicate or non-allowlisted paths. A prefix
+lists metadata and returns at most three currently locked blobs; a result
+marked `more` is incomplete. Missing mapping/evidence is reported explicitly,
+not inferred from a similarly named file or a later successful rerun. Runtime
+package paths are preferred; a static pipeline definition supplies a path
+only when the runtime omits it. Dynamic expressions remain unresolved.
+
+The SSIS package source/actual output configuration was not present in this
+checkout. A bounded remote ADF pipeline-detail probe timed out, so there is
+no reviewed Theobald mapping or live output-to-lease acceptance yet. The
+operator must compare real package code and a few representative run outputs
+before installing paths. A second execution can take up to 45 minutes and
+is deliberately **not** used to discover them.
+
 The local `goui remote` dispatcher previously rejected `dbx`, `blob`, `radar`
 and `fix` before their existing recipe planner could run. It now routes those
 families, and `goui remote sql ssis.recent`/`ssis.errors` preserve their
