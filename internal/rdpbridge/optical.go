@@ -137,10 +137,10 @@ func NewHelperTransport(scr ScreenWriter, lines LineReader, o OpticalOptions) Tr
 }
 
 type helperOptical struct {
-	scr     ScreenWriter
-	lines   LineReader
-	opt     OpticalOptions
-	counter uint16 // GVC render counter; only the Link's serialized writer touches it
+	scr        ScreenWriter
+	lines      LineReader
+	opt        OpticalOptions
+	counter    uint16 // GVC render counter; only the Link's serialized writer touches it
 	lastRender time.Time
 }
 

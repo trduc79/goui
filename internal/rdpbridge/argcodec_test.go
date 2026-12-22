@@ -51,10 +51,10 @@ func TestCompactExecRoundTripAndSize(t *testing.T) {
 func TestCompactExecFallsBack(t *testing.T) {
 	cases := []Exec{
 		{ID: 1, Op: ExecAppAct, Arg: `{"app":"newapp","action":"flip","name":"x","type":"Weird","nth":2,"value":"v"}`}, // unknown names: escaped, still exact
-		{ID: 2, Op: ExecAppAct, Arg: `{"app":"teams","action":"click","extra":1}`},                                  // unknown field: plain JSON
+		{ID: 2, Op: ExecAppAct, Arg: `{"app":"teams","action":"click","extra":1}`},                                     // unknown field: plain JSON
 		{ID: 3, Op: ExecAppAct, Arg: `not json`},
-		{ID: 4, Op: ExecTeams, Arg: `{"args":["read","-limit"]}`},                // flag without a value
-		{ID: 5, Op: ExecTeams, Arg: `{"args":["read","--limit","5"]}`},           // double dash
+		{ID: 4, Op: ExecTeams, Arg: `{"args":["read","-limit"]}`},      // flag without a value
+		{ID: 5, Op: ExecTeams, Arg: `{"args":["read","--limit","5"]}`}, // double dash
 		{ID: 6, Op: ExecAppSnapshot, Arg: "teams notanumber"},
 		{ID: 7, Op: ExecReadFile, Arg: `C:\Users\x\file.txt`},
 		{ID: 8, Op: ExecAppAct, Arg: `{"app":"teams","action":"click","name":"Zürich 日本語 \"quoted\"","type":"Button","nth":0,"value":""}`},
