@@ -14,6 +14,8 @@ $az = Get-Command az
 Say 'az' ($(if ($az) { 'yes' } else { 'no' }))
 if ($az) {
   Say 'sub' (az account show --query name -o tsv 2>$null)
+  $exts = az extension list --query "[].name" -o tsv 2>$null
+  Say 'adf-ext' ($(if (@($exts) -contains 'datafactory') { 'yes' } else { 'no - run: az extension add --name datafactory' }))
 
   # Every subscription this login can see (names only, capped).
   $subs = az account list --query "[?state=='Enabled'].name" -o json 2>$null | ConvertFrom-Json
