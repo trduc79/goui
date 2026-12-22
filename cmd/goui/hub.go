@@ -722,12 +722,14 @@ func cmdRemoteHub(args []string) error {
 	fs.BoolVar(&doReload, "reload", false, "re-read credentials (.env, Windows environment) and plugin manifests, then close the session so the next command reconnects")
 	fs.BoolVar(&doCredentials, "credentials", false, "show which credential variables are set and where they come from (never their values)")
 	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the hub at once")
+	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	var diskDir, diskRecv string
 	fs.StringVar(&diskDir, "disk-dir", "", "run the disk collector on this folder (the one the RDP client redirects, e.g. G:\\goui-disk); env GOUI_DISK_DIR")
 	fs.StringVar(&diskRecv, "disk-recv", "", "where received results are kept (default %LOCALAPPDATA%\\goui\\disk\\recv)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	rdpbridge.SetStrict(*strict)
 	if diskDir == "" {
 		if v, _, ok := envx.Lookup("GOUI_DISK_DIR"); ok {
 			diskDir = v

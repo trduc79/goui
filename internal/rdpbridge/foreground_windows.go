@@ -214,6 +214,22 @@ func (f *ForegroundTyper) typeChunks(ctx context.Context, s string) (bool, error
 				return false, nil
 			}
 		}
+		if i == len(pieces)-1 && StrictEnabled() {
+			// Strict: the Enter that ends the line is only sent when the remote
+			// screen was just seen and the session owns the foreground.
+			visible := true
+			if err := f.codeVisible(ctx, 2*time.Second); err != nil {
+				visible = false
+			}
+			send, revert := strictEnterAction(true, w32.IsForegroundWindow(f.Session), visible)
+			if !send {
+				Logf("host: strict: the remote screen was not verified before Enter; not pressing it")
+				if revert {
+					revertStrayInput()
+				}
+				return false, ErrBillboardNotFocused
+			}
+		}
 		pieceStart = time.Now()
 		// SendInput, not PostMessage: the remote client only forwards keystrokes
 		// it receives as real input, and posted WM_CHAR never reached it.
@@ -226,6 +242,21 @@ func (f *ForegroundTyper) typeChunks(ctx context.Context, s string) (bool, error
 	Stats.Inc("type.chars", int64(len(s)))
 	Logf("host: typed %d chars in %v (%v of it waiting for focus checks)", len(s), time.Since(lineStart).Round(10*time.Millisecond), waited.Round(10*time.Millisecond))
 	return true, nil
+}
+
+// revertStrayInput presses Ctrl+Z in the window that actually has the
+// foreground, undoing text that went to the wrong app (Word, Excel, an editor)
+// instead of the remote session. Used by the strict input guard.
+func revertStrayInput() {
+	chord, err := w32.ParseChord("Ctrl+Z")
+	if err != nil {
+		return
+	}
+	if err := w32.SendChord(chord); err != nil {
+		Logf("host: strict: could not revert the stray input: %v", err)
+		return
+	}
+	Logf("host: strict: reverted the stray input with Ctrl+Z")
 }
 
 // clearSince waits for a sighting taken after since that shows the billboard
