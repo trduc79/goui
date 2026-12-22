@@ -5,6 +5,7 @@ package rdpbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -400,7 +401,7 @@ func pointInClient(x, y int32, client w32.RECT, inset int32) bool {
 // on another window that covers the session.
 func (f *ForegroundTyper) checkClickTarget(x, y int32) error {
 	if !w32.IsWindowVisible(f.Session) || w32.IsIconic(f.Session) {
-		return ErrClickOutsideSession
+		return fmt.Errorf("%w (the session window is hidden or minimized)", ErrClickOutsideSession)
 	}
 	cr, err := w32.GetClientRect(f.Session)
 	if err != nil {
@@ -412,10 +413,22 @@ func (f *ForegroundTyper) checkClickTarget(x, y int32) error {
 	}
 	client := w32.RECT{Left: tl.X, Top: tl.Y, Right: tl.X + cr.Width(), Bottom: tl.Y + cr.Height()}
 	if !pointInClient(x, y, client, 4) {
-		return ErrClickOutsideSession
+		return fmt.Errorf("%w (point %d,%d is outside the client area %d,%d-%d,%d)",
+			ErrClickOutsideSession, x, y, client.Left, client.Top, client.Right, client.Bottom)
 	}
-	if hit := w32.WindowFromPoint(w32.POINT{X: x, Y: y}); hit == 0 || w32.RootWindow(hit) != w32.RootWindow(f.Session) {
-		return ErrClickOutsideSession
+	// The window under the point must be the session's. Hit-testing can find no
+	// window at all over a remote-desktop surface; then the session must at least
+	// be the foreground window, since Bring made it so before the click.
+	hit := w32.WindowFromPoint(w32.POINT{X: x, Y: y})
+	session := w32.RootWindow(f.Session)
+	switch {
+	case hit != 0 && w32.RootWindow(hit) != session:
+		root := w32.RootWindow(hit)
+		return fmt.Errorf("%w (point %d,%d belongs to window %#x %q, not the session %#x)",
+			ErrClickOutsideSession, x, y, root, w32.WindowCaption(root), session)
+	case hit == 0 && !w32.IsForegroundWindow(session):
+		return fmt.Errorf("%w (no window found at %d,%d and the session %#x is not the foreground window)",
+			ErrClickOutsideSession, x, y, session)
 	}
 	return nil
 }
