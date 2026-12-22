@@ -18,18 +18,68 @@ package visualcode
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
+	"strings"
 )
 
 // Params describes a GVC-1 grid. A code is N*N modules with a 1-module black
 // border ring; Quiet white modules surround it so the ring's bounding box is
-// findable; each module is Module pixels square when rendered.
+// findable; each module is Module pixels square when rendered. Resistance
+// repeats the frame in separate regions of the board.
 type Params struct {
-	N      int // modules per side (including the border ring), e.g. 32
-	Module int // pixels per module when rendering, e.g. 12
-	Quiet  int // white margin in modules, e.g. 4
+	N          int        // modules per side (including the border ring), e.g. 32
+	Module     int        // pixels per module when rendering, e.g. 12
+	Quiet      int        // white margin in modules, e.g. 4
+	Resistance Resistance // how many copies of the frame are spread over the board
+}
+
+// Resistance trades payload capacity for tolerance to a damaged (occluded)
+// part of the board: the whole frame is repeated in spatially separate
+// regions, so a mouse cursor or a window over one region leaves the others
+// readable (QR-style redundancy, sized by a flag or GOUI_CODE_RESISTANCE).
+type Resistance int
+
+const (
+	ResistanceLow    Resistance = iota // one copy (no redundancy)
+	ResistanceMedium                   // two copies
+	ResistanceHigh                     // three copies
+)
+
+// Copies is the number of frame copies on the board.
+func (r Resistance) Copies() int {
+	switch r {
+	case ResistanceMedium:
+		return 2
+	case ResistanceHigh:
+		return 3
+	}
+	return 1
+}
+
+func (r Resistance) String() string {
+	switch r {
+	case ResistanceMedium:
+		return "medium"
+	case ResistanceHigh:
+		return "high"
+	}
+	return "low"
+}
+
+// ParseResistance reads low, medium or high (or 1, 2, 3); empty is low.
+func ParseResistance(s string) (Resistance, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "low", "1", "none":
+		return ResistanceLow, nil
+	case "medium", "2":
+		return ResistanceMedium, nil
+	case "high", "3":
+		return ResistanceHigh, nil
+	}
+	return ResistanceLow, fmt.Errorf("visualcode: resistance must be low, medium or high, not %q", s)
 }
 
 // Default returns the 32x32, 12px, 4-module-quiet grid from the plan: ~400px
@@ -68,14 +118,18 @@ var (
 // border ring).
 func (p Params) interiorModules() int { return (p.N - 2) * (p.N - 2) }
 
-// CapacityBytes is the largest payload one frame can carry.
+// CapacityBytes is the largest payload one frame can carry (per copy, which is
+// the whole board at low resistance).
 func (p Params) CapacityBytes() int {
-	c := p.interiorModules()/8 - headerLen - crcLen
+	c := p.interiorModules()/p.Resistance.Copies()/8 - headerLen - crcLen
 	if c < 0 {
 		return 0
 	}
 	return c
 }
+
+// regionBits is the number of modules of one frame copy.
+func (p Params) regionBits() int { return p.interiorModules() / p.Resistance.Copies() }
 
 func (p Params) valid() bool { return p.N >= 8 && p.Module >= 3 && p.Quiet >= 1 }
 
@@ -100,7 +154,15 @@ func (p Params) Encode(h Header, payload []byte) (*image.Gray, error) {
 	crc := crc32.ChecksumIEEE(buf)
 	buf = binary.BigEndian.AppendUint32(buf, crc)
 
-	bits := bytesToBits(buf, p.interiorModules())
+	// Each copy of the frame goes in its own contiguous region of the interior,
+	// so damage to one region leaves the others intact.
+	m := p.interiorModules()
+	seg := p.regionBits()
+	copyBits := bytesToBits(buf, seg)
+	full := make([]bool, m)
+	for k := 0; k < p.Resistance.Copies(); k++ {
+		copy(full[k*seg:], copyBits)
+	}
 
 	// Render: white canvas, black border ring, data modules black where bit=1.
 	side := (p.N + 2*p.Quiet) * p.Module
@@ -112,7 +174,7 @@ func (p Params) Encode(h Header, payload []byte) (*image.Gray, error) {
 			ring := r == 0 || c == 0 || r == p.N-1 || c == p.N-1
 			dark := ring
 			if !ring {
-				if bits[bitIdx] {
+				if full[bitIdx] {
 					dark = true
 				}
 				bitIdx++
@@ -193,16 +255,34 @@ func (p Params) decodeBox(img image.Image, box image.Rectangle, thr int) (Header
 	}
 
 	// Read interior data modules in the same order Encode wrote them.
-	bits := make([]bool, p.interiorModules())
+	full := make([]bool, p.interiorModules())
 	i := 0
 	for r := 1; r < p.N-1; r++ {
 		for c := 1; c < p.N-1; c++ {
-			bits[i] = sample(r, c)
+			full[i] = sample(r, c)
 			i++
 		}
 	}
-	buf := bitsToBytes(bits)
+	// Try every copy: a damaged region fails its CRC, the others still decode.
+	seg := p.regionBits()
+	var firstErr error
+	for k := 0; k < p.Resistance.Copies(); k++ {
+		h, payload, err := parseFrame(bitsToBytes(full[k*seg : (k+1)*seg]))
+		if err == nil {
+			return h, payload, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = ErrTooSmall
+	}
+	return Header{}, nil, firstErr
+}
 
+// parseFrame validates one copy of a frame and returns its header and payload.
+func parseFrame(buf []byte) (Header, []byte, error) {
 	if len(buf) < headerLen+crcLen {
 		return Header{}, nil, ErrTooSmall
 	}

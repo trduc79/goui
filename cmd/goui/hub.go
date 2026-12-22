@@ -21,6 +21,7 @@ import (
 
 	"goui/internal/envx"
 	"goui/internal/rdpbridge"
+	"goui/internal/visualcode"
 	"goui/internal/w32"
 )
 
@@ -44,6 +45,7 @@ type hubRequest struct {
 	Hwnd        uint64  `json:"hwnd,omitempty"`
 	Module      int     `json:"module,omitempty"`
 	Quiet       int     `json:"quiet,omitempty"`
+	Resistance  string  `json:"resistance,omitempty"`
 	TypeDelayMs float64 `json:"type_delay_ms,omitempty"`
 }
 
@@ -463,8 +465,12 @@ func (h *hubServer) dropSession(say bool) {
 
 // ensure returns a session for req: the open one when it is recent enough and
 // was made with the same window and code settings, otherwise a new one.
-func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet int) (sess *rdpbridge.HostSession, session uintptr, reused bool, connectMs int64, err error) {
-	params, err := rdpbridge.CodeParams(module, quiet)
+func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet int, resistance string) (sess *rdpbridge.HostSession, session uintptr, reused bool, connectMs int64, err error) {
+	res, err := visualcode.ParseResistance(resistance)
+	if err != nil {
+		return nil, 0, false, 0, err
+	}
+	params, err := rdpbridge.CodeParams(module, quiet, res)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
@@ -472,7 +478,7 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
-	k := fmt.Sprintf("%x/%d/%d/%d", session, module, quiet, h.linkKeyGeneration())
+	k := fmt.Sprintf("%x/%d/%d/%s/%d", session, module, quiet, res, h.linkKeyGeneration())
 	if h.sess != nil && h.sess.Alive() && h.sessKey == k && time.Since(h.lastDone) < h.reuse {
 		h.sess.SendTimeout = 8 * time.Second
 		return h.sess, session, true, 0, nil
@@ -495,7 +501,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 	req := job.req
 	h.stats.setRunning(true)
 	defer h.stats.setRunning(false)
-	module, quiet := req.Module, req.Quiet
+	module, quiet, resistance := req.Module, req.Quiet, req.Resistance
 	if module == 0 {
 		module = defaultCodeModule
 	}
@@ -514,7 +520,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 
 	rep := hubReply{QueuedMs: time.Since(job.queued).Milliseconds()}
 	for attempt := 0; attempt < 2; attempt++ {
-		sess, session, reused, cms, err := h.ensure(ctx, req, module, quiet)
+		sess, session, reused, cms, err := h.ensure(ctx, req, module, quiet, resistance)
 		if err != nil {
 			h.abandonInput(req.Call)
 			rep.Err = err.Error()

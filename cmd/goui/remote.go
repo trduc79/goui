@@ -27,6 +27,7 @@ import (
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
 	"goui/internal/shellx"
+	"goui/internal/visualcode"
 	"goui/internal/w32"
 )
 
@@ -396,10 +397,12 @@ func cmdHelper(args []string) error {
 		return errors.New("usage: goui helper serve [-x N] [-y N] [-w N] [-h N]  (run inside the remote session)")
 	}
 	var x, y, w, h, margin, module, quiet int
+	var codeResistance string
 	var corner string
 	fs := newFlagSet("helper serve")
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the host (smaller fits less screen)")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the host")
+	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code redundancy: low (default), medium or high; must match the host; env GOUI_CODE_RESISTANCE")
 	fs.IntVar(&x, "x", 0, "billboard x position on the remote desktop (overrides -corner)")
 	fs.IntVar(&y, "y", 0, "billboard y position on the remote desktop (overrides -corner)")
 	fs.StringVar(&corner, "corner", "br", "billboard corner: br (lower right), bl, tr, tl")
@@ -609,7 +612,11 @@ func cmdHelper(args []string) error {
 	exec.SetTaskTimeout(taskTimeout)
 	bb.SetBusyLimit(taskTimeout)
 	exec.SetWorkHook(bb.SetBusy)
-	params, err := rdpbridge.CodeParams(module, quiet)
+	resistance, err := visualcode.ParseResistance(codeResistance)
+	if err != nil {
+		return err
+	}
+	params, err := rdpbridge.CodeParams(module, quiet, resistance)
 	if err != nil {
 		return err
 	}
@@ -838,6 +845,7 @@ func cmdRemote(args []string) error {
 	var actForeground bool
 	var actNth int
 	var module, quiet int
+	var codeResistance string
 	var hwnd uint64
 	var app, out string
 	var max int
@@ -864,6 +872,7 @@ func cmdRemote(args []string) error {
 	fs.StringVar(&actValue, "value", "", "act: value for setvalue, text for type, chord for key (e.g. Ctrl+2)")
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
+	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code redundancy: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
 	fs.StringVar(&teamsDirection, "direction", "up", "teams scroll: up or down")
@@ -884,7 +893,8 @@ func cmdRemote(args []string) error {
 	}
 	return executeRemote(call, remoteConn{
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
-		module: module, quiet: quiet, timeout: timeout, typeDelay: typeDelay,
+		module: module, quiet: quiet, resistance: codeResistance,
+		timeout: timeout, typeDelay: typeDelay,
 	})
 }
 
@@ -895,6 +905,7 @@ type remoteConn struct {
 	stopVK            uint16
 	hwnd              uint64
 	module, quiet     int
+	resistance        string
 	timeout           time.Duration
 	typeDelay         time.Duration
 }
@@ -905,7 +916,7 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	if !c.direct {
 		return runViaHub(call, hubRequest{
 			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
-			TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
+			Resistance: c.resistance, TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
 		}, c.showStats)
 	}
 	if rdpbridge.IsStreamOp(call.op) {
@@ -929,7 +940,11 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	defer cancel()
 	go pauseHotkey(ctx)
 	go emergencyStop(ctx, c.stopVK, false)
-	params, err := rdpbridge.CodeParams(c.module, c.quiet)
+	resistance, err := visualcode.ParseResistance(c.resistance)
+	if err != nil {
+		return err
+	}
+	params, err := rdpbridge.CodeParams(c.module, c.quiet, resistance)
 	if err != nil {
 		return err
 	}
