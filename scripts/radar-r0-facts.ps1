@@ -32,7 +32,7 @@ if ($az) {
   Say 'sub' (az account show --query name -o tsv 2>$null)
   $exts = az extension list --query "[].name" -o tsv 2>$null
   Say 'adf-ext' ($(if (@($exts) -contains 'datafactory') { 'yes' } else { 'no - run: az extension add --name datafactory' }))
-  $facs = az datafactory factory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null | ConvertFrom-Json
+  $facs = az datafactory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null | ConvertFrom-Json
   Say 'factories' (@($facs).Count)
   $first = $null
   foreach ($f in @($facs) | Select-Object -First $cap) {

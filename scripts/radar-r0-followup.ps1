@@ -23,11 +23,11 @@ if ($az) {
   foreach ($s in @($subs) | Select-Object -First 3) { Say 'sub' $s }
 
   # Factories: all of them, or the one you name.
-  $facs = az datafactory factory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null | ConvertFrom-Json
+  $facs = az datafactory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null | ConvertFrom-Json
   Say 'factories' (@($facs).Count)
   foreach ($f in @($facs) | Select-Object -First 5) { Say 'factory' ($f.rg + '/' + $f.name) }
   if (@($facs).Count -eq 0 -and $RG) {
-    $one = az datafactory factory show -g $RG --factory-name $DF --query "resourceGroup + '/' + name" -o tsv 2>$null
+    $one = az datafactory show -g $RG --factory-name $DF --query "resourceGroup + '/' + name" -o tsv 2>$null
     Say 'factory' ($(if ($one) { $one } else { "$RG/$DF not visible to this login" }))
   }
 
