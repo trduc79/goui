@@ -41,13 +41,23 @@ func EncodeKnock(connID []byte) string {
 	return knockPrefix + b32.EncodeToString(connID)
 }
 
+// decodeB32 decodes a Base32 line case-insensitively: background input can
+// only send unshifted keys, so the client sees lowercase letters that mean the
+// same as the uppercase ones the encoder produces.
+func decodeB32(s string) ([]byte, error) {
+	return b32.DecodeString(strings.ToUpper(strings.TrimSpace(s)))
+}
+
 // parseKnock reports whether line is a knock and returns its error form. A
-// base32 frame line never starts with "K ", because base32 has no spaces.
+// base32 frame line never starts with "K ", because base32 has no spaces. The
+// prefix and the payload are accepted in any case (background input is
+// lowercase).
 func parseKnock(line string) (*KnockError, bool) {
-	if !strings.HasPrefix(line, knockPrefix) {
+	line = strings.TrimSpace(line)
+	if len(line) < len(knockPrefix) || !strings.EqualFold(line[:len(knockPrefix)], knockPrefix) {
 		return nil, false
 	}
-	id, err := b32.DecodeString(strings.TrimSpace(line[len(knockPrefix):]))
+	id, err := decodeB32(line[len(knockPrefix):])
 	if err != nil || len(id) != connIDLen {
 		return nil, false
 	}

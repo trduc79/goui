@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,22 @@ func TestKnockRoundTrip(t *testing.T) {
 	}
 	if _, ok := parseKnock("K not-base32!"); ok {
 		t.Fatal("a malformed knock must not parse")
+	}
+}
+
+func TestLowercaseLinesDecode(t *testing.T) {
+	// Background input can only send unshifted keys: everything arrives in
+	// lower case and must mean the same thing.
+	id, _ := NewConnID()
+	upper := EncodeKnock(id)
+	k, ok := parseKnock(strings.ToLower(upper))
+	if !ok || !bytes.Equal(k.ConnID, id) {
+		t.Fatalf("lowercase knock did not parse: ok=%v", ok)
+	}
+	payload := []byte("hello")
+	b, err := decodeB32(strings.ToLower(b32.EncodeToString(payload)))
+	if err != nil || !bytes.Equal(b, payload) {
+		t.Fatalf("lowercase frame line = %q, %v", b, err)
 	}
 }
 

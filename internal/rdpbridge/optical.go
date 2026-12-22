@@ -5,7 +5,6 @@ import (
 	"encoding/base32"
 	"fmt"
 	"image"
-	"strings"
 	"time"
 
 	"goui/internal/visualcode"
@@ -187,7 +186,7 @@ func (hp *helperOptical) ReadFrame(ctx context.Context) ([]byte, error) {
 			return nil, k
 		}
 		Stats.Inc("helper.lines", 1)
-		b, derr := b32.DecodeString(strings.TrimSpace(line))
+		b, derr := decodeB32(line)
 		if derr != nil {
 			continue // a garbled line: skip and resync on the next one
 		}

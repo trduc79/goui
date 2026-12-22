@@ -620,7 +620,7 @@ func cmdHelper(args []string) error {
 	if err != nil {
 		return err
 	}
-	caps := uint16(1)
+	caps := uint16(1) | rdpbridge.HelloCapLowerLines
 	if shellSvc != nil {
 		caps |= rdpbridge.HelloCapShell
 	}
