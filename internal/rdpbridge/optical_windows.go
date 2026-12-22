@@ -28,9 +28,35 @@ import (
 // border ring, so the exact billboard position need not be known in advance.
 type WindowCapturer struct {
 	HWND uintptr // the Windows App session window (TscShellContainerClass)
+	// RestoreMinimized restores the window behind the user's windows, without
+	// activating it, when a capture finds it minimized: a minimized session
+	// draws nothing (R3). Background sessions set it; the foreground brings the
+	// session forward anyway.
+	RestoreMinimized bool
 }
 
 // Capture returns the current pixels of the session window.
 func (c WindowCapturer) Capture() (image.Image, error) {
+	if c.RestoreMinimized && w32.IsIconic(c.HWND) {
+		restoreSessionBehind(c.HWND)
+	}
 	return w32.CaptureWindow(c.HWND)
+}
+
+func init() { workstationLocked = w32.WorkstationLocked }
+
+// restoreSessionBehind restores a minimized session window behind the user's
+// windows, without activating it, and says so. Only a Remote Desktop client's
+// window is touched: a handle left over from a closed session may name another
+// app's window now. It reports whether the window is no longer minimized.
+func restoreSessionBehind(session uintptr) bool {
+	if !validInputExe(w32.ProcessName(w32.WindowPID(session))) {
+		return false
+	}
+	if !w32.RestoreBehind(session) {
+		return false
+	}
+	Stats.Inc("session.restored", 1)
+	Logf("host: the session window was minimized; restored it behind your windows, without focus")
+	return true
 }

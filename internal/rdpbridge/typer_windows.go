@@ -273,13 +273,15 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string, en
 	var waited time.Duration
 	pieceStart, pieceEnd := lineStart, lineStart
 	for i, piece := range pieces {
+		// A pause (Scroll Lock, a locked workstation) and the delivery's gates
+		// come before the focus checks, and count as one wait: after it, only a
+		// sighting taken since counts.
+		g0 := time.Now()
 		if i > 0 {
 			if err := waitWhilePaused(ctx); err != nil {
 				return false, err
 			}
 		}
-		// The delivery's gates come before the focus checks.
-		g0 := time.Now()
 		if err := d.beforePiece(ctx); err != nil {
 			return false, err
 		}
