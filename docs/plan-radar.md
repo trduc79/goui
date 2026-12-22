@@ -1,6 +1,7 @@
 # Plan: Radar, pipeline triage, data map and daily monitoring
 
-Status: **plan only, nothing implemented.** It builds on the shell work
+Status: **partially implemented**; see the current
+[implementation status and gaps](radar-implementation-status.md). It builds on the shell work
 ([plan-powershell-helper.md](plan-powershell-helper.md): `az`, `sql`, the
 `adf.*` recipes and jobs) and on the bulk path
 ([plan-disktalk.md](plan-disktalk.md)). Phase R0 (facts from the real

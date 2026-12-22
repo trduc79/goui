@@ -1,10 +1,12 @@
 package radar
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -62,7 +64,7 @@ func (r *Runner) runJobs(ctx context.Context, at time.Time, due []string) ([]Eve
 		results, err := r.Jobs.Run(ctx, job)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", job, err))
-			out = append(out, r.Watch.Event(at, "error", job, err.Error()))
+			out = append(out, r.Watch.Event(at, "error", job, "watch job failed; see helper audit"))
 			continue
 		}
 		for _, res := range results {
@@ -74,6 +76,9 @@ func (r *Runner) runJobs(ctx context.Context, at time.Time, due []string) ([]Eve
 			if err := r.Sink.Write(e); err != nil {
 				errs = append(errs, fmt.Errorf("events.jsonl: %w", err))
 				break // one write error is enough; the rest would fail too
+			}
+			if delivered, ok := r.Jobs.(interface{ Delivered(Event) }); ok {
+				delivered.Delivered(e)
 			}
 		}
 	}
@@ -91,11 +96,57 @@ func NewFileSink(path string) (*FileSink, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	return &FileSink{f: f}, nil
+}
+
+// Replay reads complete events in order. A final unterminated line is a
+// crashed write and is removed before appending; a malformed complete line
+// is an error, not silently skipped.
+func (s *FileSink) Replay(accept func(Event) error) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.f.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	const maxLine = 64 << 10
+	reader := bufio.NewReaderSize(s.f, maxLine)
+	var offset, last int64
+	for {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, io.EOF) {
+			if len(line) > 0 {
+				if err := s.f.Truncate(offset); err != nil {
+					return 0, fmt.Errorf("events.jsonl: removing torn line: %w", err)
+				}
+				if err := s.f.Sync(); err != nil {
+					return 0, fmt.Errorf("events.jsonl: syncing torn-line recovery: %w", err)
+				}
+			}
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("events.jsonl at byte %d: %w", offset, err)
+		}
+		var event Event
+		if err := json.Unmarshal(line, &event); err != nil {
+			return 0, fmt.Errorf("events.jsonl at byte %d: %w", offset, err)
+		}
+		if event.Seq <= last {
+			return 0, fmt.Errorf("events.jsonl at byte %d: sequence %d follows %d", offset, event.Seq, last)
+		}
+		if accept != nil {
+			if err := accept(event); err != nil {
+				return 0, fmt.Errorf("events.jsonl at byte %d: %w", offset, err)
+			}
+		}
+		last = event.Seq
+		offset += int64(len(line))
+	}
+	return last, nil
 }
 
 // Write appends one event line and flushes it.
@@ -107,6 +158,9 @@ func (s *FileSink) Write(e Event) error {
 	b = append(b, '\n')
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.f.Seek(0, io.SeekEnd); err != nil {
+		return err
+	}
 	if _, err := s.f.Write(b); err != nil {
 		return err
 	}

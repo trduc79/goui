@@ -2,8 +2,11 @@ package shellx
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"goui/internal/shellx/radar"
 )
@@ -12,7 +15,12 @@ import (
 // same read-only recipe an interactive call would (same allowlists, redaction,
 // caps and audit) and turns its compact table into watch events.
 type RadarJobs struct {
-	S *Service
+	S          *Service
+	PerFailure int
+	PerHour    int
+	seen       map[string]string
+	hour       int64
+	used       int
 }
 
 // radarCall is the recipeCall of a recipe run from inside the helper: it binds
@@ -22,6 +30,14 @@ func (s *Service) radarCall(name string, args []string) (*recipe, *recipeCall, e
 	r := findRecipe(name)
 	if r == nil {
 		return nil, nil, unknownRecipe(name)
+	}
+	if strings.HasPrefix(name, "adf.") || strings.HasPrefix(name, "blob.") || strings.HasPrefix(name, "map.") {
+		if !s.cfg.Has("az") {
+			return nil, nil, errors.New(name + " needs the az family")
+		}
+	}
+	if (strings.HasPrefix(name, "sql.") || strings.HasPrefix(name, "ssis.") || name == "map.sql") && !s.cfg.Has("sql") {
+		return nil, nil, errors.New(name + " needs the sql family")
 	}
 	p, err := bindRecipe(r, args)
 	if err != nil {
@@ -57,23 +73,50 @@ func (j *RadarJobs) run(ctx context.Context, name string, args ...string) (*Tabl
 	if err != nil {
 		return nil, err
 	}
-	return r.run(ctx, c)
+	start := time.Now()
+	t, err := r.run(ctx, c)
+	c.ent.MS = time.Since(start).Milliseconds()
+	if err != nil {
+		c.ent.Err = shorten(Redact(err.Error()), 200)
+	}
+	j.S.audit.write(*c.ent)
+	return t, err
 }
 
 // Run executes one watch job.
 func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, error) {
 	switch job {
 	case radar.JobFailures:
-		tt, err := j.run(ctx, "adf.failures")
+		_, c, err := j.S.radarCall("adf.failures", nil)
 		if err != nil {
 			return nil, err
 		}
 		var out []radar.JobResult
-		for _, row := range tt.Rows {
-			out = append(out, radar.JobResult{Kind: "failure", Ref: fmt.Sprint(row[1]),
-				Line: shorten(fmt.Sprintf("%v %v %v", row[0], row[3], row[6]), 200)})
+		if j.seen == nil {
+			j.seen = map[string]string{}
 		}
-		return out, nil
+		start := time.Now()
+		_, err = adfFailuresWith(ctx, c, func(fr failureRun, state string) bool {
+			return j.seen[fr.runID] == state
+		}, func(fr failureRun, w *whyWalker, state string) error {
+			if state == "recovered" && j.seen[fr.runID] == "failed" {
+				out = append(out, radar.JobResult{Kind: "recovered", Ref: fr.runID, Line: Redact(fr.pipeline)})
+			} else {
+				packet, err := j.failurePacket(ctx, fr, w, state, c.now)
+				if err != nil {
+					return err
+				}
+				out = append(out, radar.JobResult{Kind: "packet", Ref: fr.runID, Line: packet})
+			}
+			return nil
+		})
+		c.ent.MS = time.Since(start).Milliseconds()
+		if err != nil {
+			c.ent.Err = shorten(Redact(err.Error()), 200)
+		}
+
+		j.S.audit.write(*c.ent)
+		return out, err
 	case radar.JobRuns:
 		tt, err := j.run(ctx, "adf.runs", "since=1h")
 		if err != nil {
@@ -120,4 +163,21 @@ func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, err
 		return out, nil
 	}
 	return nil, fmt.Errorf("dbx: unknown watch job %q", job)
+}
+
+// Delivered advances the in-memory cursor only after the sink wrote the
+// event. A failed disk write can then be retried on the next watch tick.
+func (j *RadarJobs) Delivered(e radar.Event) {
+	if j.seen == nil {
+		j.seen = map[string]string{}
+	}
+	switch e.Kind {
+	case "packet":
+		var p failurePacket
+		if json.Unmarshal([]byte(e.Line), &p) == nil {
+			j.seen[e.Ref] = p.State
+		}
+	case "recovered":
+		j.seen[e.Ref] = "recovered"
+	}
 }

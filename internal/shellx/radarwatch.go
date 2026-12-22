@@ -2,6 +2,8 @@ package shellx
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"goui/internal/shellx/radar"
@@ -31,8 +33,27 @@ func StartRadarWatch(s *Service, radarJSON, eventsPath string, now func() time.T
 	}
 	loc := time.UTC // the business zone of radar.json is the next step
 	w := radar.NewWatch(sched, now(), loc)
+	jobs := &RadarJobs{S: s, PerFailure: sched.Followups.PerFailure, PerHour: sched.Followups.PerHour}
+	last, err := sink.Replay(func(e radar.Event) error {
+		if e.Kind == "packet" {
+			var p failurePacket
+			if err := json.Unmarshal([]byte(e.Line), &p); err != nil {
+				return fmt.Errorf("packet %q: %w", e.Ref, err)
+			}
+			if p.Run != e.Ref || (p.State != "failed" && p.State != "recovered") {
+				return fmt.Errorf("packet %q: invalid run or state", e.Ref)
+			}
+		}
+		jobs.Delivered(e)
+		return nil
+	})
+	if err != nil {
+		sink.Close()
+		return nil, err
+	}
+	w.SetSequence(last)
 	return &RadarWatch{
-		Runner: &radar.Runner{Watch: w, Jobs: &RadarJobs{S: s}, Sink: sink, Now: now},
+		Runner: &radar.Runner{Watch: w, Jobs: jobs, Sink: sink, Now: now},
 		sink:   sink,
 	}, nil
 }

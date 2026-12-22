@@ -1,5 +1,84 @@
 # Radar: implementation notes
 
+This file records the original R1 slice. For the current cross-phase inventory,
+see [radar-implementation-status.md](radar-implementation-status.md).
+
+## ADF watch packets (2026-12-22)
+
+The helper watch now turns each newly seen top-level failed ADF run into one
+`packet` event in `events.jsonl` (`internal/shellx/radarjobs.go`,
+`radarpacket.go`). It reuses the `adf.failures` walk rather than making a second
+root-cause query. Each packet has the full run id, pipeline, failed/recovered
+state, a capped chain, last classified leaf's category/signature/rule, redacted
+message and input/output summary, runbook, follow-up results and a `more` flag.
+The packet JSON is at most 1200 bytes; overflow removes follow-up detail first,
+then whole follow-ups/older chain steps, and sets `more`. The event envelope is
+additional bytes; the complete link size still needs a live measurement.
+
+The rule's follow-up names are not executed as arbitrary commands: a fixed
+read-only adapter binds the leaf's helper-side run/activity, SSIS execution id,
+configured Databricks workspace URL, allowlisted Azure blob URL, or configured
+SQL sink alias. Supported names are `adf.copy`, `adf.deps`, `adf.ir`,
+`dbx.run`, `ssis.errors`, `blob.show`, `blob.leased` and `sql.pk`. Missing or
+untrusted identifiers are reported as notes rather than guessed. Calls use
+existing recipe validation/allowlists and now write a helper audit entry;
+returned cells and errors are redacted and bounded. Defaults are at most 20
+listed follow-ups per failure and 200 calls per hour; lower positive limits
+from `radar.json` apply. Results are marked delivered in memory only after
+the event-file write succeeds. A later successful run emits a `recovered`
+event instead of repeating an already-delivered failed packet.
+
+Focused tests cover packet shape/byte bound/redaction, repeat suppression,
+untrusted Databricks URLs and sink-write acknowledgement. **Remaining:**
+no automatic drive-to-host transport or host packet ingestion exists yet.
+The watch still scans at most ten failed runs per tick, with no production
+latency/byte measurement. Validate all identifiers and the six real failure
+types against sanitized remote fixtures before relying on follow-up coverage.
+The plan's one-command/<30 s/<=1.5 KB acceptance criterion remains open.
+
+## Watch restart recovery (2026-12-22)
+
+`StartRadarWatch` now replays complete lines of the helper's `events.jsonl`
+before the first tick. It restores the last sequence number and the last
+delivered packet/recovered state per run, so a restart continues at the next
+number and does not repeat already-written failures. Only a final
+unterminated (torn) line is truncated; malformed complete JSON, a duplicate
+or decreasing sequence, and an invalid packet run/state stop startup with a
+location-specific error. The file sink opens read/write and seeks to EOF
+under its mutex for each write: Windows append-only handles cannot truncate
+a torn tail. Replay accepts increasing sequence numbers with gaps, since a
+failed write can leave an unwritten number. Tests cover two restarts, skip of
+an already-delivered failure, torn-tail repair and rejection of corrupt
+complete lines.
+
+This cursor means **written to the helper event file**, not delivered to the
+host. The drive collector, host ingest acknowledgement and cross-device
+deduplication remain open. Deliberate removal of the local log loses this
+cursor; keep the file until transport has independently acknowledged it.
+
+## Host packet ingestion (2026-12-22)
+
+The Radar hub now accepts `POST /api/radar/events` under its existing token
+guard. The body is `{"source":"<stable helper id>","events":[...]}` with
+1-100 increasing-sequence, bounded helper event records. It validates the
+entire batch before writing, persists each record to `radar-events`, applies
+`packet` events to the incident/commitment triage model, then appends that
+source's acknowledged sequence to `radar-ingest`. The response contains
+`upto`, `accepted`, and `ignored`; retries of acknowledged events do not
+repeat incidents or alerts, even after a hub restart. `recovered` events
+close an incident only when all of its known member runs have recovered;
+already-recovered packets do not raise at-risk alerts. Other known event
+kinds are retained for future consumers and counted as ignored, not
+mistaken for triage packets. Fresh alerts use the existing notification
+routing; historical batches do not produce old desktop toasts.
+
+The host can receive and acknowledge a batch, **but no disktalk Radar
+sender/collector handoff invokes this endpoint yet**. A stable source id
+must be assigned by that handoff, and it must retain/retry each sealed
+batch until the hub's `upto` advances; the drive transfer's own ACK means
+only that bytes arrived, not that Radar applied them. The idle-pull fallback
+is also not wired. No production remote-to-host test has been run.
+
 These notes go with [plan-radar.md](plan-radar.md) (the full design). The plan is
 large (phases R0-R6); this branch implements the first self-contained part of
 **Phase R1** that does not need the real remote environment. The rest is listed

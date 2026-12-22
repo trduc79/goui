@@ -86,6 +86,73 @@ func TestRadarWatchLoopStops(t *testing.T) {
 	rw.Close()
 }
 
+func TestRadarWatchRestoresDeliveredFailureAndSequence(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "radar.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "events.jsonl")
+	const id = "11111111-1111-1111-1111-111111111111"
+	sink, err := radar.NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Write(radar.Event{Seq: 7, Kind: "packet", Ref: id,
+		Line: `{"run":"` + id + `","state":"failed"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := recipeSvc(t, map[string]string{
+		"datafactory pipeline-run query-by-factory": `{"value":[{"pipelineName":"PL_Orders","status":"Failed",
+				"runStart":"2026-03-10T05:00:00Z","runId":"` + id + `","isLatest":true}]}`,
+	})
+	rw, err := StartRadarWatch(s, config, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := rw.Runner.Jobs.(*RadarJobs)
+	if got, err := jobs.Run(context.Background(), radar.JobFailures); err != nil || len(got) != 0 {
+		t.Fatalf("delivered failure was retriaged: %+v, %v", got, err)
+	}
+	rw.Runner.Jobs = &fakeWatchJobs{}
+	events, err := rw.Now(context.Background())
+	if err != nil || len(events) != 5 || events[0].Seq != 8 {
+		t.Fatalf("next events = %+v, %v", events, err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rw, err = StartRadarWatch(s, config, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	rw.Runner.Jobs = &fakeWatchJobs{}
+	events, err = rw.Now(context.Background())
+	if err != nil || len(events) != 5 || events[0].Seq != 13 {
+		t.Fatalf("second restart = %+v, %v", events, err)
+	}
+}
+
+func TestRadarWatchRejectsInvalidPersistedPacket(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "radar.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(path, []byte(`{"seq":1,"kind":"packet","ref":"run-1","line":"{\"run\":\"run-2\",\"state\":\"failed\"}"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newTestService(t, "az", nil)
+	if _, err := StartRadarWatch(s, config, path, nil); err == nil || !strings.Contains(err.Error(), "invalid run or state") {
+		t.Fatalf("invalid packet accepted: %v", err)
+	}
+}
+
 func TestRadarWatchLoop(t *testing.T) {
 	dir := t.TempDir()
 	jsonPath := filepath.Join(dir, "radar.json")

@@ -59,7 +59,11 @@ func TestFsProbeAndRun(t *testing.T) {
 		t.Errorf("first = %+v (time is before the write time)", obs[0])
 	}
 	// Only the file with the marker is complete.
-	if obs[0].Complete || !obs[1].Complete {
+	complete := make(map[string]bool, len(obs))
+	for _, o := range obs {
+		complete[o.Key] = o.Complete
+	}
+	if complete["orders/orders_20261220_1.csv"] || !complete["orders/orders_20261220_2.csv"] {
 		t.Errorf("completeness: %+v", obs)
 	}
 

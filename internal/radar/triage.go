@@ -17,14 +17,15 @@ import (
 
 // TriagePacket is what one failure walk found (the compact part of adf.why).
 type TriagePacket struct {
-	Run      string    `json:"run"`
-	Pipeline string    `json:"pipeline,omitempty"`
-	At       time.Time `json:"at"`
-	Category string    `json:"cat,omitempty"`
-	Sig      string    `json:"sig,omitempty"`
-	Root     string    `json:"root,omitempty"`
-	Dataset  string    `json:"dataset,omitempty"` // the failed leaf's output store
-	Message  string    `json:"msg,omitempty"`
+	Run       string    `json:"run"`
+	Pipeline  string    `json:"pipeline,omitempty"`
+	At        time.Time `json:"at"`
+	Recovered bool      `json:"-"`
+	Category  string    `json:"cat,omitempty"`
+	Sig       string    `json:"sig,omitempty"`
+	Root      string    `json:"root,omitempty"`
+	Dataset   string    `json:"dataset,omitempty"` // the failed leaf's output store
+	Message   string    `json:"msg,omitempty"`
 }
 
 // Alert is one raised alert. Key is (commitment, period, kind): the same key
@@ -135,7 +136,7 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 	inc, ok := t.Incidents.Get(id)
 	if !ok {
 		inc = Incident{ID: id, Day: day, State: IncOpen, First: at}
-	} else if inc.State == IncRecovered {
+	} else if inc.State == IncRecovered && !p.Recovered {
 		inc.State = IncOpen // it failed again: the incident is open again
 	}
 	if at.After(inc.Last) {
@@ -177,7 +178,7 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 			continue
 		}
 		set[c.ID] = tierWeight(c.Tier) // the impact is the union over the incident's packets
-		if c.Tier == "watch" {
+		if c.Tier == "watch" || p.Recovered {
 			continue
 		}
 		kind := "at-risk"

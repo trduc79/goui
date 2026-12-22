@@ -231,6 +231,9 @@ func (w *Watch) Jobs() []string {
 // NextRun is when a job runs next.
 func (w *Watch) NextRun(job string) time.Time { return w.next[job] }
 
+// SetSequence continues numbering after the last complete on-disk event.
+func (w *Watch) SetSequence(seq int64) { w.seq = seq }
+
 // Pause stops every job until Resume.
 func (w *Watch) Pause() { w.paused = true }
 
@@ -284,8 +287,12 @@ func (w *Watch) Tick(at time.Time) []string {
 // Event makes the next event record (the caller writes it to events.jsonl).
 func (w *Watch) Event(at time.Time, kind, ref, line string) Event {
 	w.seq++
-	if len(line) > 300 {
-		line = line[:300]
+	limit := 300
+	if kind == "packet" {
+		return Event{Seq: w.seq, At: at.UTC(), Kind: kind, Ref: ref, Line: strings.TrimSpace(line)}
+	}
+	if len(line) > limit {
+		line = line[:limit]
 	}
 	return Event{Seq: w.seq, At: at.UTC(), Kind: kind, Ref: ref, Line: strings.TrimSpace(line)}
 }

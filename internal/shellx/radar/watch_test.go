@@ -29,6 +29,43 @@ type memSink struct{ got []Event }
 
 func (m *memSink) Write(e Event) error { m.got = append(m.got, e); return nil }
 
+type deliveredJobs struct {
+	fakeJobs
+	delivered []Event
+}
+
+func (j *deliveredJobs) Delivered(e Event) { j.delivered = append(j.delivered, e) }
+
+type failingSink struct{ writes int }
+
+func (s *failingSink) Write(Event) error {
+	s.writes++
+	return errors.New("disk full")
+}
+
+func TestRunnerOnlyMarksWrittenPacketsDelivered(t *testing.T) {
+	at := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	jobs := &deliveredJobs{fakeJobs: fakeJobs{results: map[string][]JobResult{
+		JobFailures: {{Kind: "packet", Ref: "run-1", Line: `{"run":"run-1"}`}},
+	}}}
+	sink := &failingSink{}
+	r := &Runner{Watch: NewWatch(&Schedule{}, at, time.UTC), Jobs: jobs, Sink: sink, Now: func() time.Time { return at }}
+	if _, err := r.Step(context.Background()); err == nil {
+		t.Fatal("sink error was not returned")
+	}
+	if len(jobs.delivered) != 0 || sink.writes != 1 {
+		t.Fatalf("failed write advanced cursor: %+v, writes %d", jobs.delivered, sink.writes)
+	}
+	r.Sink = &memSink{}
+	at = at.Add(11 * time.Minute)
+	if _, err := r.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.delivered) != 1 || jobs.delivered[0].Kind != "packet" {
+		t.Fatalf("written packet was not delivered: %+v", jobs.delivered)
+	}
+}
+
 func TestRunnerStepsDueJobs(t *testing.T) {
 	loc := time.UTC
 	at := time.Date(2026, 12, 21, 5, 0, 0, 0, loc)
@@ -67,6 +104,61 @@ func TestRunnerStepsDueJobs(t *testing.T) {
 	events, err = r.Step(context.Background())
 	if err != nil || len(events) != 0 {
 		t.Errorf("second step = %+v, %v", events, err)
+	}
+}
+
+func TestFileSinkReplayRepairsOnlyTornTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	sink, err := NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Write(Event{Seq: 7, Kind: "packet", Ref: "run-1", Line: `{"run":"run-1","state":"failed"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.f.Write([]byte(`{"seq":8,"kind":"packet"`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sink, err = NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	var got []Event
+	last, err := sink.Replay(func(e Event) error { got = append(got, e); return nil })
+	if err != nil || last != 7 || len(got) != 1 {
+		t.Fatalf("replay = seq %d, events %+v, %v", last, got, err)
+	}
+	if err := sink.Write(Event{Seq: 8, Kind: "run", Ref: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(b), "\n") != 2 || strings.Contains(string(b), `"kind":"packet"{"seq"`) {
+		t.Fatalf("repaired log = %q, %v", b, err)
+	}
+}
+
+func TestFileSinkReplayRejectsCorruptCompleteEvent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, []byte(`{"seq":1,"kind":"run"}`+"\n"+`{"seq":1,"kind":"run"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink, err := NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	if _, err := sink.Replay(nil); err == nil || !strings.Contains(err.Error(), "sequence") {
+		t.Fatalf("duplicate sequence was accepted: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"seq":1,"kind":"run"}`+"\n"+`not-json`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.Replay(nil); err == nil || !strings.Contains(err.Error(), "byte") {
+		t.Fatalf("corrupt event was accepted: %v", err)
 	}
 }
 

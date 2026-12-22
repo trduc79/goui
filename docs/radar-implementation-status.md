@@ -1,0 +1,173 @@
+# Radar implementation status and missing information
+
+Checked against [the Radar plan](plan-radar.md) and repository code on
+2026-12-22. This is a **code inventory**, not a claim that Radar works against
+the production remote session. The older [R1 notes](radar-notes.md) describe
+only the first implementation slice and are not a current completion report.
+`[x]` means the cited code exists, `[~]` means partial, and `[ ]` means no
+end-to-end implementation or verification was found. Do not mark the plan's
+real-environment "done when" criteria complete on unit-test evidence alone.
+
+## What is already in the repository
+
+- [x] R1: ADF failure walk, failure list, copy/dependency recipes, classifier,
+  redaction, SQL/SSIS recipes, Databricks CLI runner/recipes, and blob reads:
+  `internal/shellx/{why,adf_failures,copy,deps,classify,redact,sql_recipes,dbx,dbx_recipes,blob}.go`.
+- [x] R2 code path: gated lease preview, state-bound confirmation and
+  before/after lookup in `internal/shellx/blobfix.go`; remote CLI routing in
+  `cmd/goui/remote_shell.go`. **Not** a verified production lease fix.
+- [~] R3: graph and column graph, persistent store, cadences, holiday calendar,
+  state/as-known-then, commitments, timing, statistics, suggestions, and
+  `map.adf`, `map.observed`, `map.sql`, `map.pbi` recipes exist in
+  `internal/radar/` and `internal/shellx/`. The host API accepts ADF/observed
+  map rows in `internal/radar/api.go`.
+- [~] R4: fixed helper schedule, pause/resume/now, local `events.jsonl`,
+  feed/crawler scheduling primitives and fs/blob/SQL probe implementations in
+  `internal/shellx/radar/`, `internal/shellx/radarwatch.go` and
+  `internal/shellx/radarjobs.go`. Host incident/alert evaluation and notifications
+  exist in `internal/radar/`.
+- [~] R5/R6: a localhost Radar page with Today, Flow map, Timeline, Reports,
+  Review, Columns, Brief, Alerts and Warnings tabs; host API and a subset of
+  MCP tools in `cmd/goui/radar.{go,html,js}`, `internal/radar/api.go`,
+  `internal/mcp/radar.go`; project `radar-triage` and `radar-discover` skills.
+
+## Implementation gaps, in dependency order
+
+### 1. Establish R0 facts and permissions **before live integration**
+
+- [ ] Run the read-only, capped `scripts/radar-r0-facts.ps1` and
+  `scripts/radar-r0-followup.ps1` **in the authorized remote session**; record
+  only sanitized facts and gaps, not tokens, raw errors or data values. The
+  scripts sample factories; a sample depth/count is not a full inventory.
+- [ ] Enumerate in-scope subscriptions/factories, pipeline count and maximum
+  Execute Pipeline depth, folder/layer conventions, dependency-check patterns,
+  SSIS execution-id location and SSISDB access. Get 20-30 representative,
+  normalized failures **covering the six actual daily failure types**, plus
+  safe ADF input/output examples, to validate the walker, classifier and
+  resource extraction (`radar-notes.md` concerns 1-3, 7-9).
+- [ ] Verify Databricks CLI version, profiles, workspaces, login lifetime,
+  read permissions, UC availability and ADF-vs-scheduled jobs; Power BI token,
+  Build/Scanner/report-definition access; blob containers, lease role and
+  metrics format/cursors; real source timestamp and completeness semantics;
+  ETL repositories available for discovery. Do not infer access from code.
+- [ ] Collect the three pilot reports, owners, audiences, SLAs/commitments,
+  business time zone and holiday calendar from owners. Decide retention,
+  five-minute datasets and initial business groups. Keep environment-specific
+  names and sensitive settings out of this document.
+
+### 2. Finish the R1/R2 end-to-end paths
+
+- [ ] Make classifier `rules.json` selectable on the helper: `LoadRules` exists
+  in `internal/shellx/classify.go`, but the live recipe path uses the built-in
+  rules. Add reviewed real-failure fixtures; distinguish a recovered rerun by
+  run group where appropriate; resolve ForEach/Fail parents with definitions
+  when time-window heuristics are ambiguous.
+- [~] The helper watch now emits bounded, redacted failure packets with
+  read-only rule follow-ups (details in `radar-notes.md`). Still add mapped
+  SSIS output prefixes, upstream dependency status, robust real-environment
+  identifier extraction and host packet ingestion. Restart replay now restores
+  the helper-side cursor/sequence (see `radar-notes.md`).
+- [ ] Complete planned CLI/MCP surface (`adf_copy`, `dbx_run/runs`,
+  `ssis_errors`, `blob_show/leased`, `sql_dups`, confirmed lease fix), or
+  explicitly revise the plan to use the existing generic remote tools. Gate
+  any SQL duplicate detail/raw mode by approved helper configuration.
+- [ ] Verify six real failure types against the plan's **one command, <30 s,
+  <=1.5 KB link** criterion. Separately test a real stuck lease after
+  approval: preview, explicit confirmation, before/after and both audit logs.
+
+### 3. Complete and feed the Map (R3)
+
+- [ ] Wire harvest -> host ingest for all sources. The API accepts only `adf`
+  and `observed` map rows; the watch emits shortened `map` lines instead of
+  ingestible rows. Add Databricks harvester, incremental hashes/cursors,
+  schedules and run history with consistent dataset IDs. ADF ingest currently
+  treats every referenced dataset as an input, not distinct reads/writes
+  (`internal/radar/ingest.go`).
+- [ ] Finish pipeline tree: nested activities, `dependsOn` order, run-derived
+  dynamic calls, parameterized child instances, shared children and rolled-up
+  status. Complete PBI model tables/partitions/measures and table-level report
+  links; `map.pbi` currently connects SQL database -> model -> report and
+  workspace -> dashboard (`internal/shellx/pbimap.go`).
+- [ ] Connect existing column parsers (ADF/data flow, SQL, dbt, UC, DAX, report
+  definitions in `internal/radar/columns.go` and `report.go`) to authorized
+  harvest and persistent ingestion; add Snowflake `ACCESS_HISTORY` when
+  available. Verify column-to-visual walks with real metadata.
+- [ ] Populate update/run events with period, `t`, `seen`, `how`, `prec`, `n`
+  and probe evidence; implement period inference, agreement/quality checks,
+  restatement and compaction/retention. Connect state/commitment evaluation
+  to those events and versions as of T; prove report freshness, needed-by
+  propagation, normal/volume/runtime warnings and ETA against the three pilots.
+- [ ] Expose/configure the planned `goui radar config export|import`,
+  `map up|down`, `find`, `eta` CLI flows (today `cmd/goui/radar.go` only accepts
+  `serve`), and test config/version history, group scope and overrides against
+  actual graph edges.
+
+### 4. Close the unattended monitoring loop (R4)
+
+- [ ] Integrate crawler/feed state machines and `probes.json` into the running
+  watch. The current watch schedules five fixed jobs, uses UTC, and writes
+  local events; `Crawler`, `Feeds` and `RunProbes` are not called from
+  `StartRadarWatch`. Wire ADF/DBX/blob-metrics/PBI cursors, feed-first
+  short-circuit, per-period windows/settle checks, source budgets, jitter,
+  throttling, restatements, heartbeats, bootstrap and uncertain-gap backfill.
+- [ ] Implement/validate configured allowlisted probe targets and `probe-test`
+  on the remote. fs/blob/SQL probers exist, while s3/sftp/sharepoint/delta/
+  snowflake/feed execution, stability and completeness semantics need work;
+  `RunProbes` currently skips an unavailable prober. Obtain approvals before
+  network or production-count probes.
+- [~] The host now validates and acknowledges bounded batches at
+  `/api/radar/events`, with a durable per-source cursor, packet-to-incident
+  mapping and recovery handling. Still connect remote `events.jsonl` over a
+  sealed disktalk Radar stream to that endpoint, retaining and retrying
+  transfers until **Radar** (not only the disk collector) acknowledges the
+  sequence. Implement the approved idle-pull fallback and config delivery
+  if needed. The helper sequence and delivered-to-file cursor survive
+  restarts; the automatic handoff and partial-delivery retry do not yet exist.
+- [ ] Evaluate commitments every minute even **without a new failure**;
+  merge dependency symptoms, recovery and recurring incidents, report impact,
+  heartbeat-blind/missed/at-risk/landed alerts, quiet hours/holiday routing,
+  dedup and human-reviewed message drafts. Validate the R4 thresholds: packet
+  on host by 08:00, daily update detected <=10 min from actual arrival, and
+  over 10 working days exactly one missed alert <=15 min after due+grace with
+  no false miss for met commitments.
+
+### 5. Finish user-facing workflows (R5/R6)
+
+- [ ] Replace the dashboard's simplified transitive-node SVG with actual
+  edge-aware flow, pipeline ancestry/lens, model tables, badges and interactive
+  column trace. Finish per-group filters across pages, run/update Timeline,
+  Explorer/History, commitment editor/suggestions/on-time rates, alert bell and
+  historical issue/alert strip; validate accessibility and five working-day
+  dashboard-only morning check. Existing tabs are not proof of these behaviors.
+- [ ] Complete MCP `radar_incident` and planned triage/lease/probe-test tools;
+  `radar_today` currently reads the folder without a stale-data pull or
+  commitment states (`internal/mcp/radar.go`). Align MCP writes with the hub
+  writer/API, confirm drafts before sending, and keep AI proposals out of impact
+  until reviewed. Finish category runbooks and the discovery skill's
+  proposal/test/tune workflow; measure >=80% unchanged probe acceptance on
+  one approved real repository.
+
+## Decisions still needed from people / compliance
+
+The full questions and their owners are in [plan section 13](plan-radar.md#13-open-questions-owner-you-and-compliance-where-marked).
+Record decisions there or in a reviewed configuration change, not as guessed
+defaults. In particular:
+
+- **Permissions and unattended operation (13.1, 13.2, 13.7, 13.17, 13.20-23):**
+  scheduled/locked-session reads, lease-breaking scope, AI-visible redacted
+  metadata, automated alerts, Graph/HTTP/count probes, remote CLIs/accounts.
+- **Product and ownership (13.3-6, 13.8-9, 13.15-18):** rerun, report/SLA
+  ownership, runbook home, daily brief/channel, local vs hosted dashboard,
+  group/commitment stewardship and always-on availability.
+- **Source capability and policy (13.4, 13.10-14, 13.19, 13.24-25):**
+  PBI scanner/Build/definitions, Databricks identity and UC lineage, blob
+  metrics, time zone/holidays, five-minute scope, history retention, ETL repos,
+  Snowflake lineage.
+
+## Suggested next milestone
+
+First close R0 on one authorized factory and one pilot report, then build a
+single **failure -> full follow-up packet -> transported event -> host incident
+-> report impact** path. Measure time and bytes at the link, then expand to all
+six failure types and the remaining sources. Do not treat the dashboard or
+scheduled watch as production-ready before transport and live acceptance tests.

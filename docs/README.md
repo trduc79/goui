@@ -17,6 +17,7 @@
 | [plan-disktalk.md](plan-disktalk.md) | Plan for the bulk data path: large job results over the RDP-redirected drive (sealed chunks, drive worker with watchdog, host collector), phases D0-D4 and compliance questions |
 | [radar-notes.md](radar-notes.md) | Radar: what is implemented in this branch (R1 core: classifier, redaction, `adf.why`, `adf.copy`, `adf.failures`, SQL/SSIS triage recipes), the concerns, and what is next |
 | [plan-radar.md](plan-radar.md) | Plan for Radar: ADF failure triage tools (root-cause walk, Databricks, SSIS, copy, leases, dependency checks), the data map (lineage to Power BI, timings, SLAs), the helper-side watch, incidents and impact, the local web dashboard and the Claude layer |
+| [radar-implementation-status.md](radar-implementation-status.md) | Current Radar code inventory, implementation gaps, real-environment facts and decisions required before completion |
 
 
 The base project (UI Automation adapters for Slack, Teams, Windows App, mstsc,

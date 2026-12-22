@@ -29,6 +29,7 @@ type API struct {
 	token    string
 	mu       sync.Mutex
 	inc      *Incidents
+	ingest   *EventIngest
 	notifier notify.Notifier
 }
 
@@ -50,7 +51,12 @@ func NewAPI(dir, token string) (*API, error) {
 		st.Close()
 		return nil, err
 	}
-	return &API{store: st, token: token, inc: inc}, nil
+	ingest, err := LoadEventIngest(st)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	return &API{store: st, token: token, inc: inc, ingest: ingest}, nil
 }
 
 // Close releases the folder.
@@ -75,6 +81,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/warnings", a.listWarnings)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("POST /api/radar/triage", a.triage)
+	mux.HandleFunc("POST /api/radar/events", a.ingestEvents)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
 	mux.HandleFunc("GET /api/radar/suggestions", a.listSuggestions)

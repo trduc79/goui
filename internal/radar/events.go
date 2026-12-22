@@ -1,0 +1,256 @@
+package radar
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// WatchEvent is the helper's numbered, redacted events.jsonl record. The
+// helper package imports radar, so the host keeps the wire shape here.
+type WatchEvent struct {
+	Seq  int64     `json:"seq"`
+	At   time.Time `json:"at"`
+	Kind string    `json:"kind"`
+	Ref  string    `json:"ref,omitempty"`
+	Line string    `json:"line,omitempty"`
+}
+
+type watchPacket struct {
+	Run      string   `json:"run"`
+	Pipeline string   `json:"pipeline"`
+	State    string   `json:"state"`
+	Chain    []string `json:"chain"`
+	Category string   `json:"cat"`
+	Sig      string   `json:"sig"`
+	Message  string   `json:"msg"`
+	Out      string   `json:"out"`
+}
+
+type ingestCursor struct {
+	Source string `json:"source"`
+	Seq    int64  `json:"seq"`
+	Run    string `json:"run,omitempty"`
+	State  string `json:"state,omitempty"`
+}
+
+// EventIngest is the host's acknowledged position for each helper and the
+// latest state of every top-level run. Both are replayed from the host log.
+type EventIngest struct {
+	cursors map[string]int64
+	runs    map[string]string
+}
+
+func LoadEventIngest(st *Store) (*EventIngest, error) {
+	in := &EventIngest{cursors: map[string]int64{}, runs: map[string]string{}}
+	err := st.Replay("radar-ingest", func(line []byte) error {
+		var record ingestCursor
+		if err := json.Unmarshal(line, &record); err != nil {
+			return err
+		}
+		if record.Source == "" || record.Seq <= in.cursors[record.Source] {
+			return fmt.Errorf("radar-ingest: invalid source or sequence")
+		}
+		in.cursors[record.Source] = record.Seq
+		if record.Run != "" {
+			in.runs[record.Run] = record.State
+		}
+		return nil
+	})
+	return in, err
+}
+
+var radarSource = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func validWatchEvent(e WatchEvent) (watchPacket, error) {
+	if e.Seq <= 0 || e.At.IsZero() || len(e.Ref) > 128 || len(e.Line) > 1300 {
+		return watchPacket{}, fmt.Errorf("event %d: invalid sequence, time or size", e.Seq)
+	}
+	switch e.Kind {
+	case "packet":
+		var p watchPacket
+		if err := json.Unmarshal([]byte(e.Line), &p); err != nil {
+			return p, fmt.Errorf("event %d: packet: %w", e.Seq, err)
+		}
+		if e.Ref == "" || p.Run != e.Ref || p.Pipeline == "" ||
+			(p.State != "failed" && p.State != "recovered") {
+			return p, fmt.Errorf("event %d: invalid packet run or state", e.Seq)
+		}
+		return p, nil
+	case "recovered":
+		if e.Ref == "" {
+			return watchPacket{}, fmt.Errorf("event %d: recovered run is empty", e.Seq)
+		}
+	case "run", "map", "refresh", "late", "failure", "error":
+	default:
+		return watchPacket{}, fmt.Errorf("event %d: unknown kind %q", e.Seq, e.Kind)
+	}
+	return watchPacket{}, nil
+}
+
+func packetDataset(out string) string {
+	for _, field := range strings.Fields(out) {
+		if strings.HasPrefix(field, "sql:") || strings.HasPrefix(field, "blob:") ||
+			strings.HasPrefix(field, "delta:") {
+			return field
+		}
+	}
+	return ""
+}
+
+func (a *API) ingestEvents(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Source string       `json:"source"`
+		Events []WatchEvent `json:"events"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if !radarSource.MatchString(body.Source) || len(body.Events) == 0 || len(body.Events) > 100 {
+		fail(w, http.StatusBadRequest, "source must be a stable short id and events must contain 1..100 records")
+		return
+	}
+	packets := make([]watchPacket, len(body.Events))
+	var previous int64
+	for i, e := range body.Events {
+		if e.Seq <= previous {
+			fail(w, http.StatusBadRequest, "event sequence must increase within the batch")
+			return
+		}
+		p, err := validWatchEvent(e)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		packets[i], previous = p, e.Seq
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	accepted, ignored := 0, 0
+	for i, e := range body.Events {
+		if e.Seq <= a.ingest.cursors[body.Source] {
+			continue
+		}
+		if _, err := a.store.Append("radar-events", e.At, struct {
+			Source string `json:"source"`
+			WatchEvent
+		}{body.Source, e}); err != nil {
+			fail(w, http.StatusInternalServerError, "saving event %d: %v", e.Seq, err)
+			return
+		}
+		state := ""
+		run := ""
+		var notification watchNotification
+		var err error
+		switch e.Kind {
+		case "packet":
+			p := packets[i]
+			run, state = p.Run, p.State
+			notification, err = a.applyWatchPacket(p, e.At)
+			if err != nil {
+				fail(w, http.StatusInternalServerError, "applying packet %d: %v", e.Seq, err)
+				return
+			}
+		case "recovered":
+			run, state = e.Ref, "recovered"
+			if err := a.recoverRun(run, e.At); err != nil {
+				fail(w, http.StatusInternalServerError, "recovering run %d: %v", e.Seq, err)
+				return
+			}
+		default:
+			ignored++ // preserved in radar-events for later consumers
+		}
+		if _, err := a.store.Append("radar-ingest", e.At, ingestCursor{body.Source, e.Seq, run, state}); err != nil {
+			fail(w, http.StatusInternalServerError, "acknowledging event %d: %v", e.Seq, err)
+			return
+		}
+		a.ingest.cursors[body.Source] = e.Seq
+		if run != "" {
+			a.ingest.runs[run] = state
+		}
+		if !e.At.Before(time.Now().Add(-15 * time.Minute)) {
+			a.pushAlerts(notification.alerts, notification.commits, notification.previous, time.Now())
+		}
+		accepted++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"upto": a.ingest.cursors[body.Source], "accepted": accepted, "ignored": ignored})
+}
+
+type watchNotification struct {
+	alerts   []Alert
+	commits  []Commit
+	previous []Alert
+}
+
+func (a *API) applyWatchPacket(p watchPacket, at time.Time) (watchNotification, error) {
+	var cf CommitFile
+	if err := LoadConfig(filepath.Join(a.store.Dir(), "config", "commitments.json"), &cf); err != nil {
+		return watchNotification{}, err
+	}
+	sess, err := a.session()
+	if err != nil {
+		return watchNotification{}, err
+	}
+	current, err := LoadIncidents(a.store)
+	if err != nil {
+		return watchNotification{}, err
+	}
+	previous, err := LoadAlerts(a.store)
+	if err != nil {
+		return watchNotification{}, err
+	}
+	tg, err := LoadTriage(a.store, current, cf.Commitments, sess.Graph)
+	if err != nil {
+		return watchNotification{}, err
+	}
+	tg.Calendar = sess.Holidays
+	root := ""
+	if len(p.Chain) > 0 {
+		root = p.Chain[len(p.Chain)-1]
+	}
+	inc, alerts := tg.Apply(TriagePacket{Run: p.Run, Pipeline: p.Pipeline, At: at, Recovered: p.State == "recovered",
+		Category: p.Category, Sig: p.Sig, Root: root, Dataset: packetDataset(p.Out), Message: p.Message}, at, time.UTC)
+	if p.State == "recovered" && a.allRecovered(inc.Members, p.Run) {
+		inc.State = IncRecovered
+	}
+	if _, err := SaveIncident(a.store, at, inc); err != nil {
+		return watchNotification{}, err
+	}
+	a.inc.Put(inc)
+	if err := tg.SaveAlerts(a.store, at, alerts); err != nil {
+		return watchNotification{}, err
+	}
+	return watchNotification{alerts: alerts, commits: cf.Commitments, previous: previous}, nil
+}
+
+func (a *API) allRecovered(members []string, current string) bool {
+	for _, run := range members {
+		if run != current && a.ingest.runs[run] != "recovered" {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *API) recoverRun(run string, at time.Time) error {
+	for _, inc := range a.inc.List("") {
+		if !contains(inc.Members, run) || !a.allRecovered(inc.Members, run) {
+			continue
+		}
+		if inc.State != IncOpen && inc.State != IncAcked {
+			continue
+		}
+		inc.State = IncRecovered
+		inc.Last = at
+		if _, err := SaveIncident(a.store, at, inc); err != nil {
+			return err
+		}
+		a.inc.Put(inc)
+	}
+	return nil
+}

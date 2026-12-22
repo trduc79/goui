@@ -89,6 +89,7 @@ type whyWalker struct {
 	short   func(string) string
 	visited map[string]bool
 	steps   []ChainStep
+	leaves  map[int]whyActivity
 }
 
 // newWhyWalker makes a walk. short turns a run GUID into a short id; it may be nil.
@@ -99,7 +100,7 @@ func newWhyWalker(f whyFetcher, set *RuleSet, short func(string) string) *whyWal
 	if short == nil {
 		short = func(s string) string { return s }
 	}
-	return &whyWalker{f: f, set: set, short: short, visited: map[string]bool{}}
+	return &whyWalker{f: f, set: set, short: short, visited: map[string]bool{}, leaves: map[int]whyActivity{}}
 }
 
 // Walk follows a run and fills the steps.
@@ -331,6 +332,7 @@ func (w *whyWalker) leaf(a whyActivity) {
 	st.Runbook = cls.Runbook
 	in, out := extractResources(a)
 	st.In, st.Out = in.display(), out.display()
+	w.leaves[len(w.steps)] = a
 	w.steps = append(w.steps, st)
 }
 
