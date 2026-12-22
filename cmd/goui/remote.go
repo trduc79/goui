@@ -389,7 +389,7 @@ func cmdHelper(args []string) error {
 	var stopKey string
 	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the helper at once (a single key name, e.g. insert, esc, pause)")
 	fs.DurationVar(&taskTimeout, "task-timeout", 2*time.Minute, "longest one task may run; the billboard code is yellow while a task runs, and goes back to normal after this even if the task has not returned (0 = no limit)")
-	fs.DurationVar(&sessionTimeout, "session-timeout", 20*time.Second, "end a host session after this long with no traffic and no running command; a new host knock starts a new one (0 = never)")
+	fs.DurationVar(&sessionTimeout, "session-timeout", envDuration("GOUI_SESSION_TIMEOUT", 30*time.Second), "end a host session after this long with no traffic and no running command; a new host knock starts a new one (0 = never); env GOUI_SESSION_TIMEOUT, e.g. 45s")
 	fs.BoolVar(&keepFocus, "keep-focus", true, "keep the billboard the focused window so the host's typed frames arrive (set false to share focus)")
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
 	var dwell time.Duration
@@ -586,6 +586,22 @@ func cmdHelper(args []string) error {
 	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
 		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1}, exec, params, sessionTimeout)
+}
+
+// envDuration reads a duration such as "45s" or "2m" from the environment (the
+// .env next to goui.exe is loaded into it at start). An unset or unreadable
+// value gives def, so a typo cannot stop the helper from starting.
+func envDuration(name string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		fmt.Fprintf(os.Stderr, "goui: ignoring %s=%q (want a duration such as 45s); using %v\n", name, v, def)
+		return def
+	}
+	return d
 }
 
 // keepBillboardFocused retakes foreground for the billboard whenever another
