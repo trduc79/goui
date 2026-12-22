@@ -10,6 +10,10 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
+  # Load .env (if any) the same way the binary does at runtime, so tests and
+  # builds see GOUI_*/EDGEAI_* settings such as GOUI_PS_EXE.
+  . (Join-Path $PSScriptRoot 'scripts\Import-DotEnv.ps1')
+  Import-DotEnv (Join-Path $PSScriptRoot '.env')
   if ($SystemGo) {
     if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw "-SystemGo given but 'go' is not on PATH" }
   } else {
