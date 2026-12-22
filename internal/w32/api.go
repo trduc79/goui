@@ -899,3 +899,25 @@ func TopMost(hwnd uintptr, on bool) bool {
 	}
 	return SetWindowPos(hwnd, after, 0, 0, 0, 0, flags)
 }
+
+type lastInputInfo struct {
+	cbSize uint32
+	dwTime uint32
+}
+
+var (
+	procGetLastInputInfo = user32.NewProc("GetLastInputInfo")
+	procGetTickCount     = syscall.NewLazyDLL("kernel32.dll").NewProc("GetTickCount")
+)
+
+// IdleTime is how long ago the last mouse or keyboard input reached this
+// session (not the whole machine). It is 0 when it cannot be read, which makes
+// callers treat the session as busy.
+func IdleTime() time.Duration {
+	li := lastInputInfo{cbSize: uint32(unsafe.Sizeof(lastInputInfo{}))}
+	if r, _, _ := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&li))); r == 0 {
+		return 0
+	}
+	now, _, _ := procGetTickCount.Call()
+	return time.Duration(uint32(now)-li.dwTime) * time.Millisecond
+}

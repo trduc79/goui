@@ -45,6 +45,7 @@
 | `-shell-wait` | 15s | how long a call waits before it becomes a background job (a call can ask for up to 100s) |
 | `-shell-jobs`, `-shell-job-timeout`, `-shell-keep` | 2, 30m, 24h | jobs running at once, longest job, how long finished jobs are kept |
 | `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
+| `-focus-idle` | 5s | do not retake focus while the mouse or keyboard was used in the VM less than this ago (0 = retake at once) |
 | `-module`, `-quiet` | defaults | must equal the host's |
 | `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
 
