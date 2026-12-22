@@ -8,6 +8,15 @@ $cap = 3
 
 function Say($k, $v) { '{0}={1}' -f $k, $(if ($null -eq $v -or "$v" -eq '') { '-' } else { "$v" }) }
 
+# az's JSON, from the first '[' (a wrapper banner before it cannot break it).
+function AzJSON([string[]]$AzArgs) {
+  $text = (az @AzArgs 2>$null | Out-String)
+  $i = $text.IndexOf('[')
+  if ($i -lt 0) { $i = $text.IndexOf('{') }
+  if ($i -lt 0) { return @() }
+  return ($text.Substring($i) | ConvertFrom-Json)
+}
+
 # A message with no data values: numbers, GUIDs and quoted values go.
 function Norm($m) {
   if (-not $m) { return '' }
@@ -32,19 +41,14 @@ if ($az) {
   Say 'sub' (az account show --query name -o tsv 2>$null)
   $exts = az extension list --query "[].name" -o tsv 2>$null
   Say 'adf-ext' ($(if (@($exts) -contains 'datafactory') { 'yes' } else { 'no - run: az extension add --name datafactory' }))
-  # TSV lines, filtered: a wrapper banner before the output must not break it.
-  $raw = @(az datafactory list --query "[].resourceGroup + '/' + name" -o tsv 2>$null |
-    ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[^/\s]+/[^/\s]+$' })
-  Say 'factories' $raw.Count
-  if ($raw.Count -eq 0) {
-    $firstLine = az datafactory list -o tsv 2>$null | Where-Object { "$_".Trim() } | Select-Object -First 1
-    Say 'factories-hint' ((Norm "$firstLine") + ' (default subscription; try az account set -s <name>)')
+  $facs = @(AzJSON -AzArgs @('datafactory', 'list', '--query', '[].{rg:resourceGroup,name:name}'))
+  Say 'factories' $facs.Count
+  if ($facs.Count -eq 0) {
+    Say 'factories-hint' 'az datafactory list answered nothing (default subscription?)'
   }
   $first = $null
-  foreach ($fg in $raw | Select-Object -First $cap) {
-    $f = [pscustomobject]@{ rg = ($fg -split '/')[0]; name = ($fg -split '/')[1] }
-    $pipes = @(az datafactory pipeline list -g $f.rg --factory-name $f.name --query "[].name" -o tsv 2>$null |
-      ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[^/\s]+$' })
+  foreach ($f in $facs | Select-Object -First $cap) {
+    $pipes = @(AzJSON -AzArgs @('datafactory', 'pipeline', 'list', '-g', $f.rg, '--factory-name', $f.name, '--query', '[].name'))
     Say ("factory " + $f.name) ($pipes.Count.ToString() + " pipelines")
     if (-not $first) { $first = [pscustomobject]@{ rg = $f.rg; name = $f.name; pipes = $pipes } }
   }
@@ -56,7 +60,7 @@ if ($az) {
     $defs = @{}
     $ssis = 0
     $databricks = 0
-    $all = az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null | ConvertFrom-Json
+    $all = @(AzJSON -AzArgs @('datafactory', 'pipeline', 'list', '-g', $rg, '--factory-name', $df))
     foreach ($d in @($all)) {
       $kids = @()
       foreach ($a in @($d.properties.activities)) {
