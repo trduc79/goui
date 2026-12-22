@@ -34,6 +34,18 @@ func needPowerShell(t *testing.T) {
 	}
 }
 
+// psExe is the PowerShell under test: GOUI_PS_EXE when set, else the default.
+// Tests must never call "powershell.exe" directly, or they ignore the setting.
+func psExe(t *testing.T) string {
+	t.Helper()
+	needPowerShell(t)
+	exe, err := findPS("", false)
+	if err != nil {
+		t.Skip(err)
+	}
+	return exe
+}
+
 func TestPSTextTableJSON(t *testing.T) {
 	needPowerShell(t)
 	s, _ := newTestService(t, "ps", nil)
@@ -349,7 +361,7 @@ func TestProcessTreeIsKilled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	countPings := func() string {
-		out, _ := exec.Command("powershell.exe", "-NoProfile", "-Command",
+		out, _ := exec.Command(psExe(t), "-NoProfile", "-Command",
 			`(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | Measure-Object).Count`).Output()
 		return strings.TrimSpace(string(out))
 	}
@@ -375,8 +387,10 @@ func TestProcessTreeIsKilled(t *testing.T) {
 	// Any ping started by this test with "-n 60" must be gone.
 	if n := countPings(); n != "0" {
 		t.Errorf("%s ping process(es) from the cancelled script are still running", n)
-		_ = exec.Command("powershell.exe", "-NoProfile", "-Command",
-			`Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`).Run()
+		if exe, ferr := findPS("", false); ferr == nil {
+			_ = exec.Command(exe, "-NoProfile", "-Command",
+				`Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`).Run()
+		}
 	}
 }
 
@@ -393,9 +407,9 @@ func TestPSTempFilesAreRemoved(t *testing.T) {
 }
 
 func TestEncodeCommandRoundTrip(t *testing.T) {
-	needPowerShell(t)
+	exe := psExe(t)
 	script := `Write-Output "ünï ✓"`
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"+script)).Output()
+	out, err := exec.Command(exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"+script)).Output()
 	if err != nil || strings.TrimSpace(string(out)) != "ünï ✓" {
 		t.Errorf("encoded command: %q, %v", out, err)
 	}
