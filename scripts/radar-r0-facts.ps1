@@ -45,8 +45,8 @@ if ($az) {
 
   # Factories of the default subscription; when it has none, say what the
   # other visible subscriptions have (the ADF may live in another one).
-  $facs = @(JsonOf (az datafactory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null))
-  $facs = @($facs | Where-Object { $_ -and $_.rg })
+  $facs = @(JsonOf (az datafactory list --query "[].{rg:resourceGroup,name:name,id:id}" -o json 2>$null))
+  $facs = @($facs | Where-Object { $_ -and $_.name })
   Say 'factories' $facs.Count
   if ($facs.Count -eq 0) {
     foreach ($sn in az account list --query "[].name" -o tsv 2>$null | Where-Object { $_ } | Select-Object -First 3) {
@@ -57,9 +57,13 @@ if ($az) {
   }
   $first = $null
   foreach ($f in $facs | Select-Object -First $cap) {
-    $pipes = @(JsonOf (az datafactory pipeline list -g $f.rg --factory-name $f.name --query "[].name" -o json 2>$null))
+    # resourceGroup can be null in the list answer; the ARM id always has it.
+    $frg = $f.rg
+    if (-not $frg -and $f.id) { $frg = ($f.id -split '/')[4] }
+    if (-not $frg) { continue }
+    $pipes = @(JsonOf (az datafactory pipeline list -g $frg --factory-name $f.name --query "[].name" -o json 2>$null))
     Say ("factory " + $f.name) ($pipes.Count.ToString() + " pipelines")
-    if (-not $first) { $first = [pscustomobject]@{ rg = $f.rg; name = $f.name; pipes = $pipes } }
+    if (-not $first) { $first = [pscustomobject]@{ rg = $frg; name = $f.name; pipes = $pipes } }
   }
 
   if ($first) {
