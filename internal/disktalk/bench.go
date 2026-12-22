@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +86,9 @@ func (r BenchRate) MBps() float64 {
 // BenchReport is everything one run measured.
 type BenchReport struct {
 	Root  string
+	State string // the drive's state at the end (ok, slow, stalled, down)
+	KBps  int    // its last rate estimate
+	Stuck int    // abandoned workers
 	Stats []BenchStat
 	Rates []BenchRate
 	Notes []string
@@ -422,6 +427,8 @@ func RunBench(cfg BenchConfig) (BenchReport, error) {
 		"the drive is a redirector here; check on the host that G: is a local folder (not a network share)",
 	)
 	b.cleanup() // explicit, so its notes are in the returned report
+	hi := b.drive.Health.Info()
+	b.rep.State, b.rep.KBps, b.rep.Stuck = hi.State, int(hi.Rate/1024), hi.Stuck
 	return b.rep, nil
 }
 
@@ -507,4 +514,82 @@ func (r BenchReport) rateSize() int64 {
 		return 0
 	}
 	return r.Rates[0].Bytes
+}
+
+// shortStat renames an operation for the compact summary.
+func shortStat(s string) string {
+	switch {
+	case strings.HasPrefix(s, "create+close"):
+		return "create"
+	case strings.HasPrefix(s, "stat root"):
+		return "stat"
+	case strings.HasPrefix(s, "read 1 KB"):
+		return "read1K"
+	case strings.HasPrefix(s, "list 1000"):
+		return "ls1k"
+	case strings.HasPrefix(s, "list 10"):
+		return "ls10"
+	case strings.HasPrefix(s, "rename"):
+		return "ren"
+	case strings.HasPrefix(s, "delete"):
+		return "del"
+	}
+	s = strings.ReplaceAll(s, " MB", "M")
+	for a, b := range map[string]string{"write ": "w", "close ": "cl", "create ": "cr"} {
+		s = strings.ReplaceAll(s, a, b)
+	}
+	return s
+}
+
+// shortRate renames a throughput row for the compact summary.
+func shortRate(s string) string {
+	switch {
+	case strings.Contains(s, "write through"):
+		return "thr"
+	case strings.Contains(s, "files at once"):
+		return strings.Fields(s)[0] + "f"
+	case strings.Contains(s, "64 KB"):
+		return "64K"
+	case strings.Contains(s, "256 KB"):
+		return "256K"
+	case strings.Contains(s, "1024 KB"):
+		return "1M"
+	case strings.Contains(s, "4096 KB"):
+		return "4M"
+	}
+	return s
+}
+
+func msText(d time.Duration) string {
+	return strconv.FormatFloat(float64(d)/float64(time.Millisecond), 'f', 1, 64)
+}
+
+// Short is the compact summary, for a person who has to retype it into a chat:
+// the rates, one latency line and the drive's state, in a few lines.
+func (r BenchReport) Short() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "goui bench %s\n", filepath.Base(r.Root))
+	if len(r.Rates) > 0 {
+		var p []string
+		for _, x := range r.Rates {
+			p = append(p, fmt.Sprintf("%s=%.2f", shortRate(x.Name), x.MBps()))
+		}
+		fmt.Fprintf(&b, "rate MB/s: %s\n", strings.Join(p, " "))
+	}
+	var lat []string
+	for _, s := range r.Stats {
+		if s.N == 0 && s.Err == "" {
+			continue
+		}
+		if s.Err != "" {
+			lat = append(lat, shortStat(s.Name)+"=ERR")
+			continue
+		}
+		lat = append(lat, fmt.Sprintf("%s=%s/%s", shortStat(s.Name), msText(s.Median), msText(s.P95)))
+	}
+	if len(lat) > 0 {
+		fmt.Fprintf(&b, "lat ms med/p95: %s\n", strings.Join(lat, " "))
+	}
+	fmt.Fprintf(&b, "drive %s rate %d KB/s stuck %d\n", r.State, r.KBps, r.Stuck)
+	return b.String()
 }

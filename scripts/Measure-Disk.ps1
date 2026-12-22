@@ -18,7 +18,8 @@ param(
   [string]$Streams = '1,2,4',
   [switch]$Through,
   [switch]$Quick,
-  [switch]$Keep
+  [switch]$Keep,
+  [switch]$Full          # the whole table instead of the compact summary
 )
 $ErrorActionPreference = 'Stop'
 
@@ -90,6 +91,7 @@ if ($Quick) {
   $goArgs += @('-streams', $Streams, "-through=$thValue")
 }
 if ($Keep) { $goArgs += '-keep' }
+if (-not $Full) { $goArgs += '-short' }
 Say ''
 Say ("Measuring $Share with {0} MB per run (this can take a while on a slow drive)..." -f $SizeMB)
 $output = @()

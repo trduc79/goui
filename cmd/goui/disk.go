@@ -245,13 +245,14 @@ func cmdDisk(args []string) error {
 	var mb int64
 	var tries int
 	var streams string
-	var through, keep bool
+	var through, keep, short bool
 	if sub == "bench" {
 		fs.Int64Var(&mb, "mb", 64, "megabytes written per throughput run")
 		fs.IntVar(&tries, "tries", 20, "tries per latency measurement")
 		fs.StringVar(&streams, "streams", "1,2,4", "files written at once, comma separated")
 		fs.BoolVar(&through, "through", true, "also measure FILE_FLAG_WRITE_THROUGH")
 		fs.BoolVar(&keep, "keep", false, "keep the test folder on the share")
+		fs.BoolVar(&short, "short", false, "print a few compact lines (rates, latencies, drive state) instead of the table")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -276,7 +277,11 @@ func cmdDisk(args []string) error {
 		if err != nil {
 			return err
 		}
-		rep.Print(os.Stdout)
+		if short {
+			fmt.Print(rep.Short())
+		} else {
+			rep.Print(os.Stdout)
+		}
 		return nil
 	}
 	key, err := linkKey()
