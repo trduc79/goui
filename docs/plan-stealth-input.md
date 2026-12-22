@@ -1182,7 +1182,7 @@ Typer
 - [ ] first run of the ladder against a redeployed helper: mstsc (done 2026-12-23), then the Windows App (step 6)
 - [x] a ladder rung that brings the session to the front gives the user's window back and is skipped (13.5, "Guard"; branch `ladder-foreground-guard`, not pushed)
 - [ ] (!) whether `attach` stays in the automatic ladder order (decision 6)
-- [ ] find out why `sendtimeout` did not deliver a probe line in mstsc on 2026-12-23, though it answered a ping on 2026-12-22
+- [ ] find out why `sendtimeout` did not deliver a probe line in mstsc on 2026-12-23, though it answered a ping on 2026-12-22. Hypothesis from the code (not yet run): `sendtimeout` sends the keys with no focus messages around them (`postKeysChecked` wraps only `focus` and `attach`), so it works only while the client believes it has focus. On 2026-12-22 it ran right after `attach`, whose real `SetFocus` leaves the input window focused in mstsc's thread; on 2026-12-23 it ran right after `focus`, which posts `WM_KILLFOCUS` when it ends. To check, hands off, about 20 s: `goui remote probe-input -rows 12 -techniques sendtimeout` alone, then `-techniques attach,sendtimeout` (the guard gives the window back after `attach`). Not delivered, then delivered, confirms it; `sendtimeout` would then need the `WM_SETFOCUS` ... `WM_KILLFOCUS` wrap of `focus` to be a rung of its own
 
 Helper
 
