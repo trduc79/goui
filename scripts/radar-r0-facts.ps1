@@ -86,7 +86,8 @@ if ($az) {
     $hinted = @($names | Where-Object { $_ -match '(?i)ssis|dbx|databricks|master|extract|exec' } | Select-Object -First 10)
     $sample = @($hinted + @($names | Select-Object -First 10)) | Select-Object -Unique -First 10
     foreach ($p in $sample) {
-      $d = JsonOf (az datafactory pipeline show -g $rg --factory-name $df --name $p -o json 2>$null)
+      $rawShow = (az datafactory pipeline show -g $rg --factory-name $df --name $p -o json 2>$null | Out-String)
+      $d = JsonOf $rawShow
       $kids = @()
       $acts = @($d.properties.activities)
       if (-not $d.properties.activities) { $acts = @($d.activities) } # the show form may be flat
@@ -99,6 +100,9 @@ if ($az) {
       $defs[$p] = @($kids | Where-Object { $_ })
     }
     Say 'scanned' ($defs.Count.ToString() + ' pipeline definitions (sampled of ' + $names.Count + ')')
+    Say 'sample' (($sample | Select-Object -First 3) -join ',')
+    Say 'show-len' $rawShow.Length
+    Say 'show-head' (($rawShow -replace '\s+', ' ').Substring(0, [Math]::Min(90, ($rawShow -replace '\s+', ' ').Length)))
     $max = 0
     foreach ($p in $defs.Keys) {
       $cur, $n, $seen = $p, 1, @{}
