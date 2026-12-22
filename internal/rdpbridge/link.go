@@ -29,7 +29,7 @@ type Link struct {
 	sendMu  sync.Mutex // one outstanding Send at a time (stop-and-wait)
 	sendSeq uint32     // last acked outbound seq; guarded by sendMu
 
-	recvSeq uint32 // last in-order delivered seq; touched only by readLoop
+	recvSeq uint32            // last in-order delivered seq; touched only by readLoop
 	ahead   map[uint32][]byte // frames received past a gap, kept until it fills; readLoop only
 
 	lastAck   uint32 // highest ack seen; atomic

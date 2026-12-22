@@ -35,20 +35,20 @@ type Billboard struct {
 
 	hwnd uintptr
 
-	mu   sync.Mutex
-	bgra []byte // current frame as top-down 32bpp BGRA
-	cw   int
-	ch   int
-	code image.Image // last code rendered, kept so the colour can change
-	unfocused bool  // true while the billboard lacks keyboard focus
-	busy      bool  // true while the helper runs a task: the code is yellow
-	onStop    func() // button bar: set by SetButtons; nil means no bar
+	mu        sync.Mutex
+	bgra      []byte // current frame as top-down 32bpp BGRA
+	cw        int
+	ch        int
+	code      image.Image // last code rendered, kept so the colour can change
+	unfocused bool        // true while the billboard lacks keyboard focus
+	busy      bool        // true while the helper runs a task: the code is yellow
+	onStop    func()      // button bar: set by SetButtons; nil means no bar
 	onRestart func()
 	busyMax   time.Duration
 	busyTimer *time.Timer
 
-	flip       bool // alternates on each repaint tick: see wmTimer
-	menuLabel  string     // optional third button that opens a menu (SetMenuButton)
+	flip       bool   // alternates on each repaint tick: see wmTimer
+	menuLabel  string // optional third button that opens a menu (SetMenuButton)
 	menuItems  []MenuItem
 	menuOpen   bool
 	paintFails int  // paints whose bitmap copy failed or was cut short
@@ -155,12 +155,13 @@ func (bb *Billboard) menuButtonRect() rectStruct {
 	return rectStruct{336, top, 336 + 150, top + 32}
 }
 
-// menuItemRect is the rectangle of menu item i (client coords), in a row just
-// above the button bar.
+// menuItemRect is the rectangle of menu item i (client coords), in a column at
+// the top right of the board: an open menu must never cover the code.
 func (bb *Billboard) menuItemRect(i int) rectStruct {
-	top := int32(bb.h - ButtonBarHeight - 38)
-	left := int32(12 + i*122)
-	return rectStruct{left, top, left + 116, top + 32}
+	const w, h, gap = 116, 32, 4
+	top := int32(12 + i*(h+gap))
+	left := int32(bb.w) - 12 - w
+	return rectStruct{left, top, left + w, top + h}
 }
 
 // buttonRects returns the Stop and Restart button rectangles (client coords).
@@ -771,10 +772,10 @@ const (
 	wsExTopmost    = 0x00000008
 	wsExToolWindow = 0x00000080
 
-	wmDestroy = 0x0002
-	wmPaint   = 0x000F
-	wmClose   = 0x0010
-	wmChar    = 0x0102
+	wmDestroy    = 0x0002
+	wmPaint      = 0x000F
+	wmClose      = 0x0010
+	wmChar       = 0x0102
 	wmEraseBkgnd = 0x0014
 	wmTimer      = 0x0113
 
@@ -783,12 +784,12 @@ const (
 	swpNoActivate  = 0x0010
 	repaintTimerID = 1
 	repaintEvery   = 2000 // ms
-	wmLButtonUp = 0x0202
+	wmLButtonUp    = 0x0202
 
-	dtCenter     = 0x0001
-	dtVCenter    = 0x0004
-	dtSingleLine = 0x0020
-	dtNoPrefix   = 0x0800
+	dtCenter      = 0x0001
+	dtVCenter     = 0x0004
+	dtSingleLine  = 0x0020
+	dtNoPrefix    = 0x0800
 	dtEndEllipsis = 0x8000
 
 	swShow      = 5
