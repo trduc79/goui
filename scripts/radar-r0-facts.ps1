@@ -83,7 +83,7 @@ if ($az) {
     foreach ($d in @(JsonOf (az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null))) {
       $kids = @()
       $acts = @($d.properties.activities)
-      if ($acts.Count -eq 0) { $acts = @($d.activities) } # the list form may be flat
+      if (-not $d.properties.activities) { $acts = @($d.activities) } # the list form may be flat
       foreach ($a in $acts) {
         $types[$a.type] = 1 + $types[$a.type]
         if ($a.type -eq 'ExecutePipeline') { $kids += $a.typeProperties.pipeline.referenceName }
@@ -121,7 +121,7 @@ if ($az) {
       foreach ($x in @($acts) | Select-Object -First 2) {
         Say 'fail' ($x.t + ' ' + $x.c + ' ' + (Norm $x.m))
       }
-      if (@($acts).Count -eq 0) { Say 'fail' ('run ' + $r.p + ' (no failed activity in the window)') }
+      if (-not $acts) { Say 'fail' ('run ' + $r.p + ' (no failed activity in the window)') }
     }
 
     # Does the helper's az login reach Power BI? (yes/no, no token)
