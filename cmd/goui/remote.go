@@ -874,7 +874,7 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
 	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
 	inputMode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background first, foreground when it fails); env GOUI_REMOTE_INPUT")
-	technique := fs.String("technique", "focus", "background input delivery (with -input background and -direct): post, focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus) or sendtimeout")
+	technique := fs.String("technique", "focus", "background input delivery (with -input background and -direct): post, focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout or char (WM_CHAR, known negative)")
 	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
@@ -914,6 +914,8 @@ func cmdRemote(args []string) error {
 		rdpbridge.SetInputTechnique(rdpbridge.InputAttachFocus)
 	case "sendtimeout":
 		rdpbridge.SetInputTechnique(rdpbridge.InputSendTimeout)
+	case "char":
+		rdpbridge.SetInputTechnique(rdpbridge.InputChar)
 	default:
 		return fmt.Errorf("-technique must be post, focus, attach or sendtimeout, not %q", *technique)
 	}

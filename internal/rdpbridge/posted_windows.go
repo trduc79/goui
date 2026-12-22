@@ -40,6 +40,7 @@ const (
 	InputFocusMessages                       // WM_SETFOCUS before, WM_KILLFOCUS after
 	InputAttachFocus                         // AttachThreadInput + SetFocus around the post
 	InputSendTimeout                         // synchronous SendMessageTimeout
+	InputChar                                // WM_CHAR per rune (known not to reach RDP; regression row)
 )
 
 var inputTechnique atomic.Int32
@@ -105,6 +106,20 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error
 	}
 	defer cleanup()
 	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if CurrentInputTechnique() == InputChar {
+		for _, r := range text {
+			if r == '\r' {
+				continue
+			}
+			if !w32.PostMessage(hwnd, 0x0102 /* WM_CHAR */, uintptr(r), 0) {
+				return fmt.Errorf("PostMessage WM_CHAR failed for window %#x", hwnd)
+			}
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+		}
+		return nil
+	}
 	for _, r := range strings.ToLower(text) {
 		if r == '\r' {
 			continue
