@@ -3,7 +3,6 @@
 package rdpbridge
 
 import (
-	"context"
 	"image"
 
 	"goui/internal/w32"
