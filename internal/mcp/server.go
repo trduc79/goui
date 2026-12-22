@@ -481,6 +481,9 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 				"Windows App tools never answer verification prompts: when a credential/certificate prompt appears it is returned unanswered so you can ask the user to verify it. " +
 				"For the classic Remote Desktop Connection (mstsc.exe), use goui_remotedesktop_open to start or restore it, goui_remotedesktop_recent for the computer history, goui_remotedesktop_connect with a computer name or IP to start a session, and goui_remotedesktop_status for state and open sessions. " +
 				"Remote Desktop tools likewise never answer credential or certificate dialogs; they are returned unanswered in prompt. " +
+				"The goui_remote_* tools talk to a goui helper inside the remote session; it must run the same goui build as this machine. " +
+				"After goui changes here, or when a remote reply says the helper runs an older goui build or refuses a feature, call goui_remote_update (check), " +
+				"then, with the user's OK, goui_remote_update action=install: it updates the helper over the redirected drive, so do not ask the user to copy goui.exe into the session. " +
 				"For Azure Storage Explorer, use goui_storageexplorer_status, goui_storageexplorer_nodes, goui_storageexplorer_select_node, goui_storageexplorer_properties and goui_storageexplorer_blobs; these are read-focused UIA operations and never delete, upload or edit storage resources. " +
 				"goui_storageexplorer_open_container opens/reuses a container tab, goui_storageexplorer_filter_blobs and goui_storageexplorer_sort_blobs drive the prefix filter and Last Modified sort, and goui_storageexplorer_break_lease only checks availability unless confirm=true - ask the user before confirming. " +
 				"Call goui_input_modes (optionally with app) to see, for every app and command, whether it stays in the background, activates the app only briefly, or needs it in the foreground, before choosing. " +

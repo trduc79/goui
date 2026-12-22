@@ -66,6 +66,7 @@ type hubReply struct {
 	Input     string `json:"input,omitempty"`     // how the session types: foreground or background
 	Fallback  string `json:"fallback,omitempty"`  // auto: the connect step at which background failed
 	Technique string `json:"technique,omitempty"` // background: how the session's keys are posted
+	Helper    string `json:"helper,omitempty"`    // the helper's goui build, from its hello (helperUnreported: an older helper)
 }
 
 func hubSocketPath() string {
@@ -583,6 +584,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 		}
 		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
 		rep.Input, rep.Fallback, rep.Technique = sessionInputFields(sess)
+		rep.Helper = helperBuild(sess)
 		if err := checkHelperOffers(sess, req.Op); err != nil {
 			sess.Release()
 			h.abandonInput(req.Call)
@@ -944,8 +946,9 @@ func startHub() error {
 }
 
 // runViaHub sends one command to the hub (starting it if needed) and prints the
-// result the same way a direct run would.
-func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
+// result the same way a direct run would. helper, when set, receives the
+// helper's goui build as the hub reports it.
+func runViaHub(call remoteCall, req hubRequest, showStats bool, helper *string) error {
 	key, err := linkKey()
 	if err != nil {
 		return err
@@ -997,11 +1000,44 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 			how = "session reused"
 		}
 		fmt.Fprintf(os.Stderr, "goui: hub: %s%s, connect %.1fs, command %.1fs, queued %.1fs\n", how, inputNote(rep), float64(rep.ConnectMs)/1000, float64(rep.CallMs)/1000, float64(rep.QueuedMs)/1000)
+		if note := helperNote(rep.Helper, buildCommit()); note != "" {
+			fmt.Fprintf(os.Stderr, "goui: %s\n", note)
+		}
+	}
+	if helper != nil {
+		*helper = rep.Helper
 	}
 	if rep.Err != "" {
-		return errors.New(rep.Err)
+		// An older helper is a common cause of a refusal: say so in the error,
+		// which is the line a caller (the MCP tools) shows.
+		return withHelperNote(errors.New(rep.Err), helperNote(rep.Helper, buildCommit()))
 	}
 	return call.render(rep.Data, uintptr(rep.Session))
+}
+
+// helperUnreported is the hub's word for a helper whose hello carries no
+// build: one from before builds were reported, so older than this host.
+const helperUnreported = "unreported"
+
+// helperBuild is the goui build the session's helper reported in its hello.
+func helperBuild(s *rdpbridge.HostSession) string {
+	if b := s.HelperHello().Build; b != "" {
+		return b
+	}
+	return helperUnreported
+}
+
+// helperNote says that the helper runs another goui build than this one, and
+// how to update it; empty when the builds match or either is not known (an
+// older hub reports none; a build without version control is "unknown").
+func helperNote(helper, own string) string {
+	switch {
+	case helper == "" || helper == own || own == "unknown":
+		return ""
+	case helper == helperUnreported:
+		return "the helper runs an older goui build than this one (" + own + "); update it with goui remote update, or the goui_remote_update MCP tool"
+	}
+	return "the helper runs goui build " + helper + ", this goui is " + own + "; goui remote update (or the goui_remote_update MCP tool) installs this build there"
 }
 
 // inputNote says how a hub session types, for the status line: empty for an

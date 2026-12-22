@@ -31,6 +31,13 @@ round trips. A MessagePipe splits larger messages into chunks.
 `Hello`, `Exec`, `Result`, `Bye`, all binary. `Pack` deflates with a preset
 dictionary (flag byte says whether it was packed).
 
+`Hello` is op, version, caps (2 bytes), host, user and token, then the helper's
+goui **build** (its commit, as on the billboard) as the last string. The build
+is new: an older host ignores the bytes after the token, and a hello from an
+older helper simply has none (the hub reports it as `unreported`). The host
+compares it with its own build to say when the helper is out of date (see
+"Updating the helper" in operations.md).
+
 ### Compact requests (`argcodec.go`)
 Exec op byte `|0x80` marks a compact request. App/action/sub-command/flag/type
 names become one-byte table codes (tables are append-only; 0 = empty,

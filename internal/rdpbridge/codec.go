@@ -53,13 +53,16 @@ var errTruncated = errors.New("rdpbridge: truncated message")
 
 // Hello is the helper's opening message: who and where it is, which
 // carriers/capabilities it can offer, and a random session Token. Caps is a
-// bitset the caller defines.
+// bitset the caller defines. Build is the helper's goui build (its commit), so
+// the host can tell when the helper runs an older one; it is the last field on
+// the wire, and a helper from before it was added sends none.
 type Hello struct {
 	Host  string
 	User  string
 	Caps  uint16
 	Ver   uint8
 	Token string
+	Build string
 }
 
 // HelloAck is the host's reply. Echoing Token back - over the AEAD-encrypted
@@ -139,6 +142,11 @@ func (m Hello) Encode() []byte {
 	b = appendStr(b, m.Host)
 	b = appendStr(b, m.User)
 	b = appendStr(b, m.Token)
+	if m.Build != "" {
+		// Last, and only when set: an older host ignores the bytes after the
+		// token, and an older helper's hello still decodes.
+		b = appendStr(b, m.Build)
+	}
 	return b
 }
 
@@ -203,6 +211,9 @@ func DecodeHello(msg []byte) (Hello, error) {
 	h.Host = r.str()
 	h.User = r.str()
 	h.Token = r.str()
+	if r.err == nil && len(r.b) > 0 {
+		h.Build = r.str()
+	}
 	return h, r.err
 }
 

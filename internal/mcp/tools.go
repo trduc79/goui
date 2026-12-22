@@ -1632,5 +1632,6 @@ func tools(e *automation.Engine) []tool {
 	ts = append(ts, remoteShellTools()...)
 	ts = append(ts, radarTools()...)
 	ts = append(ts, remoteDiskTools()...)
+	ts = append(ts, remoteUpdateTool())
 	return ts
 }

@@ -827,7 +827,7 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 		return fmt.Errorf("%w (the upload chunks are kept in %s)", err, in)
 	}
 	cleanup()
-	fmt.Printf("uploaded %s (%v bytes) to %v\n", filepath.Base(src), m["bytes"], m["path"])
+	fmt.Printf("uploaded %s (%d bytes) to %s\n", filepath.Base(src), len(data), remotePath(fmt.Sprint(m["path"])))
 	if install == "" {
 		return nil
 	}

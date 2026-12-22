@@ -8,7 +8,8 @@ of work are done (step 3 in #88, with the goodbye fix in #87; step 4, the
 mode decided at connect, in #90; step 5, the helper's echo, in #91). Step 6,
 the technique ladder, is built (#92) and waits for its first run against a
 redeployed helper in the RDP session. The shell commands take `-input` since
-#93. Step 8, the read side, is built (#94): a locked workstation pauses, and
+#93. The helper is now redeployed from the host with `goui remote update`
+(MCP `goui_remote_update`; operations.md), no longer by hand. Step 8, the read side, is built (#94): a locked workstation pauses, and
 a minimized session is restored behind the user's windows; the lock and R4
 still need a run by hand. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
@@ -1083,7 +1084,7 @@ Helper
 
 - [x] case-insensitive lines and knock, `HelloCapLowerLines`
 - [x] idle-code echo of `xj` probe lines (step 5). Done in #91; the local live test passes
-- [ ] redeploy the helper in the RDP session so it echoes (by hand)
+- [ ] redeploy the helper in the RDP session so it echoes (`goui remote update`, MCP `goui_remote_update`)
 - [x] send the probe at connect and act on the result (step 4 of the connect table; step 6). Built in #92
 - [ ] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7)
 

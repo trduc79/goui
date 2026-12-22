@@ -67,6 +67,12 @@ type shellCLI struct {
 	diskDir  string // disk put: the share on this machine
 	ns       string // disk put: the helper namespace folder
 	install  string // disk put: goui or plugin:<name>
+
+	// goui remote update
+	check  bool          // only compare the helper's build with this goui's
+	force  bool          // install even when the helper runs that build
+	target string        // goui or plugin:<name>
+	upWait time.Duration // how long the restarted helper may take to answer
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.
@@ -504,10 +510,18 @@ func cmdRemoteShell(sub string, args []string) error {
 	if sub == "job" {
 		fs.StringVar(&cli.diskRecv, "disk-recv", "", "where received results are kept, for job wait (default %LOCALAPPDATA%\\goui\\disk\\recv)")
 	}
+	if sub == "disk" || sub == "update" {
+		fs.StringVar(&cli.diskDir, "disk-dir", os.Getenv("GOUI_DISK_DIR"), "the shared folder on this machine (disk put, update); env GOUI_DISK_DIR")
+		fs.StringVar(&cli.ns, "ns", "", "disk put, update: the helper namespace folder (8 hex) when the share holds more than one")
+	}
 	if sub == "disk" {
-		fs.StringVar(&cli.diskDir, "disk-dir", os.Getenv("GOUI_DISK_DIR"), "the shared folder on this machine (disk put); env GOUI_DISK_DIR")
-		fs.StringVar(&cli.ns, "ns", "", "disk put: the helper namespace folder (8 hex) when the share holds more than one")
 		fs.StringVar(&cli.install, "install", "", "disk put: install the upload as goui or plugin:<name> (the helper needs -disk-update)")
+	}
+	if sub == "update" {
+		fs.BoolVar(&cli.check, "check", false, "only show the helper's goui build next to this goui's; install nothing")
+		fs.BoolVar(&cli.force, "force", false, "install even when the helper already runs that build")
+		fs.StringVar(&cli.target, "target", "goui", "what to replace: goui (the helper itself) or plugin:<name>")
+		fs.DurationVar(&cli.upWait, "restart-wait", 2*time.Minute, "how long the restarted helper may take to answer on the new build")
 	}
 	if sub == "job" {
 		fs.Func("where", "keep rows where column=value, column!=value, column~text, column>n or column<n; repeatable", func(v string) error {
@@ -583,6 +597,9 @@ func cmdRemoteShell(sub string, args []string) error {
 			return errors.New("usage: goui remote job [options] wait <id>  (options before wait)")
 		}
 		return waitJob(fs.Args()[1], cli, c)
+	}
+	if sub == "update" {
+		return remoteUpdate(fs.Args(), cli, c)
 	}
 	if sub == "disk" && len(fs.Args()) > 0 && fs.Args()[0] == "put" {
 		return putUpload(fs.Args()[1:], cli, c)

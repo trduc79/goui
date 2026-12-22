@@ -628,7 +628,7 @@ func cmdHelper(args []string) error {
 		caps |= rdpbridge.HelloCapDisk
 	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
-		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1}, exec, params, sessionTimeout)
+		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1, Build: buildCommit()}, exec, params, sessionTimeout)
 }
 
 // envBool reports whether the environment variable is set to a true value
@@ -759,7 +759,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|paste> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|paste|update> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -768,7 +768,7 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" {
+	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {
@@ -958,6 +958,7 @@ type remoteConn struct {
 	timeout           time.Duration
 	typeDelay         time.Duration
 	input             rdpbridge.HostOptions
+	helper            *string // when set, receives the helper's goui build (helperBuild)
 }
 
 // hubInputFields are the input settings of a hub request. Posted is still set
@@ -976,7 +977,7 @@ func executeRemote(call remoteCall, c remoteConn) error {
 			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
 			Resistance: c.resistance, Input: input, Posted: posted, Strict: rdpbridge.StrictEnabled(),
 			Technique: technique, TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
-		}, c.showStats)
+		}, c.showStats, c.helper)
 	}
 	if rdpbridge.IsStreamOp(call.op) {
 		return errors.New("-stream needs the hub (it forwards stdin to the running command); do not use -direct")
@@ -1018,18 +1019,33 @@ func executeRemote(call remoteCall, c remoteConn) error {
 		return err
 	}
 	defer sess.Close()
+	note := helperNote(helperBuild(sess), buildCommit())
 	if c.showStats {
 		input, fallback, technique := sessionInputFields(sess)
 		fmt.Fprintf(os.Stderr, "goui: connected%s\n", inputNote(hubReply{Input: input, Fallback: fallback, Technique: technique}))
+		if note != "" {
+			fmt.Fprintf(os.Stderr, "goui: %s\n", note)
+		}
+	}
+	if c.helper != nil {
+		*c.helper = helperBuild(sess)
 	}
 	if err := checkHelperOffers(sess, call.op); err != nil {
-		return err
+		return withHelperNote(err, note)
 	}
 	res, err := callOK(ctx, sess, call.op, call.arg)
 	if err != nil {
-		return err
+		return withHelperNote(err, note)
 	}
 	return call.render(res, session)
+}
+
+// withHelperNote adds the helper-build note to an error, as runViaHub does.
+func withHelperNote(err error, note string) error {
+	if note == "" {
+		return err
+	}
+	return fmt.Errorf("%w (%s)", err, note)
 }
 
 // callRemoteData sends one planned call and returns the helper's reply instead of
