@@ -1420,6 +1420,7 @@ func tools(e *automation.Engine) []tool {
 				"key":        desc(pStr, `Key chord, e.g. "Enter", "Control+A", "Alt+F4".`),
 				"chord":      desc(pStr, "Alias for key."),
 				"foreground": desc(pBool, "Use foreground SendInput through the queue."),
+				"confirm":    desc(pBool, "Allow a chord that closes the window (Alt+F4)."),
 			})),
 			run: func(a args) (any, error) {
 				chord := a.str("key")
@@ -1428,6 +1429,9 @@ func tools(e *automation.Engine) []tool {
 				}
 				if chord == "" {
 					return nil, errors.New("key (or chord) is required")
+				}
+				if closesWindow(chord) && !a.boolean("confirm") {
+					return nil, fmt.Errorf("%s closes the window: pass confirm=true only if that is really wanted", chord)
 				}
 				win, cq, err := resolveActionWindow(e, a)
 				if err != nil {
