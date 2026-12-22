@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+// TestRemotePath: a path from the helper keeps its user's name out too.
+func TestRemotePath(t *testing.T) {
+	for in, want := range map[string]string{
+		`C:\Users\someone\goui\shell\disk\uploads\ab\goui.exe`: `~\goui\shell\disk\uploads\ab\goui.exe`,
+		`c:\users\Some One\x`:      `~\x`,
+		`D:\data\uploads\goui.exe`: `D:\data\uploads\goui.exe`,
+		`\\server\share\Users\x`:   `\\server\share\Users\x`,
+	} {
+		if got := remotePath(in); got != want {
+			t.Errorf("remotePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestShortPath(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	if home == "" {
