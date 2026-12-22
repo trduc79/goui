@@ -248,11 +248,16 @@ func (w *Watch) Resume(at time.Time) {
 }
 
 // Now makes every job due at once (the host's "radar now") and returns them.
+// It works while paused: it is an explicit action, not a scheduled tick.
 func (w *Watch) Now(at time.Time) []string {
 	for j := range w.next {
 		w.next[j] = at
 	}
-	return w.Tick(at)
+	paused := w.paused
+	w.paused = false
+	due := w.Tick(at)
+	w.paused = paused
+	return due
 }
 
 // Tick returns the jobs that are due at at, in order, and schedules the next run

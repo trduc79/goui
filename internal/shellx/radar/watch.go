@@ -46,9 +46,19 @@ type Runner struct {
 // errors of the jobs and of the sink are joined, so one report keeps them all.
 func (r *Runner) Step(ctx context.Context) ([]Event, error) {
 	at := r.Now()
+	return r.runJobs(ctx, at, r.Watch.Tick(at))
+}
+
+// ForceNow forces every job once (the host's "radar now") and runs it.
+func (r *Runner) ForceNow(ctx context.Context) ([]Event, error) {
+	at := r.Now()
+	return r.runJobs(ctx, at, r.Watch.Now(at))
+}
+
+func (r *Runner) runJobs(ctx context.Context, at time.Time, due []string) ([]Event, error) {
 	var out []Event
 	var errs []error
-	for _, job := range r.Watch.Tick(at) {
+	for _, job := range due {
 		results, err := r.Jobs.Run(ctx, job)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", job, err))
