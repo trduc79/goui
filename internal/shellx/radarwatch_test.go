@@ -204,6 +204,23 @@ func TestRadarWatchFileProbePersistsAndReplaysUpdate(t *testing.T) {
 		return rw
 	}
 	rw := open()
+	s.SetRadarProbeTest(rw)
+	testProbe := func(complete bool) {
+		t.Helper()
+		out, err := s.Recipe(context.Background(), recipeArg(t, "radar.probe-test", "orders"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, observations := rows(t, out)
+		if len(observations) != 1 || observations[0][3] != complete ||
+			strings.Contains(strings.Join([]string{observations[0][0].(string), observations[0][1].(string)}, " "), name) {
+			t.Fatalf("probe-test = %+v, want complete=%v and no filename", observations, complete)
+		}
+	}
+	testProbe(false)
+	if _, err := s.Recipe(context.Background(), recipeArg(t, "radar.probe-test", "missing")); err == nil {
+		t.Fatal("unknown probe was accepted")
+	}
 	if next := rw.Runner.Watch.NextRun(radar.JobProbes); next.IsZero() {
 		t.Fatal("configured probe job was not scheduled")
 	}
@@ -214,6 +231,7 @@ func TestRadarWatchFileProbePersistsAndReplaysUpdate(t *testing.T) {
 	if err := os.WriteFile(path+".done", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testProbe(true)
 	got, err := jobs.Run(context.Background(), radar.JobProbes)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("complete file did not produce update: %+v, %v", got, err)

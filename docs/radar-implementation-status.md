@@ -117,7 +117,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   short-circuit, per-period windows/settle checks, source budgets, jitter,
   throttling, restatements, heartbeats, bootstrap and uncertain-gap backfill.
 - [~] The watch validates configured fs aliases and rejects unsupported probe
-  types/period rules at startup. Add `probe-test` on the remote, expand
+  types/period rules at startup. `goui remote radar probe-test <id>` reads an
+  approved probe without emitting an update, returning bounded, opaque
+  observations; it requires a running watch. Expand
   fs/blob/SQL integration; s3/sftp/sharepoint/delta/
   snowflake/feed execution, stability and completeness semantics need work;
   `RunProbes` now explicitly rejects an unavailable prober. Obtain approvals before

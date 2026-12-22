@@ -200,6 +200,14 @@ path, not approval for unattended reads: non-filesystem sources, feed-first
 short-circuiting, per-period scheduling, volume semantics, source budgets,
 quality checks and real arrival-lag measurement remain open.
 
+`goui remote radar probe-test <id>` is a manual read-only diagnostic for one
+probe from the running helper watch's approved `probes.json`. It reports up to
+50 observations with opaque object IDs, arrival times, sizes and completeness
+without sending update events or changing probe deduplication state. Unknown
+IDs, missing watches/catalogues and unsupported probers fail explicitly.
+Only the currently enabled fs probe type is supported; this is not approval
+to run network probes or proof of a real source's timestamp semantics.
+
 An operator can also opt into `radar.json` `"heartbeat":true`. The helper
 emits a payload-free heartbeat every minute through the same durable event
 transport; the hub acknowledges it and exposes each source's last event time

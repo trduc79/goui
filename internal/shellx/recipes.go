@@ -199,6 +199,8 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}, sinceParam()}, run: blobLS},
 		{Name: "radar.control", Doc: "pause, resume or force the running Radar watch once: radar.control <pause|resume|now>",
 			Params: []recipeParam{{Name: "op", Kind: "enum", Values: []string{"pause", "resume", "now"}, Positional: true, Required: true}}, run: radarControl},
+		{Name: "radar.probe-test", Doc: "read-only test of an approved probe in the running Radar watch: radar.probe-test <id>",
+			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}}, run: radarProbeTest},
 		{Name: "fix.lease", Doc: "break a stuck blob lease (a WRITE: preview first, then confirm=<token>): fix.lease <account/container/path> [confirm]",
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "confirm", Kind: "token"}}, run: fixLease},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,

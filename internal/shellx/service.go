@@ -143,9 +143,10 @@ type Service struct {
 	azLoc   azLocator
 	dbxExec dbxExec // tests replace the Databricks CLI
 
-	radarMu  sync.Mutex
-	radarCtl chan<- RadarControl // the running watch's control channel
-	rules    *RuleSet
+	radarMu    sync.Mutex
+	radarCtl   chan<- RadarControl // the running watch's control channel
+	radarProbe *RadarWatch
+	rules      *RuleSet
 }
 
 // New validates cfg, fills in defaults and opens the state folder.

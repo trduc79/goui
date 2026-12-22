@@ -160,6 +160,8 @@ func runRadarWatch(ctx context.Context, s *shellx.Service, radarJSON, eventsPath
 		return err
 	}
 	defer rw.Close()
+	s.SetRadarProbeTest(rw)
+	defer s.SetRadarProbeTest(nil)
 	if diskHelper != nil {
 		sender := &radarDiskSender{helper: diskHelper, watch: rw}
 		sendCtx, cancel := context.WithCancel(ctx)
