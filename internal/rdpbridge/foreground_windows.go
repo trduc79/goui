@@ -5,6 +5,7 @@ package rdpbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -374,7 +375,62 @@ func (f *ForegroundTyper) clickCode() error {
 	margin := box.Dx() / 8
 	x := rect.Left + int32(box.Min.X-margin/2)
 	y := rect.Top + int32(box.Min.Y+box.Dy()/2)
+	if err := f.checkClickTarget(x, y); err != nil {
+		return err
+	}
 	return w32.MouseClick(x, y, "left", false)
+}
+
+// ErrClickOutsideSession is returned when the point the host would click is not
+// inside the session's screen area (for example the window moved or was resized
+// since the code was last seen, as it does when the client reconnects). The
+// click is refused, so it cannot hit the title bar's close button or another
+// window, and nothing is typed.
+var ErrClickOutsideSession = errors.New("rdpbridge: the code's position is no longer inside the remote session window " +
+	"(it moved, resized or is covered); nothing was clicked or typed")
+
+// pointInClient reports whether (x, y) lies inside client, with a margin of
+// inset pixels kept clear of its edges.
+func pointInClient(x, y int32, client w32.RECT, inset int32) bool {
+	return x >= client.Left+inset && x < client.Right-inset &&
+		y >= client.Top+inset && y < client.Bottom-inset
+}
+
+// checkClickTarget refuses a click that would not land in the session's client
+// area: not on the title bar, the connection bar or the caption buttons, and not
+// on another window that covers the session.
+func (f *ForegroundTyper) checkClickTarget(x, y int32) error {
+	if !w32.IsWindowVisible(f.Session) || w32.IsIconic(f.Session) {
+		return fmt.Errorf("%w (the session window is hidden or minimized)", ErrClickOutsideSession)
+	}
+	cr, err := w32.GetClientRect(f.Session)
+	if err != nil {
+		return err
+	}
+	tl, err := w32.ClientToScreen(f.Session, w32.POINT{})
+	if err != nil {
+		return err
+	}
+	client := w32.RECT{Left: tl.X, Top: tl.Y, Right: tl.X + cr.Width(), Bottom: tl.Y + cr.Height()}
+	if !pointInClient(x, y, client, 4) {
+		return fmt.Errorf("%w (point %d,%d is outside the client area %d,%d-%d,%d)",
+			ErrClickOutsideSession, x, y, client.Left, client.Top, client.Right, client.Bottom)
+	}
+	// The window under the point must be the session's. Hit-testing can find no
+	// window at all over a remote-desktop surface; then the session must at least
+	// be the foreground window, since Bring made it so before the click.
+	hit := w32.WindowFromPoint(w32.POINT{X: x, Y: y})
+	session := w32.RootWindow(f.Session)
+	switch {
+	case hit != 0 && w32.RootWindow(hit) != session:
+		root := w32.RootWindow(hit)
+		return fmt.Errorf("%w (point %d,%d belongs to window %#x %q, not the session %#x)",
+			ErrClickOutsideSession, x, y, root, w32.WindowCaption(root), session)
+	case hit == 0 && !w32.IsForegroundWindow(session):
+		return fmt.Errorf("%w (no window found at %d,%d and the session %#x is not the foreground window)",
+			ErrClickOutsideSession, x, y, session)
+	}
+	return nil
 }
 
 // TypeLine brings the session forward if needed, clicks the code so the remote
