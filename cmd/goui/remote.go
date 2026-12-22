@@ -574,6 +574,8 @@ func cmdHelper(args []string) error {
 			}()
 		}
 	}
+	bb.SetVersion(buildCommit()) // the version number rarely changes; the commit says which build
+	rdpbridge.Logf("helper: goui %s (%s)", version, buildCommit())
 	// Stop and Restart buttons on the billboard, for when the helper must be
 	// controlled from inside the session.
 	bb.SetButtons(func() {
