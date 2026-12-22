@@ -1,6 +1,7 @@
 package disktalk
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -100,6 +101,7 @@ type Config struct {
 	Raw         bool          // -disk-raw: exports are not redacted
 	Update      bool          // -disk-update: accept host uploads, and install them
 	UploadDir   string        // where a pulled upload is staged (state/disk/uploads)
+	UploadTotal int64         // all staged uploads together (1 GB)
 	// Install replaces a target (goui, plugin:<name>) with a verified upload and
 	// says what it did. Nil: installing is refused.
 	Install func(target, path string) (string, error)
@@ -149,6 +151,9 @@ func (c *Config) fill() {
 	}
 	if c.UploadDir == "" {
 		c.UploadDir = join(c.StateDir, "disk", "uploads")
+	}
+	if c.UploadTotal <= 0 {
+		c.UploadTotal = 1 << 30
 	}
 	if c.Window <= 0 {
 		c.Window = 512 << 20
@@ -1152,7 +1157,22 @@ func (h *Helper) applyAck(a ackFile) {
 
 // ---- host uploads (Phase D4) ----
 
-// uploadName keeps a host-given file name plain: no path, no leading dot.
+// uploadMeta is written next to a verified upload. install trusts only it: a
+// part file left by an interrupted pull is never installed.
+type uploadMeta struct {
+	Name  string `json:"name"`
+	SHA   string `json:"sha256"`
+	Bytes int64  `json:"bytes"`
+}
+
+const uploadMetaName = "upload.json"
+
+// maxUploadChunks bounds the reads one pull can cost (UploadMax in 1 MB chunks,
+// plus one short chunk).
+const maxUploadChunks = UploadMax/UploadChunk + 1
+
+// uploadName keeps a host-given file name plain: no path, no leading dot, no
+// reserved device name.
 func uploadName(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -1168,13 +1188,43 @@ func uploadName(s string) string {
 	if len(n) > 100 {
 		n = n[len(n)-100:]
 	}
+	base, _, _ := strings.Cut(strings.ToUpper(n), ".")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		n = "_" + n
+	}
 	return n
+}
+
+// pruneUploads removes upload folders older than Keep and returns the bytes in
+// the rest, so a host cannot fill the remote's disk with uploads.
+func (h *Helper) pruneUploads() int64 {
+	var total int64
+	cutoff := h.cfg.Now().Add(-h.cfg.Keep)
+	ents, _ := os.ReadDir(h.cfg.UploadDir)
+	for _, e := range ents {
+		p := join(h.cfg.UploadDir, e.Name())
+		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(p)
+			continue
+		}
+		_ = filepath.WalkDir(p, func(_ string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if fi, e := d.Info(); e == nil {
+					total += fi.Size()
+				}
+			}
+			return nil
+		})
+	}
+	return total
 }
 
 // pull reads a host upload (sealed chunks in in\, read by known name) into a
 // local file and checks its sha256. It needs -disk-update: the disk path alone
 // must never mean that code arrives on this machine.
-func (h *Helper) pull(req shellreq.DiskReq) ([]byte, error) {
+func (h *Helper) pull(ctx context.Context, req shellreq.DiskReq) ([]byte, error) {
 	if !h.cfg.Update {
 		return nil, errors.New("disk pull: uploads are off; start the helper with -disk-update to allow them")
 	}
@@ -1186,10 +1236,20 @@ func (h *Helper) pull(req shellreq.DiskReq) ([]byte, error) {
 	if err != nil || len(want) != sha256.Size {
 		return nil, errors.New("disk pull: sha256 must be 64 hex digits")
 	}
+	if used := h.pruneUploads(); used > h.cfg.UploadTotal {
+		return nil, fmt.Errorf("disk pull: the upload area holds %d MB (limit %d MB); old uploads are removed after %v", used>>20, h.cfg.UploadTotal>>20, h.cfg.Keep)
+	}
 	dir := join(h.cfg.UploadDir, XIDString(uid))
+	_ = os.RemoveAll(dir) // an earlier try of this uid
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	done := false
+	defer func() {
+		if !done {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	tmp, err := os.CreateTemp(dir, "part-*")
 	if err != nil {
 		return nil, err
@@ -1203,6 +1263,14 @@ func (h *Helper) pull(req shellreq.DiskReq) ([]byte, error) {
 	sum := sha256.New()
 	var total int64
 	for idx := uint32(0); ; idx++ {
+		if err := ctx.Err(); err != nil {
+			tmp.Close()
+			return nil, err
+		}
+		if idx >= maxUploadChunks {
+			tmp.Close()
+			return nil, fmt.Errorf("disk pull: more than %d chunks", maxUploadChunks)
+		}
 		b, err := h.drive.ReadSmall(join(h.inDir, UploadName(uid, idx)), UploadChunk+1024)
 		if err != nil {
 			if IsPathNotFound(err) {
@@ -1216,9 +1284,9 @@ func (h *Helper) pull(req shellreq.DiskReq) ([]byte, error) {
 			tmp.Close()
 			return nil, fmt.Errorf("upload chunk %d: %w", idx, err)
 		}
-		if hdr.Kind != KindUpload || hdr.Index != idx || len(pt) > UploadChunk {
+		if hdr.Kind != KindUpload || hdr.Index != idx || len(pt) == 0 || len(pt) > UploadChunk {
 			tmp.Close()
-			return nil, fmt.Errorf("upload chunk %d: bad header", idx)
+			return nil, fmt.Errorf("upload chunk %d: bad header or size", idx)
 		}
 		total += int64(len(pt))
 		if total > UploadMax {
@@ -1246,11 +1314,19 @@ func (h *Helper) pull(req shellreq.DiskReq) ([]byte, error) {
 		return nil, err
 	}
 	tmpName = "" // renamed: the deferred remove must not touch it
+	meta, _ := json.Marshal(uploadMeta{Name: filepath.Base(final), SHA: req.SHA, Bytes: total})
+	if err := os.WriteFile(join(dir, uploadMetaName+".tmp"), meta, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(join(dir, uploadMetaName+".tmp"), join(dir, uploadMetaName)); err != nil {
+		return nil, err
+	}
+	done = true
 	h.cfg.Audit("disk.upload", map[string]any{"uid": XIDString(uid), "name": filepath.Base(final), "bytes": total, "sha256": req.SHA})
 	return marshalJSON(map[string]any{"uid": XIDString(uid), "path": final, "bytes": total, "sha256": req.SHA})
 }
 
-// install hands a staged upload to the helper's install function (goui itself
+// install hands a verified upload to the helper's install function (goui itself
 // or a plugin executable). It needs -disk-update like pull.
 func (h *Helper) install(req shellreq.DiskReq) ([]byte, error) {
 	if !h.cfg.Update {
@@ -1261,22 +1337,22 @@ func (h *Helper) install(req shellreq.DiskReq) ([]byte, error) {
 		return nil, fmt.Errorf("disk install: %w", err)
 	}
 	dir := join(h.cfg.UploadDir, XIDString(uid))
-	ents, err := os.ReadDir(dir) // the local disk, not the shared folder
+	b, err := os.ReadFile(join(dir, uploadMetaName))
 	if err != nil {
-		return nil, fmt.Errorf("disk install: nothing was uploaded as %s", req.UID)
+		return nil, fmt.Errorf("disk install: nothing verified was uploaded as %s", req.UID)
 	}
-	path := ""
-	for _, e := range ents {
-		if e.IsDir() {
-			continue
-		}
-		if path != "" {
-			return nil, fmt.Errorf("disk install: %s holds more than one file", req.UID)
-		}
-		path = join(dir, e.Name())
+	var meta uploadMeta
+	if json.Unmarshal(b, &meta) != nil || meta.Name == "" || meta.SHA == "" {
+		return nil, fmt.Errorf("disk install: %s has no upload record", req.UID)
 	}
-	if path == "" {
-		return nil, fmt.Errorf("disk install: nothing was uploaded as %s", req.UID)
+	path := join(dir, filepath.Base(meta.Name))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != meta.SHA {
+		return nil, errors.New("disk install: the staged file no longer matches its sha256")
 	}
 	if h.cfg.Install == nil {
 		return nil, errors.New("disk install: this helper has no install target")
@@ -1285,6 +1361,7 @@ func (h *Helper) install(req shellreq.DiskReq) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = os.RemoveAll(dir) // consumed
 	h.cfg.Audit("disk.install", map[string]any{"uid": XIDString(uid), "target": req.Target, "msg": msg})
 	return marshalJSON(map[string]any{"target": req.Target, "msg": msg})
 }

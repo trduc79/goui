@@ -685,9 +685,25 @@ func printReceived(job int, col *disktalk.Collector) error {
 
 // ---- host: uploading a file to the helper (Phase D4) ----
 
+// isHex8 reports whether s is 8 hex digits (a namespace or uid).
+func isHex8(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
 // findNamespace is the helper's namespace folder on the share: the 8-hex
-// directory that has an out\ folder.
+// directory that has an out\ folder. A wanted one is taken as given (a fresh
+// helper has made nothing yet).
 func findNamespace(dir, want string) (string, error) {
+	if want != "" {
+		if !isHex8(want) {
+			return "", fmt.Errorf("-ns %q is not 8 hex digits", want)
+		}
+		return want, nil
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
@@ -701,17 +717,9 @@ func findNamespace(dir, want string) (string, error) {
 			found = append(found, e.Name())
 		}
 	}
-	if want != "" {
-		for _, n := range found {
-			if n == want {
-				return n, nil
-			}
-		}
-		return "", fmt.Errorf("%s has no namespace %q (it has %v)", dir, want, found)
-	}
 	switch len(found) {
 	case 0:
-		return "", fmt.Errorf("no goui namespace in %s (start the helper once with -disk)", dir)
+		return "", fmt.Errorf("no goui namespace in %s yet; name one with -ns, or run a transfer once", dir)
 	case 1:
 		return found[0], nil
 	}
@@ -722,12 +730,40 @@ func findNamespace(dir, want string) (string, error) {
 // to pull it (and install it, with -install). The upload chunks are removed
 // here once the helper confirms.
 func putUpload(args []string, cli shellCLI, c remoteConn) error {
-	if len(args) != 1 {
-		return errors.New("usage: goui remote disk put <file> [-install goui|plugin:<name>] [-disk-dir DIR]")
+	// Flags may come after the file ("disk put goui.exe -install goui"): take
+	// them out first. All of put's flags have a value.
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flags = append(flags, args[i])
+			if !strings.Contains(args[i], "=") && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, args[i])
 	}
-	src := args[0]
-	if cli.diskDir == "" {
+	fs := flag.NewFlagSet("disk put", flag.ContinueOnError)
+	dir, ns, install := cli.diskDir, cli.ns, cli.install
+	fs.StringVar(&dir, "disk-dir", dir, "")
+	fs.StringVar(&ns, "ns", ns, "")
+	fs.StringVar(&install, "install", install, "")
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: goui remote disk put <file> [-install goui|plugin:<name>] [-disk-dir DIR] [-ns 8hex]")
+	}
+	src := pos[0]
+	if dir == "" {
 		return errors.New("disk put: give -disk-dir (the shared folder on this machine, e.g. G:\\goui-disk)")
+	}
+	switch {
+	case install == "" || install == "goui" || install == "helper":
+	case strings.HasPrefix(install, "plugin:"):
+	default:
+		return fmt.Errorf("-install %q: use goui or plugin:<name>", install)
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -736,9 +772,34 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 	if len(data) == 0 || len(data) > disktalk.UploadMax {
 		return fmt.Errorf("disk put: the file must be 1 byte to %d MB", disktalk.UploadMax>>20)
 	}
-	ns, err := findNamespace(cli.diskDir, cli.ns)
-	if err != nil {
-		return err
+	quiet := c
+	quiet.showStats = false
+	send := func(req shellreq.DiskReq) (map[string]any, error) {
+		arg, err := marshalArg(req)
+		if err != nil {
+			return nil, err
+		}
+		b, err := callRemoteData(remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: func([]byte, uintptr) error { return nil }}, quiet)
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+	nsErr := error(nil)
+	if ns, nsErr = findNamespace(dir, ns); nsErr != nil {
+		// A helper that never transferred has no out\ to find: ask it.
+		if m, e := send(shellreq.DiskReq{Op: shellreq.DiskStatus}); e == nil {
+			if v, _ := m["ns"].(string); v != "" {
+				ns, nsErr = v, nil
+			}
+		}
+		if nsErr != nil {
+			return nsErr
+		}
 	}
 	var uid [8]byte
 	if _, err := rand.Read(uid[:]); err != nil {
@@ -749,7 +810,7 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 		return err
 	}
 	keys := disktalk.NewKeys(key)
-	in := filepath.Join(cli.diskDir, ns, "in")
+	in := filepath.Join(dir, ns, "in")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		return err
 	}
@@ -768,40 +829,23 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 			return err
 		}
 		p := filepath.Join(in, disktalk.UploadName(uid, uint32(idx)))
+		written = append(written, p) // a failed write is removed too
 		if err := os.WriteFile(p, file, 0o600); err != nil {
 			cleanup()
 			return err
 		}
-		written = append(written, p)
 	}
 	uidText := disktalk.XIDString(uid)
-	quiet := c
-	quiet.showStats = false
-	send := func(req shellreq.DiskReq) (map[string]any, error) {
-		arg, err := marshalArg(req)
-		if err != nil {
-			return nil, err
-		}
-		b, err := callRemoteData(remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: func([]byte, uintptr) error { return nil }}, quiet)
-		if err != nil {
-			return nil, err
-		}
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err != nil {
-			return nil, err
-		}
-		return m, nil
-	}
 	m, err := send(shellreq.DiskReq{Op: shellreq.DiskPull, UID: uidText, SHA: hex.EncodeToString(sum[:]), Name: filepath.Base(src)})
 	if err != nil {
 		return fmt.Errorf("%w (the upload chunks are kept in %s)", err, in)
 	}
 	cleanup()
 	fmt.Printf("uploaded %s (%v bytes) to %v\n", filepath.Base(src), m["bytes"], m["path"])
-	if cli.install == "" {
+	if install == "" {
 		return nil
 	}
-	m, err = send(shellreq.DiskReq{Op: shellreq.DiskInstall, UID: uidText, Target: cli.install})
+	m, err = send(shellreq.DiskReq{Op: shellreq.DiskInstall, UID: uidText, Target: install})
 	if err != nil {
 		return err
 	}
@@ -822,7 +866,8 @@ func installUpload(target, path string) (string, error) {
 			return "", err
 		}
 		go func() {
-			time.Sleep(time.Second)
+			// Give the install reply time to reach the host before this process ends.
+			time.Sleep(3 * time.Second)
 			if err := restartHelper(0); err != nil {
 				rdpbridge.Logf("disk: the new goui could not start: %v", err)
 			}
@@ -830,9 +875,13 @@ func installUpload(target, path string) (string, error) {
 		return "goui replaced; the helper restarts", nil
 	case strings.HasPrefix(target, "plugin:"):
 		name := strings.TrimPrefix(target, "plugin:")
-		exe := pluginExe[name]
-		if exe == "" {
-			return "", fmt.Errorf("no plugin %q is configured by path (goui plugins)", name)
+		m, err := registry().Get(name)
+		if err != nil {
+			return "", err
+		}
+		exe, err := m.FindExe(pluginExe[name])
+		if err != nil {
+			return "", err
 		}
 		if err := replaceFile(exe, path); err != nil {
 			return "", err
@@ -842,10 +891,10 @@ func installUpload(target, path string) (string, error) {
 	return "", fmt.Errorf("unknown install target %q (goui or plugin:<name>)", target)
 }
 
-// replaceFile puts src over dst, keeping the old dst as dst.old.
+// replaceFile puts src over dst, keeping the old dst as a .old file (a unique
+// one, since a running exe cannot be deleted).
 func replaceFile(dst, src string) error {
-	old := dst + ".old"
-	_ = os.Remove(old)
+	old := fmt.Sprintf("%s.%d.old", dst, time.Now().Unix())
 	if err := os.Rename(dst, old); err != nil {
 		return err
 	}
@@ -867,6 +916,10 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
 		out.Close()
 		return err
 	}

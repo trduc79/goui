@@ -34,6 +34,120 @@ func putChunks(t *testing.T, e *e2e, uid [8]byte, data []byte) {
 	}
 }
 
+// putChunk writes one upload chunk with its own header index (to make a gap or
+// a wrong index).
+func putChunk(t *testing.T, e *e2e, uid [8]byte, nameIdx, hdrIdx uint32, data []byte) {
+	t.Helper()
+	in := filepath.Join(e.share, e.ns, "in")
+	if err := os.MkdirAll(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Seal(e.keys.Upload(uid), Header{Kind: KindUpload, XID: uid, Index: hdrIdx, Attempt: 1}, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in, UploadName(uid, nameIdx)), f, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func diskCall(t *testing.T, h *Helper, r shellreq.DiskReq) (map[string]any, error) {
+	t.Helper()
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := h.Handler(nil)(context.Background(), string(b))
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m, nil
+}
+
+// A host name can never leave the staging folder.
+func TestUploadName(t *testing.T) {
+	for in, want := range map[string]string{
+		"goui.exe":                 "goui.exe",
+		`..\..\goui.exe`:           "goui.exe",
+		`C:\Windows\System32\x.exe`: "CWindowsSystem32x.exe",
+		"..":                       "upload.bin",
+		"":                         "upload.bin",
+		"CON":                      "_CON",
+		"com1.txt":                 "_com1.txt",
+	} {
+		if got := uploadName(in); got != want {
+			t.Errorf("uploadName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A pull that cannot be verified stages nothing.
+func TestUploadBadChunks(t *testing.T) {
+	e := newE2E(t, OSFS{}, func(c *Config) { c.Update = true })
+	stage := func(uid [8]byte) string { return filepath.Join(e.state, "disk", "uploads", XIDString(uid)) }
+	sum := sha256.Sum256([]byte("ab"))
+	// A gap: chunks 0 and 2, no 1.
+	uid := [8]byte{9, 1}
+	putChunk(t, e, uid, 0, 0, []byte("a"))
+	putChunk(t, e, uid, 2, 2, []byte("b"))
+	if _, err := diskCall(t, e.h, shellreq.DiskReq{Op: shellreq.DiskPull, UID: XIDString(uid), SHA: hex.EncodeToString(sum[:]), Name: "x"}); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("a gap was accepted: %v", err)
+	}
+	if _, err := os.Stat(stage(uid)); !os.IsNotExist(err) {
+		t.Errorf("a failed pull left %v", err)
+	}
+	// A chunk whose header index does not match its name.
+	uid = [8]byte{9, 2}
+	putChunk(t, e, uid, 0, 1, []byte("a"))
+	if _, err := diskCall(t, e.h, shellreq.DiskReq{Op: shellreq.DiskPull, UID: XIDString(uid), SHA: hex.EncodeToString(sum[:]), Name: "x"}); err == nil || !strings.Contains(err.Error(), "header") {
+		t.Errorf("a wrong index was accepted: %v", err)
+	}
+	// A chunk that does not open.
+	uid = [8]byte{9, 3}
+	putChunk(t, e, uid, 0, 0, []byte("a"))
+	p := filepath.Join(e.share, e.ns, "in", UploadName(uid, 0))
+	b, _ := os.ReadFile(p)
+	b[len(b)-1] ^= 0xFF
+	_ = os.WriteFile(p, b, 0o600)
+	if _, err := diskCall(t, e.h, shellreq.DiskReq{Op: shellreq.DiskPull, UID: XIDString(uid), SHA: hex.EncodeToString(sum[:]), Name: "x"}); err == nil {
+		t.Error("a tampered chunk was accepted")
+	}
+	// An empty chunk.
+	uid = [8]byte{9, 4}
+	putChunk(t, e, uid, 0, 0, nil)
+	if _, err := diskCall(t, e.h, shellreq.DiskReq{Op: shellreq.DiskPull, UID: XIDString(uid), SHA: hex.EncodeToString(sum[:]), Name: "x"}); err == nil {
+		t.Error("an empty chunk was accepted")
+	}
+}
+
+// install takes only a verified upload, never a part file left by a pull that
+// was interrupted.
+func TestInstallNeedsAVerifiedUpload(t *testing.T) {
+	called := false
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Update = true
+		c.Install = func(target, path string) (string, error) { called = true; return "ok", nil }
+	})
+	uid := [8]byte{7}
+	dir := filepath.Join(e.state, "disk", "uploads", XIDString(uid))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "part-123"), []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := diskCall(t, e.h, shellreq.DiskReq{Op: shellreq.DiskInstall, UID: XIDString(uid), Target: "goui"}); err == nil || !strings.Contains(err.Error(), "nothing verified") {
+		t.Errorf("a part file was installable: %v", err)
+	}
+	if called {
+		t.Error("install ran on an unverified file")
+	}
+}
+
 func TestUploadPullAndInstall(t *testing.T) {
 	var mu sync.Mutex
 	var installed []string

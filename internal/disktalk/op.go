@@ -35,12 +35,12 @@ func (h *Helper) Handler(jobs JobReader) func(ctx context.Context, arg string) (
 		if err := dec.Decode(&req); err != nil {
 			return nil, fmt.Errorf("disk request: %w", err)
 		}
-		return h.Do(req, jobs)
+		return h.Do(ctx, req, jobs)
 	}
 }
 
 // Do runs one disk request.
-func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
+func (h *Helper) Do(ctx context.Context, req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 	switch req.Op {
 	case shellreq.DiskStatus:
 		if req.ID == 0 {
@@ -50,8 +50,9 @@ func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 			}
 			return marshalJSON(struct {
 				Status
-				X []Status `json:"x,omitempty"`
-			}{gen, list})
+				X  []Status `json:"x,omitempty"`
+				NS string   `json:"ns,omitempty"`
+			}{gen, list, h.cfg.Namespace})
 		}
 		st, ok := h.Get(req.ID)
 		if !ok {
@@ -113,7 +114,7 @@ func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 			return nil, err
 		}
 	case shellreq.DiskPull:
-		return h.pull(req)
+		return h.pull(ctx, req)
 	case shellreq.DiskInstall:
 		return h.install(req)
 	case shellreq.DiskCancel:

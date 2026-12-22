@@ -146,8 +146,11 @@ func TestFindNamespace(t *testing.T) {
 	if ns, err := findNamespace(dir, "11223344"); err != nil || ns != "11223344" {
 		t.Errorf("%q %v", ns, err)
 	}
-	if _, err := findNamespace(dir, "ffffffff"); err == nil {
-		t.Error("an unknown namespace accepted")
+	if ns, err := findNamespace(dir, "ffffffff"); err != nil || ns != "ffffffff" {
+		t.Errorf("a named namespace: %q %v", ns, err)
+	}
+	if _, err := findNamespace(dir, "not-hex"); err == nil {
+		t.Error("a bad -ns accepted")
 	}
 }
 
@@ -178,8 +181,10 @@ func TestInstallUploadPlugin(t *testing.T) {
 	if b, _ := os.ReadFile(exe); string(b) != "new" {
 		t.Errorf("exe = %q", b)
 	}
-	if b, _ := os.ReadFile(exe + ".old"); string(b) != "old" {
-		t.Errorf("the old exe is gone: %q", b)
+	if olds, _ := filepath.Glob(exe + ".*.old"); len(olds) != 1 {
+		t.Errorf("the old exe is gone: %v", olds)
+	} else if b, _ := os.ReadFile(olds[0]); string(b) != "old" {
+		t.Errorf("the old exe = %q", b)
 	}
 	if _, err := installUpload("plugin:nope", src); err == nil {
 		t.Error("an unknown plugin was accepted")

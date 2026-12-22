@@ -91,9 +91,10 @@ goui remote disk put data.zip                          only stage the file on th
   takes `-ns <8 hex>`. It seals the file in 1 MB chunks into `in\u<uid>-<idx>.gdk` with a key from
   the link key, then sends `disk pull <uid>` (about 50 bytes) with the file's sha256.
 - The helper reads the chunks by their known names (never a listing), checks the sha256, and keeps
-  the file under `%LOCALAPPDATA%\goui\uploads\<uid>\`. The host then removes the chunks from the
-  share.
-- `install` is a second request: `goui` renames the running exe to `.old`, puts the upload in its
+  the file (with a record of its hash) under the shell state folder, `disk\uploads\<uid>\` (default
+  `%USERPROFILE%\goui\shell`). The host then removes the chunks from the share. Staged uploads are
+  removed after `-disk-keep`, and the area is capped at 1 GB.
+- `install` is a second request: `goui` renames the running exe to a `.old` file, puts the upload in its
   place and restarts the helper; a plugin exe is replaced the same way (the old one kept as
   `.old`) and takes effect when the plugin restarts.
 - Both steps are audited on the helper (`disk.upload`, `disk.install`).
