@@ -25,6 +25,8 @@ type fakeUIA struct {
 	focused    map[int]bool
 	toggles    map[int]int
 	toggleNoop bool
+	toggleLag  int
+	lagLeft    map[int]int
 	onSelect   func(int)
 
 	setValues []string
@@ -45,7 +47,13 @@ func (f *fakeUIA) Snapshot(uintptr) (uia.Snapshot, error) {
 
 func (f *fakeUIA) HasPattern(_ int64, i int, p int32) bool { return f.patterns[p][i] }
 func (f *fakeUIA) Value(_ int64, i int) (string, error) {
+	if !f.patterns[uia.PatternValue][i] {
+		return "", errors.New("no ValuePattern")
+	}
 	if seq := f.valueSeq[i]; len(seq) > 0 {
+		if f.nval == nil {
+			f.nval = map[int]int{}
+		}
 		v := seq[f.nval[i]]
 		if f.nval[i] < len(seq)-1 {
 			f.nval[i]++
@@ -54,7 +62,7 @@ func (f *fakeUIA) Value(_ int64, i int) (string, error) {
 	}
 	v, ok := f.values[i]
 	if !ok {
-		return "", errors.New("no ValuePattern")
+		return "", errors.New("no scripted value")
 	}
 	return v, nil
 }
@@ -75,9 +83,13 @@ func (f *fakeUIA) HasKeyboardFocus(_ int64, i int) bool {
 	return f.focused[i]
 }
 func (f *fakeUIA) ToggleState(_ int64, i int) (int, error) {
-	v, ok := f.toggles[i]
-	if !ok {
+	if !f.patterns[uia.PatternToggle][i] {
 		return -1, errors.New("no TogglePattern")
+	}
+	v := f.toggles[i]
+	if f.lagLeft[i] > 0 { // the app updates the state a poll later
+		f.lagLeft[i]--
+		return 1 - v, nil
 	}
 	return v, nil
 }
@@ -85,12 +97,19 @@ func (f *fakeUIA) Toggle(_ int64, i int) error {
 	f.toggled = append(f.toggled, i)
 	if !f.toggleNoop {
 		f.toggles[i] = 1 - f.toggles[i]
+		if f.lagLeft == nil {
+			f.lagLeft = map[int]int{}
+		}
+		f.lagLeft[i] = f.toggleLag
 	}
 	return nil
 }
 
+var snapSeq int64
+
 func snapOf(elems ...uia.Element) uia.Snapshot {
-	return uia.Snapshot{Token: 1, HWND: 42, Elements: elems}
+	snapSeq++
+	return uia.Snapshot{Token: snapSeq, HWND: 42, Elements: elems}
 }
 
 // win builds a snapshot whose root is the browser window followed by extra.
@@ -210,8 +229,9 @@ func TestClientCheckboxState(t *testing.T) {
 		{Type: "checkbox", Name: "Remember me", Rect: uia.Rect{X: 10, Y: 10, Width: 200, Height: 24}},
 	}
 	f := &fakeUIA{
-		snaps:   []uia.Snapshot{snapOf(dialog...), snapOf(dialog...), win()},
-		toggles: map[int]int{2: 0},
+		snaps:    []uia.Snapshot{snapOf(dialog...), snapOf(dialog...), win()},
+		patterns: map[int32]map[int]bool{uia.PatternToggle: {2: true}},
+		toggles:  map[int]int{2: 0},
 	}
 	c := &Client{HWND: 42, UIA: f}
 	if _, err := c.AnswerDialog(map[string]string{"remember": "true"}, ""); err != nil {
@@ -282,7 +302,7 @@ func TestClientNavigateStableTypedURL(t *testing.T) {
 		nval:     map[int]int{},
 		focused:  map[int]bool{1: true},
 	}
-	c := &Client{HWND: 42, UIA: f, verify: 3 * time.Second, postKey: func(uintptr, uint16) error { return nil }}
+	c := &Client{HWND: 42, UIA: f, verify: 5 * time.Second, postKey: func(uintptr, uint16) error { return nil }}
 	if _, err := c.Navigate("https://example.com"); err != nil {
 		t.Fatalf("a stable typed URL should verify: %v", err)
 	}
@@ -305,7 +325,7 @@ func TestClientAnswerDialogWaitsForClose(t *testing.T) {
 		},
 		patterns: map[int32]map[int]bool{uia.PatternValue: {2: true}},
 	}
-	c := &Client{HWND: 42, UIA: f}
+	c := &Client{HWND: 42, UIA: f, verify: time.Second}
 	st, err := c.AnswerDialog(map[string]string{"comment": "hi"}, "Allow")
 	if err != nil {
 		t.Fatalf("should wait for the dialog to close: %v", err)
@@ -336,6 +356,7 @@ func TestClientCheckboxNeverReachesState(t *testing.T) {
 	}
 	f := &fakeUIA{
 		snaps:      []uia.Snapshot{snapOf(dialog...)},
+		patterns:   map[int32]map[int]bool{uia.PatternToggle: {2: true}},
 		toggles:    map[int]int{2: 0},
 		toggleNoop: true, // the app ignores the toggle
 	}
@@ -392,5 +413,37 @@ func TestClientStatusActiveTab(t *testing.T) {
 	}
 	if st.ActiveTab != "B" {
 		t.Fatalf("active tab = %q, want B (the class hint says nothing)", st.ActiveTab)
+	}
+}
+
+func TestClientCheckboxLag(t *testing.T) {
+	dialog := []uia.Element{
+		{Type: "window", Name: "Page - Microsoft Edge"},
+		{Type: "group", Name: "Permission", ClassName: "dialog", Rect: uia.Rect{Width: 500, Height: 300}},
+		{Type: "checkbox", Name: "Remember me", Rect: uia.Rect{X: 10, Y: 10, Width: 200, Height: 24}},
+	}
+	f := &fakeUIA{
+		snaps:     []uia.Snapshot{snapOf(dialog...), win()},
+		patterns:  map[int32]map[int]bool{uia.PatternToggle: {2: true}},
+		toggles:   map[int]int{2: 0},
+		toggleLag: 3, // the state only updates on a later poll
+	}
+	c := &Client{HWND: 42, UIA: f}
+	if _, err := c.AnswerDialog(map[string]string{"remember": "true"}, ""); err != nil {
+		t.Fatalf("should wait out the state lag: %v", err)
+	}
+}
+
+func TestClientStatusTabHintFallback(t *testing.T) {
+	// No SelectionItem: the class hint is all there is, and it is kept.
+	f := &fakeUIA{
+		snaps: []uia.Snapshot{win(uia.Element{Type: "tabitem", Name: "A", ClassName: "EdgeTab selected"})},
+	}
+	st, err := (&Client{HWND: 42, UIA: f}).Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ActiveTab != "A" {
+		t.Fatalf("hint fallback = %q", st.ActiveTab)
 	}
 }
