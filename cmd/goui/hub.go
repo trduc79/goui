@@ -835,6 +835,17 @@ func hubExchange(req hubRequest, wait time.Duration) (hubReply, error) {
 	return rep, nil
 }
 
+// hubSysProcAttr is how the background hub is spawned: detached, in its own
+// process group, and without HideWindow. DETACHED_PROCESS already means no
+// console window, so HideWindow is not needed - and it is harmful: it makes
+// Windows start the process with a hidden show-state, and the first ShowWindow
+// call the process makes then uses that state instead of the one it passed. The
+// hub's first ShowWindow is bringing the remote session forward, so a hidden
+// hub hid the user's Remote Desktop window on its first command.
+func hubSysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200} // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+}
+
 // startHub launches the hub as a detached background process with the same
 // environment (so it has the link key) and waits until it listens.
 func startHub() error {
@@ -852,7 +863,7 @@ func startHub() error {
 	defer logf.Close()
 	cmd := exec.Command(exe, "remote", "hub")
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008 | 0x00000200} // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+	cmd.SysProcAttr = hubSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
