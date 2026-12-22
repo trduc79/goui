@@ -137,10 +137,12 @@ func TestSQLRefusals(t *testing.T) {
 	if _, err := off.SQL(context.Background(), sqlJSON(t, shellreq.SQLReq{Query: "SELECT 1"})); err == nil || !strings.Contains(err.Error(), "sql family is off") {
 		t.Errorf("off: %v", err)
 	}
-	// Starting the family with no server configured is an error.
+	// Starting the family with no server configured warns and leaves it off
+	// (the helper still starts; see TestMissingSQLServerOnlyWarns).
 	fams, _ := ParseFamilies("sql")
-	if _, err := New(Config{Families: fams, Dir: t.TempDir(), SQLHosts: map[string]SQLHost{}}); err == nil {
-		t.Error("sql with no hosts started")
+	svc, err := New(Config{Families: fams, Dir: t.TempDir(), SQLHosts: map[string]SQLHost{}})
+	if err != nil || svc.Config().Has("sql") {
+		t.Errorf("sql with no hosts: %v, families %v", err, svc.Config().Families)
 	}
 }
 

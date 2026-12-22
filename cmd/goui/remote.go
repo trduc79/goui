@@ -341,6 +341,9 @@ func setupShell(families string, cfg shellx.Config) error {
 		return err
 	}
 	shellSvc = svc
+	for _, w := range svc.Warnings() {
+		fmt.Fprintln(os.Stderr, "goui: "+w)
+	}
 	for _, line := range svc.Describe() {
 		rdpbridge.Logf("%s", line)
 	}

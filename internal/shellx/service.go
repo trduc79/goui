@@ -118,10 +118,11 @@ func ParseFamilies(v string) ([]string, error) {
 
 // Service runs the shell operations. Create one with New.
 type Service struct {
-	cfg   Config
-	ctx   *ctxStore
-	audit *auditLog
-	start time.Time
+	cfg      Config
+	warnings []string // things that were ignored, to tell the operator once
+	ctx      *ctxStore
+	audit    *auditLog
+	start    time.Time
 
 	jobs      *jobStore
 	runAz     azRunner
@@ -148,6 +149,7 @@ func New(cfg Config) (*Service, error) {
 	if len(cfg.Families) == 0 {
 		return nil, errors.New("shellx: no family switched on")
 	}
+	var warn []string
 	if cfg.MaxBytes <= 0 {
 		cfg.MaxBytes = 6 << 10
 	}
@@ -198,16 +200,21 @@ func New(cfg Config) (*Service, error) {
 			cfg.SQLHosts = hosts
 		}
 		if len(cfg.SQLHosts) == 0 {
-			return nil, errors.New("-shell sql: no server is configured; set GOUI_SQL_<ALIAS>_SERVER (and _DATABASE, _AUTH) in the .env next to goui.exe")
-		}
-		if cfg.SQLTimeout <= 0 {
-			cfg.SQLTimeout = 60 * time.Second
-		}
-		if cfg.SQLMaxTimeout <= 0 {
-			cfg.SQLMaxTimeout = 100 * time.Second
-		}
-		if cfg.SQLReadRows <= 0 {
-			cfg.SQLReadRows = 2000
+			// A missing .env setting must not keep the helper from starting: the
+			// family is switched off and the operator is told.
+			warn = append(warn, "-shell sql ignored: no server is configured; set GOUI_SQL_<ALIAS>_SERVER (and _DATABASE, _AUTH) in the .env next to goui.exe")
+			cfg.Families = withoutFamily(cfg.Families, "sql")
+			cfg.SQLHosts = nil
+		} else {
+			if cfg.SQLTimeout <= 0 {
+				cfg.SQLTimeout = 60 * time.Second
+			}
+			if cfg.SQLMaxTimeout <= 0 {
+				cfg.SQLMaxTimeout = 100 * time.Second
+			}
+			if cfg.SQLReadRows <= 0 {
+				cfg.SQLReadRows = 2000
+			}
 		}
 	}
 	if cfg.DbxProfiles == nil {
@@ -231,10 +238,11 @@ func New(cfg Config) (*Service, error) {
 		cfg.FixLeaseAllow = scopes
 	}
 	s := &Service{
-		cfg:   cfg,
-		ctx:   newCtxStore(filepath.Join(cfg.Dir, "ctx.json")),
-		audit: &auditLog{path: filepath.Join(cfg.Dir, "audit.jsonl"), mode: cfg.Audit},
-		start: time.Now(),
+		cfg:      cfg,
+		warnings: warn,
+		ctx:      newCtxStore(filepath.Join(cfg.Dir, "ctx.json")),
+		audit:    &auditLog{path: filepath.Join(cfg.Dir, "audit.jsonl"), mode: cfg.Audit},
+		start:    time.Now(),
 	}
 	s.jobs = newJobStore(filepath.Join(cfg.Dir, "jobs"), cfg.Jobs)
 	s.jobs.gc(cfg.JobKeep, cfg.JobMaxBytes)
@@ -253,6 +261,21 @@ func (s *Service) clock() time.Time {
 
 // Config returns the effective configuration.
 func (s *Service) Config() Config { return s.cfg }
+
+// Warnings are what was ignored while the service was made (for example a
+// requested family with nothing configured). They are for the operator, once.
+func (s *Service) Warnings() []string { return s.warnings }
+
+// withoutFamily drops one family from the list.
+func withoutFamily(fams []string, drop string) []string {
+	out := fams[:0]
+	for _, f := range fams {
+		if f != drop {
+			out = append(out, f)
+		}
+	}
+	return out
+}
 
 // Describe is a line per family for the helper's start-up log: what is on, and
 // whether the programs it needs were found.

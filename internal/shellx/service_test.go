@@ -64,6 +64,31 @@ func decodeReply(t *testing.T, b []byte) map[string]any {
 	return m
 }
 
+// A requested family with nothing configured is a warning, not a failure: the
+// helper still starts for the others.
+func TestMissingSQLServerOnlyWarns(t *testing.T) {
+	fams, _ := ParseFamilies("sql,az")
+	s, err := New(Config{Families: fams, Dir: t.TempDir(), SQLHosts: map[string]SQLHost{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Config().Has("sql") {
+		t.Error("sql was left on without a server")
+	}
+	if !s.Config().Has("az") {
+		t.Error("az was dropped too")
+	}
+	if w := s.Warnings(); len(w) != 1 || !strings.Contains(w[0], "no server is configured") {
+		t.Errorf("warnings = %v", w)
+	}
+	// sql alone: the service is still made, with no family.
+	fams, _ = ParseFamilies("sql")
+	s, err = New(Config{Families: fams, Dir: t.TempDir(), SQLHosts: map[string]SQLHost{}})
+	if err != nil || s.Config().Has("sql") {
+		t.Errorf("sql alone: %v, families %v", err, s.Config().Families)
+	}
+}
+
 func TestParseFamilies(t *testing.T) {
 	got, err := ParseFamilies("AZ, ps,az")
 	if err != nil || strings.Join(got, ",") != "az,ps" {
