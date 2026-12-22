@@ -228,18 +228,110 @@ $("#mapGo").onclick = async () => {
   try {
     const v = $("#mapAt").value;
     const at = v ? "&at=" + encodeURIComponent(new Date(v).toISOString()) : "";
-    const q = "?node=" + encodeURIComponent(n) + at;
-    const [up, down] = await Promise.all([
-      api("/api/radar/map/lineage" + q + "&dir=up"),
-      api("/api/radar/map/lineage" + q + "&dir=down"),
+    const base = "?node=" + encodeURIComponent(n) + at;
+    let [up, down] = await Promise.all([
+      api("/api/radar/map/lineage" + base + "&dir=up"),
+      api("/api/radar/map/lineage" + base + "&dir=down"),
     ]);
+    // Group lens: keep only the boxes that match one of the group's members.
+    const grp = $("#mapGroup").value;
+    if (grp) {
+      const groups = await api("/api/radar/config/groups");
+      const members = (groups[grp] && groups[grp].members) || [];
+      const keep = (k) => k === n || inGroup(k, members);
+      up = up.filter(keep);
+      down = down.filter(keep);
+    }
+    // A/B compare: what appeared (new) or disappeared (gone) since A.
+    let changed = null;
+    const b = $("#mapAtB").value;
+    if (b) {
+      const atB = "&at=" + encodeURIComponent(new Date(b).toISOString());
+      const [upB, downB] = await Promise.all([
+        api("/api/radar/map/lineage?node=" + encodeURIComponent(n) + atB + "&dir=up"),
+        api("/api/radar/map/lineage?node=" + encodeURIComponent(n) + atB + "&dir=down"),
+      ]);
+      const A = new Set([...up, ...down]);
+      const B = new Set([...upB, ...downB]);
+      changed = new Map();
+      for (const k of B) if (!A.has(k)) changed.set(k, "new");
+      for (const k of A) if (!B.has(k)) changed.set(k, "gone");
+    }
     $("#mapOut").innerHTML =
-      svgMap(n, up, down) +
-      `<p class="note">${up.length} upstream · ${down.length} downstream${at ? " · as of " + esc(new Date(v).toLocaleString()) : ""}</p>`;
+      svgLayered(n, up, down, changed) +
+      `<p class="note">${up.length} upstream · ${down.length} downstream${at ? " · as of " + esc(new Date(v).toLocaleString()) : ""}${changed ? " · " + changed.size + " changed" : ""}</p>`;
   } catch (e) {
     $("#status").textContent = e.message;
   }
 };
+
+// The plan's layers, left to right.
+const LAYERS = ["Sources", "Raw", "Staging", "Curated", "Semantic", "Reports"];
+
+// layerOf guesses a map node's layer from its key (the hub knows the real one).
+function layerOf(k) {
+  if (/^(api|file):/.test(k)) return 0;
+  if (/^blob:/.test(k)) return 1;
+  if (/^delta:/.test(k)) return 3;
+  if (/^sql:/.test(k)) return /(^|[/.])stg\./.test(k) ? 2 : 3;
+  if (/^pbi:model:/.test(k)) return 4;
+  if (/^pbi:(report|dashboard|ws):/.test(k)) return 5;
+  if (/^adf:/.test(k)) return 2;
+  return 3;
+}
+
+function inGroup(k, members) {
+  return members.some((m) => (m.endsWith("*") ? k.startsWith(m.slice(0, -1)) : k === m));
+}
+
+// svgLayered draws every box in its layer's column, with an arrow from each
+// upstream box to the node and from the node to each downstream box.
+function svgLayered(node, up, down, changed) {
+  const cap = 60;
+  const all = [...new Set([...up, node, ...down])].slice(0, cap);
+  const cols = LAYERS.map(() => []);
+  for (const k of all) cols[layerOf(k)].push(k);
+  for (const c of cols) c.sort();
+  const bw = 170, bh = 26, gapX = 30, gapY = 8, pad = 20, head = 22;
+  const maxRows = Math.max(...cols.map((c) => c.length), 1);
+  const w = LAYERS.length * bw + (LAYERS.length - 1) * gapX + 2 * pad;
+  const h = head + maxRows * (bh + gapY) + pad;
+  const pos = {};
+  cols.forEach((c, ci) => c.forEach((k, i) => (pos[k] = { x: pad + ci * (bw + gapX), y: head + i * (bh + gapY) })));
+  const Y = (k) => pos[k].y + bh / 2;
+  const line = (a, b) => {
+    const x1 = pos[a].x + bw, y1 = Y(a), x2 = pos[b].x, y2 = Y(b);
+    if (x2 <= x1) return "";
+    return `<line class="arrow" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#ah)"/>`;
+  };
+  let g = `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="layered lineage">`;
+  g += `<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker></defs>`;
+  LAYERS.forEach((l, i) => (g += `<text class="lbl" x="${pad + i * (bw + gapX)}" y="14">${esc(l)}</text>`));
+  for (const u of up) if (pos[u]) g += line(u, node);
+  for (const d of down) if (pos[d]) g += line(node, d);
+  for (const k of all) {
+    const p = pos[k];
+    const cls = changed && changed.get(k) ? changed.get(k) : "";
+    g += `<g class="n ${cls}"><rect class="box" x="${p.x}" y="${p.y}" width="${bw}" height="${bh}" rx="5"/><text x="${p.x + 8}" y="${p.y + 17}">${esc(k.length > 26 ? k.slice(0, 25) + "…" : k)}</text></g>`;
+  }
+  return g + "</svg>";
+}
+
+// loadGroups fills the group lens from the hub's config.
+async function loadGroups() {
+  try {
+    const groups = await api("/api/radar/config/groups");
+    const sel = $("#mapGroup");
+    for (const name of Object.keys(groups || {}).sort()) {
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = name;
+      sel.appendChild(o);
+    }
+  } catch (e) {
+    /* no groups yet: the lens stays empty */
+  }
+}
 
 // svgMap draws three columns: upstream, the node, downstream. Edges are drawn
 // from every box of a column to every box of the next (the list is transitive).
@@ -296,5 +388,6 @@ $("#etaGo").onclick = async () => {
     if (!isNaN(d)) setAt(d);
   }
   show(q.get("tab") || "today");
+  loadGroups();
   if ($("#mapNode").value.trim()) $("#mapGo").click();
 })();
