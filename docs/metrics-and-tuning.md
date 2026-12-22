@@ -7,6 +7,11 @@ connect). The host prints a report after each direct command (`-stats`); both
 sides write one snapshot per second to `~/goui/metrics/*.jsonl` (4 MB cap,
 rotated to `.1`).
 
+### Plugin metrics
+`goui helper serve -debug` also logs how each plugin is doing (what it is, a line per call with
+its time, hub start and output size, and totals every minute); see
+[plugins.md](plugins.md#plugin-metrics--debug).
+
 ## Dashboard
 `goui dashboard [-addr localhost:8787] [-dir ~/goui/metrics]` serves a page
 with host and helper metrics, tuning hints and the last 60 log lines (follows
