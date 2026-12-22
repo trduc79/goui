@@ -30,7 +30,7 @@ func psArg(t *testing.T, r shellreq.PSReq) string {
 func needPowerShell(t *testing.T) {
 	t.Helper()
 	if _, err := findPS("", false); err != nil {
-		t.Skip("powershell.exe not available")
+		t.Skip("powershell.exe not available (set GOUI_PS_EXE to a working PowerShell)")
 	}
 }
 
@@ -404,11 +404,35 @@ func TestEncodeCommandRoundTrip(t *testing.T) {
 func TestFindPS(t *testing.T) {
 	needPowerShell(t)
 	p, err := findPS("", false)
-	if err != nil || !strings.HasSuffix(strings.ToLower(p), "powershell.exe") {
-		t.Errorf("findPS = %q, %v", p, err)
+	if err != nil || p == "" {
+		t.Fatalf("findPS = %q, %v", p, err)
+	}
+	if os.Getenv("GOUI_PS_EXE") == "" && !strings.HasSuffix(strings.ToLower(p), "powershell.exe") {
+		t.Errorf("default findPS = %q", p)
 	}
 	if _, err := findPS(`C:\no\such\powershell.exe`, false); err == nil {
 		t.Error("a missing explicit path was accepted")
+	}
+}
+
+func TestFindPSEnvOverride(t *testing.T) {
+	needPowerShell(t)
+	real, err := findPS("", false)
+	if err != nil {
+		t.Skipf("no PowerShell to point at: %v", err)
+	}
+	t.Setenv("GOUI_PS_EXE", real)
+	if p, err := findPS("", false); err != nil || p != real {
+		t.Fatalf("env override = %q, %v; want %q", p, err, real)
+	}
+	// An explicit argument still wins over the environment.
+	if p, err := findPS(real, false); err != nil || p != real {
+		t.Fatalf("explicit = %q, %v", p, err)
+	}
+	// A bad env path is an error, not a silent fallback.
+	t.Setenv("GOUI_PS_EXE", `C:\no\such\powershell.exe`)
+	if _, err := findPS("", false); err == nil {
+		t.Error("a missing env path was accepted")
 	}
 }
 

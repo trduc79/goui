@@ -341,7 +341,7 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 |---|---|---|
 | `-shell az,ps` | none (env `GOUI_SHELL`) | families to serve; `adf` and `sql` are planned and refused for now |
 | `-az-exe <path>` | PATH | path of `az.cmd` (or `az`) |
-| `-shell-exe <path>`, `-shell-pwsh` | powershell.exe | the PowerShell for `ps` |
+| `-shell-exe <path>` (or `GOUI_PS_EXE`), `-shell-pwsh` | powershell.exe | the PowerShell for `ps` |
 | `-shell-max-bytes`, `-shell-max-rows` | 6144, 200 | default reply budget |
 | `-shell-ps-ttl` | 60m | `ps` switches off this long after start (0 = never) |
 | `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |

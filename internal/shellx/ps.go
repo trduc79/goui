@@ -48,12 +48,15 @@ func buildPS(script, as string, clm bool) string {
 	return b.String()
 }
 
-// findPS locates the PowerShell to run: the explicit path, pwsh 7 when asked for,
-// else Windows PowerShell 5.1 (which ships with Windows).
+// findPS locates the PowerShell to run: the explicit path (or GOUI_PS_EXE),
+// pwsh 7 when asked for, else Windows PowerShell 5.1 (which ships with Windows).
 func findPS(explicit string, pwsh bool) (string, error) {
+	if explicit == "" {
+		explicit = strings.TrimSpace(os.Getenv("GOUI_PS_EXE"))
+	}
 	if explicit != "" {
 		if !isFile(explicit) {
-			return "", fmt.Errorf("-shell-exe %q is not a file", explicit)
+			return "", fmt.Errorf("PowerShell %q is not a file (set -shell-exe or GOUI_PS_EXE)", explicit)
 		}
 		return explicit, nil
 	}

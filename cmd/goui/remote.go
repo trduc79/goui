@@ -363,7 +363,7 @@ func cmdHelper(args []string) error {
 	var shellFamilies string
 	var shellCfg shellx.Config
 	fs.StringVar(&shellFamilies, "shell", os.Getenv("GOUI_SHELL"), "serve shell operations for the host: a comma-separated list of az (read-only Azure CLI and the adf recipes), sql (read-only SELECT on servers set as GOUI_SQL_<ALIAS>_*), ps (FREE POWERSHELL SCRIPTS, high risk); env GOUI_SHELL; default none (see docs/shell.md)")
-	fs.StringVar(&shellCfg.PSExe, "shell-exe", "", "PowerShell program for the ps family (default powershell.exe, Windows PowerShell 5.1)")
+	fs.StringVar(&shellCfg.PSExe, "shell-exe", "", "PowerShell program for the ps family (default powershell.exe, Windows PowerShell 5.1); env GOUI_PS_EXE")
 	fs.BoolVar(&shellCfg.UsePwsh, "shell-pwsh", false, "run ps scripts with pwsh.exe (PowerShell 7) instead of powershell.exe")
 	fs.StringVar(&shellCfg.AzExe, "az-exe", "", "path of az.cmd (or az) for the az family (default: PATH)")
 	fs.IntVar(&shellCfg.MaxBytes, "shell-max-bytes", 6<<10, "default size budget of a shell reply in bytes; a call can ask for more (at most 256 KB) but the screen link carries a few hundred bytes a second")
