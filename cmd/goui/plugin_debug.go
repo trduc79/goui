@@ -27,17 +27,17 @@ func startPluginDebug(ctx context.Context) {
 	for _, line := range pluginInventory() {
 		rdpbridge.Logf("%s", line)
 	}
-	plugin.Stats.OnCall = func(c plugin.CallStat, total plugin.PluginStat) {
+	plugin.Stats.SetOnCall(func(c plugin.CallStat, total plugin.PluginStat) {
 		rdpbridge.Logf("%s", plugin.FormatCall(c))
 		rdpbridge.Logf("plugin totals - %s", plugin.FormatTotal(total))
-	}
+	})
 	go func() {
 		t := time.NewTicker(pluginDebugEvery)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				plugin.Stats.OnCall = nil
+				plugin.Stats.SetOnCall(nil)
 				return
 			case <-t.C:
 				if stats, ok := plugin.Stats.TakeChanged(); ok {

@@ -56,8 +56,23 @@ const hubStartedAfter = 200 * time.Millisecond
 type StatBook struct {
 	mu      sync.Mutex
 	by      map[string]*PluginStat
-	OnCall  func(c CallStat, total PluginStat) // optional; called after each call, outside the lock
+	onCall  func(c CallStat, total PluginStat) // optional; called after each call, outside the lock
 	changed bool
+}
+
+// SetOnCall sets (or, with nil, removes) the function called after each recorded
+// call. It runs on the calling goroutine, outside the book's lock.
+func (b *StatBook) SetOnCall(f func(c CallStat, total PluginStat)) {
+	b.mu.Lock()
+	b.onCall = f
+	b.mu.Unlock()
+}
+
+// HasOnCall reports whether a per-call function is set.
+func (b *StatBook) HasOnCall() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.onCall != nil
 }
 
 // Stats is the process-wide book Manifest.Run records into.
@@ -94,7 +109,7 @@ func (b *StatBook) Record(c CallStat) {
 	p.LastCmd = c.Command
 	p.LastAt = time.Now()
 	b.changed = true
-	total, cb := *p, b.OnCall
+	total, cb := *p, b.onCall
 	b.mu.Unlock()
 	if cb != nil {
 		cb(c, total)

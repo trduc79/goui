@@ -24,7 +24,7 @@ func TestStartPluginDebugLogsInventoryAndCalls(t *testing.T) {
 		lines = append(lines, fmt.Sprintf(format, args...))
 	}
 	plugin.Stats.Reset()
-	t.Cleanup(func() { rdpbridge.Logf = prev; plugin.Stats.OnCall = nil; plugin.Stats.Reset() })
+	t.Cleanup(func() { rdpbridge.Logf = prev; plugin.Stats.SetOnCall(nil); plugin.Stats.Reset() })
 	logged := func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(lines, "\n") }
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -43,12 +43,12 @@ func TestStartPluginDebugLogsInventoryAndCalls(t *testing.T) {
 	cancel()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if plugin.Stats.OnCall == nil {
+		if !plugin.Stats.HasOnCall() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if plugin.Stats.OnCall != nil {
+	if plugin.Stats.HasOnCall() {
 		t.Error("the per-call hook is still set after the context ended")
 	}
 }

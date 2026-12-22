@@ -48,7 +48,7 @@ func TestStatBookOnCall(t *testing.T) {
 	b := &StatBook{by: map[string]*PluginStat{}}
 	var calls []CallStat
 	var totals []PluginStat
-	b.OnCall = func(c CallStat, p PluginStat) { calls = append(calls, c); totals = append(totals, p) }
+	b.SetOnCall(func(c CallStat, p PluginStat) { calls = append(calls, c); totals = append(totals, p) })
 	b.Record(CallStat{Plugin: "edge", Command: "status"})
 	b.Record(CallStat{Plugin: "edge", Command: "tabs"})
 	if len(calls) != 2 || totals[1].Calls != 2 || calls[1].Command != "tabs" {
