@@ -909,8 +909,11 @@ func cmdRemote(args []string) error {
 		module: module, quiet: quiet, resistance: codeResistance,
 		timeout: timeout, typeDelay: typeDelay,
 	}
+	if mode == "auto" && conn.timeout > 60*time.Second {
+		conn.timeout = 60 * time.Second // the background attempt must fail fast
+	}
 	err = executeRemote(call, conn)
-	if err != nil && mode == "auto" {
+	if err != nil && mode == "auto" && canFallBackToForeground(err) {
 		// Background input did not get through: fall back for the whole
 		// connection, as the plan says.
 		rdpbridge.Logf("host: background input failed (%v); retrying in the foreground", err)
@@ -918,6 +921,23 @@ func cmdRemote(args []string) error {
 		err = executeRemote(call, conn)
 	}
 	return err
+}
+
+// canFallBackToForeground reports whether err happened before the remote
+// operation could have run. Only then may auto retry: retrying after a reply
+// timeout or a render error could execute a mutating op twice.
+func canFallBackToForeground(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ns *rdpbridge.NotSentError
+	if errors.As(err, &ns) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connect to helper") ||
+		strings.Contains(msg, "billboard") ||
+		strings.Contains(msg, "refusing to post")
 }
 
 // remoteConn is how a host command reaches the helper: through the hub (the usual
@@ -938,7 +958,7 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	if !c.direct {
 		return runViaHub(call, hubRequest{
 			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
-			Resistance: c.resistance, Posted: rdpbridge.PostedInput(), TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
+			Resistance: c.resistance, Posted: rdpbridge.PostedInput(), Strict: rdpbridge.StrictEnabled(), TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
 		}, c.showStats)
 	}
 	if rdpbridge.IsStreamOp(call.op) {

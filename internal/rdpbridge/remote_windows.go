@@ -83,6 +83,9 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	// on screen to be read, and the knock is typed into it. Background mode
 	// skips the activation: the capture also works while the session is behind.
 	bt := time.Now()
+	if PostedInput() && w32.IsIconic(sessionHWND) {
+		return nil, errors.New("rdpbridge: the session is minimized; background input needs it visible (restore it without activating first)")
+	}
 	if !PostedInput() {
 		if err := typer.Bring(); err != nil {
 			typer.Restore()
@@ -125,6 +128,10 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 		return nil, fmt.Errorf("connect to helper: %w", err)
 	}
 	Logf("host: helper connected (session %s)", sess.SID())
+	if PostedInput() && !sess.HelperSupportsLowerLines() {
+		sess.Close()
+		return nil, fmt.Errorf("the helper does not accept posted (lower-case) lines: deploy the current helper first")
+	}
 	// Closing the session must also stop its link: left running it keeps reading
 	// the screen and typing acknowledgements, which interleave with the next
 	// session's lines in the billboard and corrupt them.

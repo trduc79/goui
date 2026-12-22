@@ -15,46 +15,63 @@ func validInputExe(exe string) bool {
 	return strings.EqualFold(exe, "mstsc.exe") || strings.EqualFold(exe, "msrdc.exe")
 }
 
-// validInputClass reports whether class is a Remote Desktop input/top window.
-func validInputClass(class string) bool {
-	return strings.EqualFold(class, "IHWindowClass") || strings.EqualFold(class, "TscShellContainerClass")
-}
-
-// validInputTarget reports whether hwnd still belongs to a Remote Desktop
-// client input window. Handles are recycled: posting to a stale one types into
-// whatever window owns it now, so every posted batch checks first.
-func validInputTarget(hwnd uintptr) bool {
-	if hwnd == 0 || !w32.IsWindow(hwnd) {
+// validInputTarget reports whether hwnd is still the input window of session.
+// Handles are recycled: posting to a stale one types into whatever window owns
+// it now, so every posted batch checks first (process, class and session root).
+func validInputTarget(session, hwnd uintptr) bool {
+	if session == 0 || hwnd == 0 || !w32.IsWindow(hwnd) || !w32.IsWindow(session) {
 		return false
 	}
-	return validInputExe(w32.ProcessName(w32.WindowPID(hwnd))) && validInputClass(w32.ClassName(hwnd))
+	if !strings.EqualFold(w32.ClassName(hwnd), "IHWindowClass") {
+		return false
+	}
+	if !validInputExe(w32.ProcessName(w32.WindowPID(hwnd))) {
+		return false
+	}
+	return w32.RootWindow(hwnd) == w32.RootWindow(session)
+}
+
+// keyFor maps a rune to the virtual key of an unshifted key press, or 0.
+func keyFor(r rune) uint16 {
+	switch {
+	case r >= 'a' && r <= 'z':
+		return uint16(r) - 'a' + 'A'
+	case r >= 'A' && r <= 'Z':
+		return uint16(r)
+	case r >= '0' && r <= '9':
+		return uint16(r)
+	case r == ' ':
+		return w32.VK_SPACE
+	case r == '\n':
+		return w32.VK_RETURN
+	}
+	return 0
+}
+
+// keyMessages is the posted down/up lParam pair for one key.
+func keyMessages(vk uint16) (down, up uintptr) {
+	down = w32.KeyMessageLParam(vk)
+	return down, down | 0xC0000000 // bits 30/31: previous state, key up
 }
 
 // postTextKeys posts text as WM_KEYDOWN/WM_KEYUP key messages with scan codes,
 // which is how background input reaches a window. Only unshifted keys are
 // sent: lowercase letters, digits, space and Enter. The helper decodes lines
 // case-insensitively for exactly this reason (HelloCapLowerLines).
-func postTextKeys(hwnd uintptr, text string, delay time.Duration) error {
-	if !validInputTarget(hwnd) {
-		return fmt.Errorf("refusing to post keys: window %#x is not a Remote Desktop input window (stale handle?)", hwnd)
+func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error {
+	if !validInputTarget(session, hwnd) {
+		return fmt.Errorf("refusing to post keys: window %#x is not the input window of session %#x (stale handle?)", hwnd, session)
 	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	for _, r := range strings.ToLower(text) {
-		var vk uint16
-		switch {
-		case r >= 'a' && r <= 'z':
-			vk = uint16(r) - 'a' + 'A'
-		case r >= '0' && r <= '9':
-			vk = uint16(r)
-		case r == ' ':
-			vk = w32.VK_SPACE
-		case r == '\n' || r == '\r':
-			vk = w32.VK_RETURN
-		default:
+		if r == '\r' {
 			continue
 		}
-		scan := w32.ScanCode(vk)
-		down := uintptr(1) | uintptr(scan)<<16
-		up := down | 0xC0000000 // key-up + previous state
+		vk := keyFor(r)
+		if vk == 0 {
+			return fmt.Errorf("cannot post rune %q: only letters, digits, space and Enter are supported", r)
+		}
+		down, up := keyMessages(vk)
 		if !w32.PostMessage(hwnd, w32.WM_KEYDOWN, uintptr(vk), down) {
 			return fmt.Errorf("PostMessage WM_KEYDOWN failed for window %#x", hwnd)
 		}
@@ -68,12 +85,24 @@ func postTextKeys(hwnd uintptr, text string, delay time.Duration) error {
 	return nil
 }
 
+// clickLParam packs client coordinates the way mouse messages carry them.
+func clickLParam(x, y int32) uintptr {
+	return uintptr(uint16(x)) | uintptr(uint16(y))<<16
+}
+
 // postClick posts a left click at the given client coordinates of hwnd.
-func postClick(hwnd uintptr, x, y int32) error {
-	if !validInputTarget(hwnd) {
-		return fmt.Errorf("refusing to post a click: window %#x is not a Remote Desktop input window (stale handle?)", hwnd)
+func postClick(session, hwnd uintptr, x, y int32) error {
+	if !validInputTarget(session, hwnd) {
+		return fmt.Errorf("refusing to post a click: window %#x is not the input window of session %#x (stale handle?)", hwnd, session)
 	}
-	lp := uintptr(uint16(x)) | uintptr(uint16(y))<<16
+	cr, err := w32.GetClientRect(hwnd)
+	if err != nil {
+		return err
+	}
+	if !pointInClient(x, y, cr, 0) {
+		return fmt.Errorf("refusing to post a click at %d,%d: outside the input window's %dx%d client area", x, y, cr.Width(), cr.Height())
+	}
+	lp := clickLParam(x, y)
 	for _, msg := range []struct {
 		id uint32
 		wp uintptr

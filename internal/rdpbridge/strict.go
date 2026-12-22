@@ -24,6 +24,20 @@ func SetStrict(on bool) { strictMode.Store(on) }
 // StrictEnabled reports whether the strict input guard is on.
 func StrictEnabled() bool { return strictMode.Load() }
 
+// strictEnterActionFor is strictEnterAction including the input mode. In
+// posted (background) mode nothing is ever typed into another app, so the
+// automatic Ctrl+Z revert does not apply (the plan withdraws it): only a fresh
+// sighting of the code gates Enter.
+func strictEnterActionFor(strict, posted, sessionForeground, codeVisible bool) (send, revert bool) {
+	if !strict {
+		return true, false
+	}
+	if posted {
+		return codeVisible, false
+	}
+	return strictEnterAction(true, sessionForeground, codeVisible)
+}
+
 // strictEnterAction decides what to do with the final Enter of a line: send
 // it, or refuse it and revert the stray input. It is pure so the policy is
 // testable without a remote desktop.

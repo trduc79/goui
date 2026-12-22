@@ -47,6 +47,7 @@ type hubRequest struct {
 	Quiet       int     `json:"quiet,omitempty"`
 	Resistance  string  `json:"resistance,omitempty"`
 	Posted      bool    `json:"posted,omitempty"` // background input: post key/mouse messages
+	Strict      bool    `json:"strict,omitempty"`
 	TypeDelayMs float64 `json:"type_delay_ms,omitempty"`
 }
 
@@ -504,6 +505,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 	defer h.stats.setRunning(false)
 	module, quiet, resistance := req.Module, req.Quiet, req.Resistance
 	rdpbridge.SetPostedInput(req.Posted)
+	rdpbridge.SetStrict(req.Strict)
 	if module == 0 {
 		module = defaultCodeModule
 	}

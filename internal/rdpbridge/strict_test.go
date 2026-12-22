@@ -24,3 +24,22 @@ func TestStrictEnterAction(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictEnterActionFor(t *testing.T) {
+	// Posted mode never reverts, whatever the foreground state.
+	for _, fg := range []bool{false, true} {
+		if _, revert := strictEnterActionFor(true, true, fg, true); revert {
+			t.Errorf("posted mode reverted (fg=%v)", fg)
+		}
+	}
+	if send, _ := strictEnterActionFor(true, true, false, true); !send {
+		t.Error("posted mode with a fresh sighting should send Enter")
+	}
+	if send, _ := strictEnterActionFor(true, true, false, false); send {
+		t.Error("posted mode without a sighting sent Enter")
+	}
+	// Foreground mode keeps the old policy.
+	if _, revert := strictEnterActionFor(true, false, false, true); !revert {
+		t.Error("foreground mode should revert when the session is not in front")
+	}
+}
