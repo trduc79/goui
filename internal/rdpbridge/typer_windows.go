@@ -54,6 +54,9 @@ type lineTyper struct {
 	fg *foregroundDelivery
 	bg *postedDelivery
 
+	// requested is the technique asked for background input; each connect
+	// attempt sets the one bg posts with from it (sessionTechnique).
+	requested InputTechnique
 	// posted selects background (posted) input. ConnectHost sets it once, at
 	// connect; it changes only when auto falls back to the foreground there,
 	// before any command exists.
@@ -65,15 +68,25 @@ type lineTyper struct {
 }
 
 // newLineTyper returns a typer for the session window and its input window
-// (IHWindowClass); capture and p let it look at the session itself. Posted
-// keys are delivered with tech.
+// (IHWindowClass); capture and p let it look at the session itself. tech is
+// the technique asked for background input.
 func newLineTyper(session, input uintptr, capture ScreenReader, p visualcode.Params, tech InputTechnique) *lineTyper {
 	w := &codeWatcher{capture: capture, params: p}
+	bg := &postedDelivery{session: session, input: input, w: w}
+	bg.setTechnique(tech)
 	return &lineTyper{
-		w:  w,
-		fg: &foregroundDelivery{session: session, w: w},
-		bg: &postedDelivery{session: session, input: input, tech: tech, w: w},
+		w:         w,
+		fg:        &foregroundDelivery{session: session, w: w},
+		bg:        bg,
+		requested: tech,
 	}
+}
+
+// setMode fixes how this connection attempt types: posted (background) or
+// real (foreground) input, and the technique posted keys use.
+func (t *lineTyper) setMode(posted bool) {
+	t.posted.Store(posted)
+	t.bg.setTechnique(sessionTechnique(posted, t.requested))
 }
 
 // delivery picks how this line's keys are sent: the connection's input mode,

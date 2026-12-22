@@ -112,7 +112,7 @@ var ErrSessionMinimized = errors.New("rdpbridge: the session is minimized; backg
 // reports the connect step that failed; a foreground failure, or one outside
 // the steps, reports step 0.
 func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, key []byte, p visualcode.Params, posted bool, helloWait time.Duration) (*HostSession, connectStep, error) {
-	typer.posted.Store(posted)
+	typer.setMode(posted)
 	bt := time.Now()
 	if posted {
 		// Step 1, preflight. (A lock check of the local workstation, R5, comes

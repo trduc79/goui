@@ -124,3 +124,17 @@ func TestPostedFocusWaitsThroughYellow(t *testing.T) {
 		t.Fatalf("returned after %v, while the code was still yellow", waited)
 	}
 }
+
+// A background connection posts with the technique it asked for; a foreground
+// one posts only its goodbye, behind the session, with the one that works
+// there, even when auto fell back from a technique that just failed.
+func TestSessionTechnique(t *testing.T) {
+	for _, asked := range []InputTechnique{InputFocusMessages, InputPost, InputAttachFocus, InputSendTimeout} {
+		if got := sessionTechnique(true, asked); got != asked {
+			t.Errorf("background, asked %v: %v", asked, got)
+		}
+		if got := sessionTechnique(false, asked); got != InputFocusMessages {
+			t.Errorf("foreground, asked %v: %v, want focus", asked, got)
+		}
+	}
+}

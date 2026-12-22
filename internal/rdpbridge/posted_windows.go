@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"goui/internal/w32"
@@ -185,10 +186,26 @@ func postClick(session, hwnd uintptr, x, y int32) error {
 // (background input): the session stays where it is and the real mouse and
 // keyboard are not used.
 type postedDelivery struct {
-	session uintptr        // the top-level remote desktop session window
-	input   uintptr        // its input window (IHWindowClass), which receives the posts
-	tech    InputTechnique // how the keys are delivered, fixed for the connection
+	session uintptr      // the top-level remote desktop session window
+	input   uintptr      // its input window (IHWindowClass), which receives the posts
+	tech    atomic.Int32 // InputTechnique: how the keys are delivered, set at connect
 	w       *codeWatcher
+}
+
+func (p *postedDelivery) technique() InputTechnique     { return InputTechnique(p.tech.Load()) }
+func (p *postedDelivery) setTechnique(t InputTechnique) { p.tech.Store(int32(t)) }
+
+// sessionTechnique is the technique a connection posts with. A background
+// connection uses the one it was asked for: its knock was delivered with it. A
+// foreground connection posts only its goodbye, while the session is behind
+// (postLine), so it uses the one measured to work there, whatever was asked
+// for: an auto connection that fell back may have asked for one that just
+// failed.
+func sessionTechnique(background bool, requested InputTechnique) InputTechnique {
+	if background {
+		return requested
+	}
+	return InputFocusMessages
 }
 
 func (p *postedDelivery) posted() bool { return true }
@@ -199,7 +216,7 @@ func (p *postedDelivery) bring() error { return nil }
 func (p *postedDelivery) sessionForeground() bool { return w32.IsForegroundWindow(p.session) }
 
 func (p *postedDelivery) send(piece string, delay time.Duration) error {
-	return postTextKeys(p.session, p.input, piece, delay, p.tech)
+	return postTextKeys(p.session, p.input, piece, delay, p.technique())
 }
 
 // focus waits for the code to show the billboard focused and idle (black),
