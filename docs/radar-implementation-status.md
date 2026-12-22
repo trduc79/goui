@@ -68,9 +68,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   SSIS output prefixes, upstream dependency status, robust real-environment
   identifier extraction and host packet ingestion. Restart replay now restores
   the helper-side cursor/sequence (see `radar-notes.md`).
-- [ ] Complete planned CLI/MCP surface (`adf_copy`, `dbx_run/runs`,
-  `ssis_errors`, `blob_show/leased`, `sql_dups`, confirmed lease fix), or
-  explicitly revise the plan to use the existing generic remote tools. Gate
+- [~] The named read-only MCP triage tools (`adf_copy`, `dbx_run/runs`,
+  `ssis_errors`, `blob_show/leased`, `sql_dups`) now forward to the existing
+  checked remote recipes. Confirmed lease fix and real-session acceptance
+  remain. Gate
   any SQL duplicate detail/raw mode by approved helper configuration.
 - [ ] Verify six real failure types against the plan's **one command, <30 s,
   <=1.5 KB link** criterion. Separately test a real stuck lease after

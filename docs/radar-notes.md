@@ -210,6 +210,12 @@ existing remote-shell link; it does not bypass the helper allowlist.
 Only the currently enabled fs probe type is supported; this is not approval
 to run network probes or proof of a real source's timestamp semantics.
 
+The named MCP triage tools (`adf_copy`, `dbx_run`, `dbx_runs`,
+`ssis_errors`, `blob_show`, `blob_leased`, `sql_dups`) are thin read-only
+adapters to the already checked remote recipes. They retain the helper's
+allowlists, query budgets and remote job behavior. They are not verified
+against live ADF, Databricks, SSIS, blob or SQL sources.
+
 An operator can also opt into `radar.json` `"heartbeat":true`. The helper
 emits a payload-free heartbeat every minute through the same durable event
 transport; the hub acknowledges it and exposes each source's last event time

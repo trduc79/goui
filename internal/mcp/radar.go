@@ -29,7 +29,7 @@ func radarSession() (*radar.Session, error) {
 }
 
 func radarTools() []tool {
-	return []tool{
+	return append([]tool{
 		{
 			Name:        "radar_find",
 			Description: "Search the Radar map for a dataset, table, pipeline, job or report by name. Returns the node key, display name, layer and the time it was last seen.",
@@ -341,7 +341,7 @@ func radarTools() []tool {
 				return map[string]any{"suggestion": result.Suggestion, "new": result.New}, nil
 			},
 		},
-	}
+	}, radarTriageTools()...)
 }
 
 // radarChangeSchema is the input of the incident write tools.

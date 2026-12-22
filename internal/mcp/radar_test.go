@@ -37,6 +37,17 @@ func TestRadarProbeTestRequiresID(t *testing.T) {
 	t.Fatal("radar_probe_test not registered")
 }
 
+func TestRadarTriageToolsRejectMissingInputs(t *testing.T) {
+	for _, registered := range radarTriageTools() {
+		if registered.Name == "dbx_runs" {
+			continue
+		}
+		if _, err := registered.call(args{}); err == nil || !strings.Contains(err.Error(), "give ") {
+			t.Errorf("%s missing input error = %v", registered.Name, err)
+		}
+	}
+}
+
 func TestRadarIncidentRead(t *testing.T) {
 	dir, err := os.MkdirTemp(".", "radar-incident-test-")
 	if err != nil {
