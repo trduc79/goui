@@ -66,6 +66,10 @@ type Billboard struct {
 	linebuf string // assembled on the UI thread only
 	lines   chan string
 	quit    chan struct{}
+
+	partialMu sync.Mutex    // guards partial; never held with another lock
+	partial   string        // a copy of linebuf for other goroutines (Partial)
+	partialCh chan struct{} // signalled when partial changes (PartialChanged)
 }
 
 // NewBillboard creates and shows the billboard window at (x,y) sized w*h pixels
@@ -75,8 +79,9 @@ type Billboard struct {
 func NewBillboard(title string, x, y, w, h int) (*Billboard, error) {
 	bb := &Billboard{
 		title: title, x: x, y: y, w: w, h: h,
-		lines: make(chan string, 64),
-		quit:  make(chan struct{}),
+		lines:     make(chan string, 64),
+		quit:      make(chan struct{}),
+		partialCh: make(chan struct{}, 1),
 	}
 	errc := make(chan error, 1)
 	go bb.run(errc)
@@ -648,11 +653,36 @@ func (bb *Billboard) onChar(ch uintptr) {
 			default: // reader not keeping up: drop; the link will retransmit
 			}
 			bb.linebuf = ""
+			bb.setPartial("")
 		}
 		return
 	}
 	bb.linebuf += string(r)
+	bb.setPartial(bb.linebuf)
 }
+
+// setPartial publishes the line typed so far to Partial and signals
+// PartialChanged. It runs on the UI thread.
+func (bb *Billboard) setPartial(s string) {
+	bb.partialMu.Lock()
+	bb.partial = s
+	bb.partialMu.Unlock()
+	select {
+	case bb.partialCh <- struct{}{}:
+	default: // a signal is already pending
+	}
+}
+
+// Partial returns the line typed so far, before its Enter.
+func (bb *Billboard) Partial() string {
+	bb.partialMu.Lock()
+	defer bb.partialMu.Unlock()
+	return bb.partial
+}
+
+// PartialChanged is signalled when the line typed so far changes. Signals
+// coalesce: read Partial after one.
+func (bb *Billboard) PartialChanged() <-chan struct{} { return bb.partialCh }
 
 // --- window-procedure dispatch (hwnd -> *Billboard) ---
 

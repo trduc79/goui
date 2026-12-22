@@ -91,7 +91,13 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration, techn
 	if !validInputTarget(session, hwnd) {
 		return fmt.Errorf("refusing to post keys: window %#x is not the input window of session %#x (stale handle?)", hwnd, session)
 	}
-	tech := postedTechniqueFor(technique, w32.IsForegroundWindow(session))
+	return postKeys(hwnd, text, delay, postedTechniqueFor(technique, w32.IsForegroundWindow(session)))
+}
+
+// postKeys posts text to hwnd with tech, as postTextKeys describes, without
+// checking that hwnd is a session's input window. Only postTextKeys and tests
+// that post to goui's own windows call it.
+func postKeys(hwnd uintptr, text string, delay time.Duration, tech InputTechnique) error {
 	cleanup := func() {}
 	switch tech {
 	case InputFocusMessages:

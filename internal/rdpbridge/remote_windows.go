@@ -255,11 +255,13 @@ func ServeHelper(ctx context.Context, bb *Billboard, key []byte, info Hello, exe
 		if knock == nil {
 			// Show a code while waiting, so the host can find the billboard and click
 			// it before it knocks. A blank billboard gives the host nothing to click.
-			if err := showIdle(bb, p); err != nil {
+			// The idle code echoes probe lines (13.4) until the knock arrives.
+			stopEcho, err := echoIdle(ctx, bb, p)
+			if err != nil {
 				return err
 			}
-			var err error
 			knock, err = waitKnock(ctx, base)
+			stopEcho()
 			if err != nil {
 				return err
 			}
@@ -420,13 +422,53 @@ func watchIdle(sess context.Context, act *activityTransport, exec *Executor, idl
 	}
 }
 
-// showIdle draws the idle code on the billboard.
-func showIdle(bb *Billboard, p visualcode.Params) error {
-	img, err := p.Encode(visualcode.Header{Ver: 1, Seq: 0, Total: 1}, idlePayload)
-	if err != nil {
-		return err
+// echoRedraw is the shortest time between two redraws of the idle code's echo.
+const echoRedraw = 50 * time.Millisecond
+
+// echoIdle draws the idle code, then redraws it whenever the probe line typed
+// into the billboard changes, at most every echoRedraw, until stop is called.
+// stop returns once nothing more will be drawn, so the session's frames that
+// follow are never overwritten.
+func echoIdle(ctx context.Context, bb *Billboard, p visualcode.Params) (stop func(), err error) {
+	max := p.CapacityBytes() - len(idlePayload) - 1
+	draw := func(echo string) error {
+		echo = cutBytes(echo, max) // a code smaller than the default; echoMax fits the default
+		img, err := p.Encode(visualcode.Header{Ver: 1, Seq: 0, Total: 1}, idleCodePayload(echo))
+		if err != nil {
+			return err
+		}
+		return bb.Render(img)
 	}
-	return bb.Render(img)
+	shown := idleEcho(bb.Partial())
+	if err := draw(shown); err != nil {
+		return nil, err
+	}
+	ectx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ectx.Done():
+				return
+			case <-bb.PartialChanged():
+			}
+			// Let a burst of keys settle into one redraw.
+			select {
+			case <-ectx.Done():
+				return
+			case <-time.After(echoRedraw):
+			}
+			if e := idleEcho(bb.Partial()); e != shown {
+				if err := draw(e); err != nil {
+					Logf("helper: idle echo: %v", err)
+					continue
+				}
+				shown = e
+			}
+		}
+	}()
+	return func() { cancel(); <-done }, nil
 }
 
 // pendingKnock reports whether a knock is being held.

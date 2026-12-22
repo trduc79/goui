@@ -49,12 +49,18 @@ var (
 // (covered or locked: no code to read).
 func sessionWith(t *testing.T, p visualcode.Params, dark *color.RGBA) image.Image {
 	t.Helper()
+	return sessionShowing(t, p, dark, []byte("idle"))
+}
+
+// sessionShowing is sessionWith with the code carrying payload.
+func sessionShowing(t *testing.T, p visualcode.Params, dark *color.RGBA, payload []byte) image.Image {
+	t.Helper()
 	canvas := image.NewRGBA(image.Rect(0, 0, 640, 560))
 	draw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, draw.Src)
 	if dark == nil {
 		return canvas
 	}
-	gray, err := p.Encode(visualcode.Header{Ver: 1, Seq: 0, Total: 1}, []byte("idle"))
+	gray, err := p.Encode(visualcode.Header{Ver: 1, Seq: 0, Total: 1}, payload)
 	if err != nil {
 		t.Fatal(err)
 	}
