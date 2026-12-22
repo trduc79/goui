@@ -40,9 +40,26 @@ if (-not $Goui) {
 if (-not $Goui -or -not (Test-Path $Goui)) {
   throw 'goui.exe not found: put it next to this script, or pass -Goui <path>'
 }
+# goui.exe reads a .env next to itself; PowerShell does not, so the same file is
+# read here (KEY=VALUE lines, # comments). A variable already set wins.
+$envFile = Join-Path $PSScriptRoot '.env'
+if (Test-Path $envFile) {
+  foreach ($line in Get-Content $envFile) {
+    $l = $line.Trim()
+    if (-not $l -or $l.StartsWith('#')) { continue }
+    if ($l -match '^export\s+') { $l = $l.Substring(7) }
+    $i = $l.IndexOf('=')
+    if ($i -lt 1) { continue }
+    $k = $l.Substring(0, $i).Trim()
+    $v = $l.Substring($i + 1).Trim().Trim('"').Trim("'")
+    if (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item -Path "env:$k" -Value $v }
+  }
+}
 if (-not $Share) {
-  if ($env:GOUI_DISK_DIR) { $Share = $env:GOUI_DISK_DIR }
-  elseif ($env:GOUI_DISK) { $Share = $env:GOUI_DISK }
+  # This script runs in the remote session, where GOUI_DISK is the share's name;
+  # GOUI_DISK_DIR is the host's view and only a fallback.
+  if ($env:GOUI_DISK) { $Share = $env:GOUI_DISK }
+  elseif ($env:GOUI_DISK_DIR) { $Share = $env:GOUI_DISK_DIR }
   else { $Share = '\\tsclient\G\goui-disk' }
 }
 if (-not (Test-Path $Share)) {
