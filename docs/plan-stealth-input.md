@@ -24,7 +24,7 @@ Background mode has two halves, and both must work:
 | A posted Enter (`WM_KEYDOWN`/`WM_KEYUP` with a scan code in lParam, `w32.SendKeyBackground`) to `IHWindowClass` reached the remote: the remote warning dialog was dismissed (94% pixel diff). | earlier manual test with `goui key --hwnd <session> --control <IHWindowClass>` | Posted key messages can work. **Not recorded:** whether the session was in front at the time. Re-run it with the session behind another window before relying on it. |
 | Posted `WM_CHAR` never reached the remote. | comment in `typeChunks`, [foreground_windows.go](../internal/rdpbridge/foreground_windows.go); the old `KeyTyper` in [optical_windows.go](../internal/rdpbridge/optical_windows.go) is that path | The client builds RDP input from `WM_KEYDOWN` scan codes, not from `WM_CHAR`. Text must go as key messages. `KeyTyper` and `NewWindowsHostTransport` are not used by `ConnectHost`. Delete them or turn them into the new typer. |
 | Foreground typing uses `KEYEVENTF_UNICODE` (`w32.SendTextDelay`). | [input.go](../internal/w32/input.go) | Today's lines reach the remote as Unicode events, so they do not depend on the keyboard layout. **Posted scan codes do depend on the layout:** the remote layout decides what a scan code means. |
-| Typed lines are uppercase Base32 (`A-Z`, `2-7`), and the knock is `"K " + base32`. Both are decoded case-sensitively. | [optical.go](../internal/rdpbridge/optical.go) `b32`, [knock.go](../internal/rdpbridge/knock.go) `parseKnock` | A posted letter key without Shift arrives as lowercase and is dropped as garbled. See section 3.1. |
+| Typed lines are uppercase Base32 (`A-Z`, `2-7`), and the knock is `"K " + base32`. The helper now decodes both case-insensitively (PR #65). | [optical.go](../internal/rdpbridge/optical.go) `decodeB32`, [knock.go](../internal/rdpbridge/knock.go) `parseKnock` | A posted letter key without Shift arrives as lowercase and is still decoded. See section 3.1. |
 | Capture is `PrintWindow(PW_RENDERFULLCONTENT)`. | `w32.CaptureWindow`, [screenshot.go](../internal/w32/screenshot.go) | Untested while the session is covered, minimized or on another virtual desktop. |
 | `Hello` has a `Caps` bitfield. | [codec.go](../internal/rdpbridge/codec.go) | A new helper can advertise background-friendly decoding without a protocol break. |
 | Remote jobs run as `jobs.Foreground`: they run alone and drain the queue. | [jobs.go](../internal/jobs/jobs.go) | Background mode is also a throughput gain. Remote jobs could run in the background lane, holding only `window:<session>` exclusively. |
@@ -261,3 +261,26 @@ to Word or Excel, then Ctrl+Z) disappears. The remaining risks are remote:
 - Is it acceptable for the helper to take remote focus by itself when the
   remote user is idle (section 3.2 option 2)?
 - Should `auto` ever become the default, and who signs it off?
+
+## 11. Probe results (live, mstsc session)
+
+Recorded on 2026-12-22 against the mstsc session to 192.168.245.129 with the
+helper running inside, using `goui remote ping -input background` (the posted
+typer) and the hub log.
+
+| Row | Condition | Result | Evidence |
+| --- | --- | --- | --- |
+| R1 | session behind another window | **works**: the billboard code was captured and decoded while the session was not foreground | hub log: code box (1360,499)-(1744,883), focus checks passed |
+| #1/#3/#7 | posted click + posted keys (scan codes), session **behind** | **fails**: the knock was posted (28 chars) but no hello arrived | `connect to helper: context deadline exceeded` |
+| #1/#3/#7 | same, session **in front** (activated first) | **works**: the helper answered | `{"reply":"pong","session":1842648}`, connect 3.4 s |
+
+What this means:
+
+- The read half works in background mode (R1), as hoped.
+- Posted key messages and the posted click are accepted and forwarded by the
+  client when the session is the foreground window, so the mechanism is sound
+  and the helper's lower-case decoding works end to end.
+- The remaining problem is focus/routing while the session is behind. Next
+  rows: #4 (WM_SETFOCUS), #5 (AttachThreadInput + SetFocus), #6
+  (SendMessageTimeout), and checking whether IHWindowClass gets keyboard focus
+  while the session is inactive.
