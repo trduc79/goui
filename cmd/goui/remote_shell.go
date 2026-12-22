@@ -67,6 +67,8 @@ type shellCLI struct {
 	diskDir  string // disk put: the share on this machine
 	ns       string // disk put: the helper namespace folder
 	install  string // disk put: goui or plugin:<name>
+	queueOp  string // disk queue: the family
+	queueArg string // disk queue: the request JSON
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.
@@ -539,6 +541,9 @@ func cmdRemoteShell(sub string, args []string) error {
 	}
 	if sub == "disk" && len(fs.Args()) > 0 && fs.Args()[0] == "put" {
 		return putUpload(fs.Args()[1:], cli, c)
+	}
+	if sub == "disk" && len(fs.Args()) > 0 && fs.Args()[0] == "queue" {
+		return queueRequest(fs.Args()[1:], cli, c)
 	}
 	call, err := planShellCall(sub, fs.Args(), cli)
 	if err != nil {

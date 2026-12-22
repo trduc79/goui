@@ -99,6 +99,25 @@ goui remote disk put data.zip                          only stage the file on th
   `.old`) and takes effect when the plugin restarts.
 - Both steps are audited on the helper (`disk.upload`, `disk.install`).
 
+### Running requests with no session open (queue)
+When the helper was started with `-disk-queue`, the host can leave requests in the share and the
+helper runs them without a screen session, for example an export while nobody is watching:
+```
+goui remote disk queue -op sql -arg '{"host":"rpt","query":"SELECT ...","to":"disk"}'
+```
+- `-op` is the family (sql, az, ps, recipe, job, ctx, disk) and `-arg` the request JSON that family
+  would have received over the link (what `goui remote ...` sends).
+- Each request is sealed with a key from the link key, so only the link key holder can queue one,
+  and it runs through the same executor: the same families, allowlists, guards and audit as a
+  screen request.
+- Requests run in sequence, at most once: the helper keeps the last sequence number in
+  `disk\queue.json`, so a copied request file cannot run twice. `q.gdk` on the share is the
+  queue's head - keep it; deleting it makes the helper ignore new requests until its state is
+  removed.
+- The reply is not sent back: a request that should bring data out uses `-to disk` (or exports a
+  finished job), and the result arrives as a normal transfer (`goui disk ls`).
+- The queue runs while the session is locked too (that is the point of unattended work).
+
 Results are gzip files (`.csv.gz`, `.jsonl.gz`, `.txt.gz`) in `%LOCALAPPDATA%\goui\disk\recv\<id>\`,
 checked against the SHA-256 in the manifest before they are called done. `-o file.csv` decompresses.
 A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-force`.
@@ -165,6 +184,7 @@ the middle of a stream (no process left behind).
 | `-disk-streams` | 1 | chunks written to the drive at once (more only if the bench shows a gain) |
 | `-disk-yield` | off | pause disk writes while a screen request runs, and 2 s after |
 | `-disk-update` | off | allow host uploads over the disk path, and installing them as goui or a plugin |
+| `-disk-queue` | off | run sealed requests the host leaves in the share (the same ops and families as the link) |
 
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
@@ -179,5 +199,5 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
   remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
   the plan. Antivirus and disconnect behaviour still need a person.
 - **D3** the long run test.
-- **D4** the request queue (host to remote commands without a screen session); it needs its own
-  review.
+- **D4** the request queue's reply channel (a queued request's small result does not come back; use
+  `-to disk`), and using an upload as a query or script file (`sql -f @u12`).

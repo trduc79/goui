@@ -477,7 +477,13 @@ func cmdHelper(args []string) error {
 	// The executor is made after the disk helper (it registers the disk op), so
 	// -disk-yield asks through a closure.
 	var exec *rdpbridge.Executor
-	if err := setupDisk(diskCfg, key, func() bool { return exec != nil && exec.Busy() }); err != nil {
+	queueExec := func(ctx context.Context, op uint8, arg string) ([]byte, error) {
+		if exec == nil {
+			return nil, errors.New("the executor is not ready")
+		}
+		return exec.Call(ctx, op, arg)
+	}
+	if err := setupDisk(diskCfg, key, func() bool { return exec != nil && exec.Busy() }, queueExec); err != nil {
 		return err
 	}
 	bb, err := rdpbridge.NewBillboard("goui helper", x, y, w, h+rdpbridge.ButtonBarHeight)

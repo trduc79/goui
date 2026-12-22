@@ -924,11 +924,13 @@ confirmed or changed.
       drive worker into local staging, checks the sha256, and later calls can use
       the upload by reference (`sql -f @u12`, `ps -f @u12`, a list of IDs for a
       query parameter). Uploaded files are never run as programs.
-- [ ] **Request queue:** sealed `r<seq8>.gdk` requests, read by sequence name
-      (no listing), with the same ops, families, allowlists and audit as the
-      screen link, plus replay protection (sequence + host epoch). This allows
-      unattended exports when no screen session is open. It needs compliance
-      approval (13.10).
+- [ ] **Request queue (built, -disk-queue):** sealed `r<16hex>.gdk` requests and
+      a fixed-name head `q.gdk`, read by name (no listing), with the same ops,
+      families, allowlists and audit as the screen link (the helper calls the
+      same executor). Replay protection: the helper persists the last sequence
+      number in `disk\queue.json` and only moves forward. This allows unattended
+      work when no screen session is open. A request's small reply is not sent
+      back yet: use `-to disk`. The owner approved the build (13.10).
 
 ## 18. Open questions (owner: the user, and compliance where marked)
 

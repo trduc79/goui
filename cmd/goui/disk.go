@@ -48,6 +48,7 @@ type diskFlags struct {
 	streams                           int
 	yield                             bool
 	update                            bool
+	queue                             bool
 }
 
 // sizeFlag is an int64 that reads 256KB, 16MB, 2GB.
@@ -110,6 +111,7 @@ func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&d.streams, "disk-streams", 1, "chunks written to the drive at once (1; more only if D0 shows a gain)")
 	fs.BoolVar(&d.yield, "disk-yield", false, "pause disk writes while a screen request runs, and for 2 s after (only if D0 shows the transfers slow the screen link)")
 	fs.BoolVar(&d.update, "disk-update", false, "allow the host to upload files over the disk path (and install them as goui or a plugin); off means the disk path never brings code here")
+	fs.BoolVar(&d.queue, "disk-queue", false, "run sealed requests the host leaves in the share (the same ops and families as the screen link); needs -disk")
 }
 
 func goHome() string {
@@ -120,7 +122,7 @@ func goHome() string {
 // setupDisk starts the disk sender when -disk is given. busy reports whether a
 // screen request is running (for -disk-yield); it may be nil before the executor
 // exists.
-func setupDisk(d diskFlags, key []byte, busy func() bool) error {
+func setupDisk(d diskFlags, key []byte, busy func() bool, queueExec func(context.Context, uint8, string) ([]byte, error)) error {
 	if d.path == "" {
 		return nil
 	}
@@ -142,6 +144,7 @@ func setupDisk(d diskFlags, key []byte, busy func() bool) error {
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
 		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
 		Metrics: diskMetrics, Streams: d.streams, Update: d.update, Install: installUpload,
+		Queue: d.queue, QueueExec: queueExec,
 	}
 	if d.yield && busy != nil {
 		cfg.Yield = busy
@@ -772,34 +775,8 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 	if len(data) == 0 || len(data) > disktalk.UploadMax {
 		return fmt.Errorf("disk put: the file must be 1 byte to %d MB", disktalk.UploadMax>>20)
 	}
-	quiet := c
-	quiet.showStats = false
-	send := func(req shellreq.DiskReq) (map[string]any, error) {
-		arg, err := marshalArg(req)
-		if err != nil {
-			return nil, err
-		}
-		b, err := callRemoteData(remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: func([]byte, uintptr) error { return nil }}, quiet)
-		if err != nil {
-			return nil, err
-		}
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err != nil {
-			return nil, err
-		}
-		return m, nil
-	}
-	nsErr := error(nil)
-	if ns, nsErr = findNamespace(dir, ns); nsErr != nil {
-		// A helper that never transferred has no out\ to find: ask it.
-		if m, e := send(shellreq.DiskReq{Op: shellreq.DiskStatus}); e == nil {
-			if v, _ := m["ns"].(string); v != "" {
-				ns, nsErr = v, nil
-			}
-		}
-		if nsErr != nil {
-			return nsErr
-		}
+	if ns, err = resolveNamespace(dir, ns, c); err != nil {
+		return err
 	}
 	var uid [8]byte
 	if _, err := rand.Read(uid[:]); err != nil {
@@ -836,7 +813,7 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 		}
 	}
 	uidText := disktalk.XIDString(uid)
-	m, err := send(shellreq.DiskReq{Op: shellreq.DiskPull, UID: uidText, SHA: hex.EncodeToString(sum[:]), Name: filepath.Base(src)})
+	m, err := diskSend(shellreq.DiskReq{Op: shellreq.DiskPull, UID: uidText, SHA: hex.EncodeToString(sum[:]), Name: filepath.Base(src)}, c)
 	if err != nil {
 		return fmt.Errorf("%w (the upload chunks are kept in %s)", err, in)
 	}
@@ -845,11 +822,108 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 	if install == "" {
 		return nil
 	}
-	m, err = send(shellreq.DiskReq{Op: shellreq.DiskInstall, UID: uidText, Target: install})
+	m, err = diskSend(shellreq.DiskReq{Op: shellreq.DiskInstall, UID: uidText, Target: install}, c)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("%v: %v\n", m["target"], m["msg"])
+	return nil
+}
+
+// diskSend sends one disk request through the session and returns its reply.
+func diskSend(req shellreq.DiskReq, c remoteConn) (map[string]any, error) {
+	quiet := c
+	quiet.showStats = false
+	arg, err := marshalArg(req)
+	if err != nil {
+		return nil, err
+	}
+	b, err := callRemoteData(remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: func([]byte, uintptr) error { return nil }}, quiet)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// resolveNamespace is the helper's namespace folder: on the share when it is
+// there, else from the helper itself (a fresh helper has made no out\ yet).
+func resolveNamespace(dir, ns string, c remoteConn) (string, error) {
+	if n, err := findNamespace(dir, ns); err == nil {
+		return n, nil
+	} else if ns != "" {
+		return "", err
+	}
+	if m, err := diskSend(shellreq.DiskReq{Op: shellreq.DiskStatus}, c); err == nil {
+		if v, _ := m["ns"].(string); v != "" {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("no goui namespace in %s yet; name one with -ns", dir)
+}
+
+// shellOpCode maps a shell family name to its opcode.
+func shellOpCode(name string) (uint8, error) {
+	switch name {
+	case "sql":
+		return rdpbridge.ExecSQL, nil
+	case "az":
+		return rdpbridge.ExecAz, nil
+	case "ps":
+		return rdpbridge.ExecPS, nil
+	case "recipe":
+		return rdpbridge.ExecRecipe, nil
+	case "job":
+		return rdpbridge.ExecJob, nil
+	case "ctx":
+		return rdpbridge.ExecCtx, nil
+	case "disk":
+		return rdpbridge.ExecDisk, nil
+	}
+	return 0, fmt.Errorf("-op %q: use sql, az, ps, recipe, job, ctx or disk", name)
+}
+
+// queueRequest seals one request into the share's queue, for the helper to run
+// without a screen session (it needs -disk-queue).
+func queueRequest(args []string, cli shellCLI, c remoteConn) error {
+	// Like put: the flags may follow the subcommand.
+	fs := flag.NewFlagSet("disk queue", flag.ContinueOnError)
+	opName, arg := cli.queueOp, cli.queueArg
+	fs.StringVar(&opName, "op", opName, "")
+	fs.StringVar(&arg, "arg", arg, "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if cli.diskDir == "" {
+		return errors.New("disk queue: give -disk-dir (the shared folder on this machine, e.g. G:\\goui-disk)")
+	}
+	op, err := shellOpCode(opName)
+	if err != nil {
+		return err
+	}
+	if arg == "" {
+		return errors.New("disk queue: -arg is the request JSON the family would receive")
+	}
+	var v any
+	if err := json.Unmarshal([]byte(arg), &v); err != nil {
+		return fmt.Errorf("disk queue: -arg is not JSON: %w", err)
+	}
+	key, err := linkKey()
+	if err != nil {
+		return err
+	}
+	ns, err := resolveNamespace(cli.diskDir, cli.ns, c)
+	if err != nil {
+		return err
+	}
+	seq, err := disktalk.Enqueue(cli.diskDir, ns, disktalk.NewKeys(key), op, arg)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("queued request %d (op %#x) in %s\n", seq, op, filepath.Join(cli.diskDir, ns, "in"))
 	return nil
 }
 

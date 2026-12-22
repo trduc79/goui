@@ -102,6 +102,10 @@ type Config struct {
 	Update      bool          // -disk-update: accept host uploads, and install them
 	UploadDir   string        // where a pulled upload is staged (state/disk/uploads)
 	UploadTotal int64         // all staged uploads together (1 GB)
+	Queue       bool          // -disk-queue: run sealed requests from in\
+	// QueueExec runs one queued request (op and argument, exactly as the screen
+	// link would send them) through the helper's executor. Nil: nothing runs.
+	QueueExec func(ctx context.Context, op uint8, arg string) ([]byte, error)
 	// Install replaces a target (goui, plugin:<name>) with a verified upload and
 	// says what it did. Nil: installing is refused.
 	Install func(target, path string) (string, error)
@@ -217,6 +221,10 @@ type Helper struct {
 	rootReady bool
 	busy      []bool    // data streams that are writing
 	yieldTill time.Time // no new writes before this
+
+	queueLast  uint64 // the last queued request that ran
+	queueEpoch string // the host's queue epoch
+	badRequest int    // rounds an unreadable request was retried
 }
 
 // NewHelper opens the state folder, loads unfinished transfers and returns a
@@ -241,6 +249,7 @@ func NewHelper(cfg Config) (*Helper, error) {
 		}
 	}
 	h.load()
+	h.loadQueue()
 	return h, nil
 }
 
@@ -298,13 +307,20 @@ func (h *Helper) load() {
 	}
 }
 
-// Start runs the sender in the background.
+// Start runs the sender (and the request queue, when it is on) in the background.
 func (h *Helper) Start() {
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
 		h.loop()
 	}()
+	if h.cfg.Queue {
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			h.queueLoop()
+		}()
+	}
 }
 
 // Close stops the sender. It never waits for a drive call that is blocked.

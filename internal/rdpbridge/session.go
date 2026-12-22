@@ -248,6 +248,13 @@ func (e *Executor) account(ctx context.Context, fn func(context.Context) ([]byte
 	return fn(ctx)
 }
 
+// Call runs op through the allowlist exactly as a request from the host would.
+// The disk request queue uses it, so a queued request has the same families,
+// guards and audit as a screen request.
+func (e *Executor) Call(ctx context.Context, op uint8, arg string) ([]byte, error) {
+	return e.run(ctx, op, arg)
+}
+
 func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error) {
 	return e.account(ctx, func(ctx context.Context) ([]byte, error) {
 		e.mu.RLock()

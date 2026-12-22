@@ -194,6 +194,19 @@ func TestInstallUploadPlugin(t *testing.T) {
 	}
 }
 
+// A queued request names its family, which maps to the same opcode the link uses.
+func TestShellOpCode(t *testing.T) {
+	for name, want := range map[string]uint8{"sql": rdpbridge.ExecSQL, "az": rdpbridge.ExecAz, "ps": rdpbridge.ExecPS,
+		"recipe": rdpbridge.ExecRecipe, "job": rdpbridge.ExecJob, "ctx": rdpbridge.ExecCtx, "disk": rdpbridge.ExecDisk} {
+		if got, err := shellOpCode(name); err != nil || got != want {
+			t.Errorf("%s -> %#x %v, want %#x", name, got, err, want)
+		}
+	}
+	if _, err := shellOpCode("bogus"); err == nil {
+		t.Error("an unknown family was accepted")
+	}
+}
+
 func TestSizeFlag(t *testing.T) {
 	for in, want := range map[string]int64{"256KB": 256 << 10, "16MB": 16 << 20, "2gb": 2 << 30, "32KB/s": 32 << 10, "100": 100} {
 		var s sizeFlag

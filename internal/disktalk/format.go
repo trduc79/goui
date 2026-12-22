@@ -26,6 +26,7 @@ const (
 	KindProbe    byte = 3
 	KindAck      byte = 4
 	KindUpload   byte = 5 // a file the host sends to the helper (Phase D4)
+	KindRequest  byte = 6 // a queued request, or the queue's head (Phase D4)
 )
 
 // Flags of a sealed file.
@@ -133,6 +134,9 @@ func (k Keys) Probe(ns string) []byte { return k.derive([]byte("probe"), []byte(
 // Upload is the key of one host-to-remote upload.
 func (k Keys) Upload(uid [8]byte) []byte { return k.derive([]byte("u"), uid[:]) }
 
+// Queue is the key of the request queue in a namespace.
+func (k Keys) Queue(ns string) []byte { return k.derive([]byte("q"), []byte(ns)) }
+
 // Namespace is the folder name of one helper: 8 hex digits of an HMAC over the
 // helper's host and user, so no host or user name appears on the share.
 func (k Keys) Namespace(hostUser string) string {
@@ -149,7 +153,7 @@ func nonce(kind byte, dir byte, index uint32, attempt uint16) []byte {
 
 // direction byte: 0 remote to host, 1 host to remote.
 func dirOf(kind byte) byte {
-	if kind == KindAck || kind == KindUpload {
+	if kind == KindAck || kind == KindUpload || kind == KindRequest {
 		return 1
 	}
 	return 0
@@ -242,6 +246,15 @@ const UploadMax = 256 << 20
 // UploadName is the file name of one upload chunk in in\.
 func UploadName(uid [8]byte, idx uint32) string {
 	return fmt.Sprintf("u%s-%06d.gdk", XIDString(uid), idx)
+}
+
+// QueueHeadName is the fixed-name file that says how far the queue goes: the
+// helper reads it (one small file) instead of listing in\.
+const QueueHeadName = "q.gdk"
+
+// RequestName is the file name of one queued request.
+func RequestName(seq uint64) string {
+	return fmt.Sprintf("r%016x.gdk", seq)
 }
 
 // ParsedName is what a file name in out\ says before the file is opened.
