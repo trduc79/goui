@@ -265,6 +265,15 @@ func RequestName(seq uint64) string {
 	return fmt.Sprintf("r%016x.gdk", seq)
 }
 
+// ResponseDir is the folder under out\ where a request's answer is written
+// (the collector skips folders, so it never touches them).
+const ResponseDir = "res"
+
+// ResponseName is the file name of the answer to request seq.
+func ResponseName(seq uint64) string {
+	return fmt.Sprintf("r%016x-res.gdk", seq)
+}
+
 // ParsedName is what a file name in out\ says before the file is opened.
 type ParsedName struct {
 	Kind    byte

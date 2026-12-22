@@ -35,13 +35,16 @@ type QueueHead struct {
 }
 
 // QueuedRequest is the payload of r<seq>.gdk: the same op and argument a screen
-// request carries.
+// request carries, plus an id that its answer must repeat (a sequence number
+// can come round again after a head is restored, an id cannot).
 type QueuedRequest struct {
 	V     int    `json:"v"`
 	Seq   uint64 `json:"seq"`
+	RID   string `json:"rid"`
 	Epoch string `json:"epoch"`
 	Op    uint8  `json:"op"`
 	Arg   string `json:"arg"`
+	Reply bool   `json:"reply,omitempty"` // the host is waiting for an answer
 }
 
 // queueState is where the helper's queue got to. It survives a restart.
@@ -54,25 +57,28 @@ type queueState struct {
 // QueueMax is the largest request file (a ps script or SQL text can be big).
 const QueueMax = 4 << 20
 
-// Enqueue writes one sealed request and moves the head. It runs on the host,
-// where the share is a local folder (the collector writes there the same way).
-// A lock makes two host processes write in turn.
-func Enqueue(dir, ns string, keys Keys, op uint8, arg string) (uint64, error) {
+// Enqueue writes one sealed request and moves the head; it returns the request's
+// sequence number and id (which the answer repeats). wantReply asks the helper
+// for an answer. It runs on the host, where the share is a local folder (the
+// collector writes there the same way). A lock makes two host processes write in
+// turn.
+func Enqueue(dir, ns string, keys Keys, op uint8, arg string, wantReply bool) (uint64, string, error) {
 	if ns == "" {
-		return 0, errors.New("disktalk: the namespace is needed")
+		return 0, "", errors.New("disktalk: the namespace is needed")
 	}
 	if len(arg) > QueueMax {
-		return 0, errors.New("disktalk: the request is too large")
+		return 0, "", errors.New("disktalk: the request is too large")
 	}
 	in := join(dir, ns, "in")
 	if err := os.MkdirAll(in, 0o700); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	lock, err := filelock.Acquire(join(in, "q.lock"), 10*time.Second)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer lock.Release()
+	cleanOldResponses(dir, ns)
 	key := keys.Queue(ns)
 	head := readHead(in, key)
 	if head.V != 1 {
@@ -84,50 +90,55 @@ func Enqueue(dir, ns string, keys Keys, op uint8, arg string) (uint64, error) {
 		}
 		var r [4]byte
 		if _, err := rand.Read(r[:]); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		head = QueueHead{V: 1, Base: base, Head: base - 1, Epoch: hex.EncodeToString(r[:])}
 	}
 	seq := head.Head + 1
 	if seq > 1<<32-1 {
-		return 0, errors.New("disktalk: the request queue is full")
+		return 0, "", errors.New("disktalk: the request queue is full")
 	}
-	body, _ := json.Marshal(QueuedRequest{V: 1, Seq: seq, Epoch: head.Epoch, Op: op, Arg: arg})
+	var ridb [8]byte
+	if _, err := rand.Read(ridb[:]); err != nil {
+		return 0, "", err
+	}
+	rid := hex.EncodeToString(ridb[:])
+	body, _ := json.Marshal(QueuedRequest{V: 1, Seq: seq, RID: rid, Epoch: head.Epoch, Op: op, Arg: arg, Reply: wantReply})
 	var xid [8]byte
 	if _, err := rand.Read(xid[:]); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	file, err := Seal(key, Header{Kind: KindRequest, XID: xid, Index: uint32(seq), Attempt: 1}, body)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	// Written under a temp name and renamed: the helper never sees half a request.
 	tmp := join(in, RequestName(seq)+".tmp")
 	if err := os.WriteFile(tmp, file, 0o600); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := os.Rename(tmp, join(in, RequestName(seq))); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	head.Head = seq
 	hb, _ := json.Marshal(head)
 	var qx [8]byte
 	if _, err := rand.Read(qx[:]); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	hf, err := Seal(key, Header{Kind: KindRequest, XID: qx, Index: 0, Attempt: 2}, hb)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	qtmp := join(in, QueueHeadName+".tmp")
 	if err := os.WriteFile(qtmp, hf, 0o600); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := os.Rename(qtmp, join(in, QueueHeadName)); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	cleanOldRequests(in)
-	return seq, nil
+	return seq, rid, nil
 }
 
 // readHead opens q.gdk; the zero value when it is missing or not a head.
@@ -285,20 +296,73 @@ func (h *Helper) pollQueue() {
 				case <-ctx.Done():
 				}
 			}()
-			_, rerr := h.cfg.QueueExec(ctx, req.Op, req.Arg)
+			out, rerr := h.cfg.QueueExec(ctx, req.Op, req.Arg)
 			cancel()
 			fields := map[string]any{"seq": seq, "op": req.Op, "epoch": req.Epoch}
 			if rerr != nil {
 				fields["err"] = shortErr(rerr)
 			}
 			h.cfg.Audit("disk.request", fields)
+			h.reply(req, out, rerr)
 			continue
 		}
-		// A skipped request: move past it.
+		// A skipped request: move past it (nothing to answer: it could not be read).
 		h.mu.Lock()
 		h.queueLast, h.queueEpoch = seq, head.Epoch
 		_ = h.saveQueueLocked()
 		h.mu.Unlock()
+	}
+}
+
+// reply writes the small answer of a request as a sealed file the host can
+// read: out\res\r<seq>-res.gdk. It repeats the request's seq and id, so a stale
+// answer (a sequence number comes round again after a head is restored) is
+// never taken for this one. The collector ignores the res\ folder. A failure to
+// write it is not fatal, but the host should not wait for nothing.
+func (h *Helper) reply(req QueuedRequest, data []byte, rerr error) {
+	if !req.Reply {
+		return
+	}
+	dir := join(h.outDir, ResponseDir)
+	fail := func(err error) {
+		h.cfg.Audit("disk.reply", map[string]any{"seq": req.Seq, "err": shortErr(err)})
+	}
+	if err := h.drive.MkdirAll(dir); err != nil {
+		fail(err)
+		return
+	}
+	body := map[string]any{"v": 1, "seq": req.Seq, "rid": req.RID, "ok": rerr == nil}
+	if rerr != nil {
+		body["err"] = shortErr(rerr)
+	} else {
+		body["data"] = data // []byte: base64 in JSON, so any bytes survive
+	}
+	p, _ := json.Marshal(body)
+	var xid [8]byte
+	if _, err := rand.Read(xid[:]); err != nil {
+		fail(err)
+		return
+	}
+	file, err := Seal(h.cfg.Keys.Queue(h.cfg.Namespace), Header{Kind: KindRequest, XID: xid, Index: uint32(req.Seq), Attempt: 3}, p)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if _, err := h.drive.WriteFileOn(slotCtrl, join(dir, ResponseName(req.Seq)), file); err != nil {
+		fail(err)
+	}
+}
+
+// cleanOldResponses deletes answer files older than a week (the host side may
+// list and delete on the share; the helper may not).
+func cleanOldResponses(dir, ns string) {
+	folder := join(dir, ns, "out", ResponseDir)
+	ents, _ := os.ReadDir(folder)
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {
+			_ = os.Remove(join(folder, e.Name()))
+		}
 	}
 }
 

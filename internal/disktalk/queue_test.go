@@ -3,9 +3,12 @@ package disktalk
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -22,11 +25,11 @@ func TestQueueRunsEachRequestOnce(t *testing.T) {
 		return nil, nil
 	}
 	e := newE2E(t, OSFS{}, func(c *Config) { c.Queue, c.QueueExec = true, run })
-	s1, err := Enqueue(e.share, e.ns, e.keys, 44, `{"query":"SELECT 1"}`)
+	s1, _, err := Enqueue(e.share, e.ns, e.keys,  44, `{"query":"SELECT 1"}`, true)
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
-	s2, err := Enqueue(e.share, e.ns, e.keys, 45, `{"op":"status"}`)
+	s2, _, err := Enqueue(e.share, e.ns, e.keys,  45, `{"op":"status"}`, false)
 	if err != nil || s2 != s1+1 {
 		t.Fatalf("enqueue 2: %d %d %v", s1, s2, err)
 	}
@@ -72,7 +75,7 @@ func TestQueueSkipsABadRequest(t *testing.T) {
 			return nil, nil
 		}
 	})
-	if _, err := Enqueue(e.share, e.ns, e.keys, 46, `{}`); err != nil {
+	if _, _, err := Enqueue(e.share, e.ns, e.keys,  46, `{}`, false); err != nil {
 		t.Fatal(err)
 	}
 	// Corrupt the first request (as a torn write would) and queue another.
@@ -84,7 +87,7 @@ func TestQueueSkipsABadRequest(t *testing.T) {
 	if err := os.WriteFile(files[0], []byte("not a sealed file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Enqueue(e.share, e.ns, e.keys, 47, `{}`); err != nil {
+	if _, _, err := Enqueue(e.share, e.ns, e.keys,  47, `{}`, false); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 6; i++ {
@@ -97,13 +100,78 @@ func TestQueueSkipsABadRequest(t *testing.T) {
 	}
 }
 
+// The answer of a request is a sealed file under out\res\, which the collector
+// never touches.
+func TestQueueReply(t *testing.T) {
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Queue = true
+		c.QueueExec = func(_ context.Context, op uint8, arg string) ([]byte, error) {
+			if op == 44 {
+				return []byte(`{"cols":["n"],"rows":[[1]]}`), nil
+			}
+			return nil, errors.New("boom")
+		}
+	})
+	type replyBody struct {
+		Seq  uint64 `json:"seq"`
+		RID  string `json:"rid"`
+		OK   bool   `json:"ok"`
+		Data []byte `json:"data"`
+		Err  string `json:"err"`
+	}
+	read := func(seq uint64) replyBody {
+		t.Helper()
+		b, err := os.ReadFile(join(e.share, e.ns, "out", ResponseDir, ResponseName(seq)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hdr, pt, err := Open(e.keys.Queue(e.ns), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Kind != KindRequest || uint64(hdr.Index) != seq || hdr.Attempt != 3 {
+			t.Errorf("reply header %+v for seq %d", hdr, seq)
+		}
+		var m replyBody
+		if err := json.Unmarshal(pt, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ok, ridOK, err := Enqueue(e.share, e.ns, e.keys, 44, `{}`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.pollQueue()
+	if m := read(ok); !m.OK || m.RID != ridOK || m.Seq != ok || string(m.Data) != `{"cols":["n"],"rows":[[1]]}` {
+		t.Errorf("answer = %+v (rid %s)", m, ridOK)
+	}
+	bad, _, err := Enqueue(e.share, e.ns, e.keys, 45, `{}`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.pollQueue()
+	if m := read(bad); m.OK || !strings.Contains(m.Err, "boom") {
+		t.Errorf("error answer = %+v", m)
+	}
+	// No answer when the host did not ask for one.
+	quiet, _, err := Enqueue(e.share, e.ns, e.keys, 44, `{}`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.pollQueue()
+	if _, err := os.Stat(join(e.share, e.ns, "out", ResponseDir, ResponseName(quiet))); !os.IsNotExist(err) {
+		t.Errorf("an answer was written for a request that asked for none: %v", err)
+	}
+}
+
 // The head is rewritten (and resealed) on every enqueue, and each rewrite has
 // its own nonce: two heads never share one.
 func TestQueueNoncesAreUnique(t *testing.T) {
 	e := newE2E(t, OSFS{}, nil)
 	var got [][]byte
 	for i := 0; i < 3; i++ {
-		if _, err := Enqueue(e.share, e.ns, e.keys, 44, `{}`); err != nil {
+		if _, _, err := Enqueue(e.share, e.ns, e.keys,  44, `{}`, false); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(join(e.share, e.ns, "in", QueueHeadName))

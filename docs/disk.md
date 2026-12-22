@@ -125,8 +125,9 @@ goui remote disk queue -op sql -arg '{"host":"rpt","query":"SELECT ...","to":"di
 - A request that fails is not retried (the error is in the helper's audit): queue it again.
 - `-arg` is the request JSON as the family's helper handler expects it; only the helper's checks
   apply to it (the host does not plan it like `goui remote` does).
-- The reply is not sent back: a request that should bring data out uses `-to disk` (or exports a
-  finished job), and the result arrives as a normal transfer (`goui disk ls`).
+- The small reply comes back as a sealed file in `out\res\` (the collector ignores that folder):
+  add `-wait 60` to `disk queue` and it is printed (or its error). Big data still goes the normal
+  way: use `-to disk` (or export a finished job) and collect it with `goui disk ls`.
 - The queue runs while the session is locked too (that is the point of unattended work).
 
 Results are gzip files (`.csv.gz`, `.jsonl.gz`, `.txt.gz`) in `%LOCALAPPDATA%\goui\disk\recv\<id>\`,
@@ -210,5 +211,4 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
   remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
   the plan. Antivirus and disconnect behaviour still need a person.
 - **D3** the long run test.
-- **D4** the request queue's reply channel (a queued request's small result does not come back; use
-  `-to disk`), and using an upload as a query or script file (`sql -f @u12`).
+- **D4** using an upload as a query or script file (`sql -f @u12`, `ps -f @u12`).
