@@ -32,6 +32,17 @@ func postedFirstPieceGate(index int, posted bool) bool {
 	return posted && index == 0
 }
 
+// postLine reports whether a line is sent with posted input. Background mode
+// always posts. A foreground session posts only its goodbye (closing), and only
+// while the session is behind: the goodbye is typed while no command runs, with
+// -reuse long after the user got their window back, so it must not bring the
+// session forward. With the session in front the goodbye is typed as before,
+// because the focus messages posted around the keys would tell a client that
+// really has focus that it lost it.
+func postLine(background, closing, sessionInFront bool) bool {
+	return background || (closing && !sessionInFront)
+}
+
 // inputModeName labels the input mode for metrics.
 func inputModeName(posted bool) string {
 	if posted {

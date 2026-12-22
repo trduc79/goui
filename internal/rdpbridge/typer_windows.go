@@ -51,6 +51,11 @@ type lineTyper struct {
 	w  *codeWatcher
 	fg *foregroundDelivery
 	bg *postedDelivery
+
+	// closing is set just before the goodbye, for a helper that decodes
+	// lower-case lines: from then on a foreground session posts its lines while
+	// it is behind (postLine), so closing it never brings it forward.
+	closing atomic.Bool
 }
 
 // newLineTyper returns a typer for the session window and its input window
@@ -68,7 +73,11 @@ func newLineTyper(session, input uintptr, capture ScreenReader, p visualcode.Par
 // per line, as it always was; the hub reuses a session only with the same input
 // settings, and the plan's step 4 fixes the mode at connect.
 func (t *lineTyper) delivery() lineDelivery {
-	if PostedInput() {
+	background, closing := PostedInput(), t.closing.Load()
+	if postLine(background, closing, t.fg.sessionForeground()) {
+		if !background {
+			Logf("host: the session is behind; typing the goodbye with posted input, so it stays there")
+		}
 		return t.bg
 	}
 	return t.fg

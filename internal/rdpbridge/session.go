@@ -576,6 +576,7 @@ type HostSession struct {
 	nextID  uint32
 	mu      sync.Mutex
 	waiters map[uint32]chan Result
+	onBye   []func()
 	onClose []func()
 
 	errOnce sync.Once
@@ -671,6 +672,13 @@ func (s *HostSession) HelperSupportsLowerLines() bool {
 func (s *HostSession) Close() error {
 	gb := time.Now()
 	defer func() { Stats.Since("goodbye", gb) }()
+	s.mu.Lock()
+	bye := s.onBye
+	s.onBye = nil
+	s.mu.Unlock()
+	for _, f := range bye {
+		f()
+	}
 	bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
 	if err := s.pipe.SendMessage(bctx, Pack([]byte{OpBye})); err != nil {
 		Logf("host: goodbye sent, no acknowledgement (%v)", err)
@@ -687,6 +695,15 @@ func (s *HostSession) Close() error {
 		f()
 	}
 	return nil
+}
+
+// OnBeforeBye registers f to run once when the session is closed, just before
+// the goodbye is sent. ConnectHost uses it to type the goodbye without taking
+// the foreground. Hooks run in registration order.
+func (s *HostSession) OnBeforeBye(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onBye = append(s.onBye, f)
 }
 
 // OnClose registers f to run once when the session is closed, after the link
