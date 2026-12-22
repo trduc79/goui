@@ -24,6 +24,12 @@ var browser = appwin.Match{
 	Classes:   []string{"chrome_widgetwin_1"},
 }
 
+// FindWindow locates an Edge browser window (restoring it from the tray if
+// needed). hwnd may be zero to search.
+func FindWindow(hwnd uintptr) (uintptr, error) {
+	return appwin.Resolve(hwnd, browser)
+}
+
 // browserWindow reports whether a window is a usable Edge browser window:
 // visible, class Chrome_WidgetWin_1 exactly, and not the undocked DevTools
 // window. DevTools is only excluded when its title has no browser suffix

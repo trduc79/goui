@@ -829,6 +829,111 @@ func tools(e *automation.Engine) []tool {
 			},
 		},
 		{
+			Name:        "goui_edge_status",
+			Description: "Get the native Edge window status: active tab, omnibox URL, page title and any open dialog (text, fields, buttons; credential/certificate prompts are flagged and never answered).",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Edge window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_edge_tabs",
+			Description: "List the native Edge tab strip (name, selected state).",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Edge window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Tabs()
+			},
+		},
+		{
+			Name:        "goui_edge_navigate",
+			Description: "Put a URL or search text in Edge's address bar and press Enter, then verify the omnibox or page title changed. Uses background posted input only.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Edge window handle."),
+				"url":  desc(pStr, "URL or search text."),
+			}, "url"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Navigate(a.str("url"))
+			},
+		},
+		{
+			Name:        "goui_edge_activate_tab",
+			Description: "Select an Edge tab by name or 1-based index with the UIA SelectionItem pattern.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Edge window handle."),
+				"tab":   desc(pStr, "Tab name."),
+				"index": desc(pInt, "1-based tab index (overrides tab)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.ActivateTab(a.str("tab"), int(a.num("index", 0)))
+			},
+		},
+		{
+			Name: "goui_edge_answer_dialog",
+			Description: "Fill fields by name and press a button in an open Edge dialog. " +
+				"Credential/certificate prompts are refused, never answered, and returned for the user. Field values are typed into the app but never logged.",
+			InputSchema: schema(map[string]any{
+				"hwnd":   desc(pAnyID, "Optional Edge window handle."),
+				"fields": map[string]any{"type": "object", "additionalProperties": pStr, "description": "Field name (substring) -> value."},
+				"button": desc(pStr, "Button name to press."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				values := map[string]string{}
+				if m, ok := a["fields"].(map[string]any); ok {
+					for k, v := range m {
+						if str, ok := v.(string); ok {
+							values[k] = str
+						}
+					}
+				}
+				return c.AnswerDialog(values, a.str("button"))
+			},
+		},
+		{
 			Name:        "goui_onenote_status",
 			Description: "Open OneNote if needed and return its window, active tab, [W] writability status, tabs, and navigation items.",
 			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional OneNote window handle.")}),
