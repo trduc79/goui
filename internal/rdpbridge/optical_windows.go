@@ -35,26 +35,3 @@ type WindowCapturer struct {
 func (c WindowCapturer) Capture() (image.Image, error) {
 	return w32.CaptureWindow(c.HWND)
 }
-
-// KeyTyper implements LineWriter by posting a line of WM_CHAR events followed by
-// Enter into a window. Posting WM_CHAR (rather than SendInput scancodes) means
-// the remote keyboard layout does not reinterpret the characters.
-type KeyTyper struct {
-	HWND uintptr // the session input window (IHWindowClass)
-}
-
-// TypeLine posts line plus a submitting Enter. ctx is accepted for interface
-// symmetry; PostText does not block on the remote.
-func (k KeyTyper) TypeLine(ctx context.Context, line string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w32.PostText(k.HWND, line, true)
-}
-
-// NewWindowsHostTransport builds the host optical Transport over a live session:
-// sessionHWND is screenshotted for the uplink, inputHWND is typed into for the
-// downlink. Pair it with a Link (and a Sealer) exactly like the loopback tests.
-func NewWindowsHostTransport(sessionHWND, inputHWND uintptr, o OpticalOptions) Transport {
-	return NewHostTransport(KeyTyper{HWND: inputHWND}, WindowCapturer{HWND: sessionHWND}, o)
-}
