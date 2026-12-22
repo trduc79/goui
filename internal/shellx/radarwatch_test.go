@@ -286,6 +286,36 @@ func TestRadarWatchRejectsUnsupportedProbe(t *testing.T) {
 	}
 }
 
+func TestRadarWatchSQLMapRequiresApprovedAlias(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "radar.json")
+	s, _ := newTestService(t, "az,sql", func(c *Config) { c.SQLHosts = testHosts })
+	for _, alias := range []string{"unknown", "rpt"} {
+		b, err := json.Marshal(radar.Schedule{MapSQLHost: alias})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w, err := StartRadarWatch(s, path, filepath.Join(dir, "events.jsonl"), nil)
+		if alias == "unknown" {
+			if err == nil {
+				w.Close()
+				t.Fatal("unapproved SQL alias was accepted")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.Runner.Watch.NextRun(radar.JobMapSQL).IsZero() {
+			t.Fatal("approved SQL map was not scheduled")
+		}
+		w.Close()
+	}
+}
+
 func TestRadarWatchLoop(t *testing.T) {
 	dir := t.TempDir()
 	jsonPath := filepath.Join(dir, "radar.json")

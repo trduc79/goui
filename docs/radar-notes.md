@@ -134,8 +134,18 @@ description. The hub validates them before writing and applies each ADF or
 Power BI node/edge to its persistent graph before advancing the same durable
 source cursor. Oversized rows fail the watch job explicitly rather than
 silently losing lineage. This does not yet include all SQL/Databricks harvest
-paths, incremental versions, column lineage, run/update history or the three
-owner-reviewed pilot reports.
+paths, incremental versions, column lineage or the three owner-reviewed pilot
+reports.
+
+An operator can opt into a nightly `map.sql` harvest with
+`"map_sql_host":"<approved SQL alias>"` in the helper's `radar.json`. Startup
+rejects an alias not present in the helper's SQL allowlist or a missing SQL
+family. The job runs the existing read-only procedure-reference recipe and
+exports each directional SQL table/procedure row as a watched observed edge;
+the host applies those rows via the same durable Map ingestion path. ADF
+factory context and SQL metadata access must be configured on the helper.
+This does not imply that all procedure calls, dynamic SQL, Databricks lineage
+or production report links are mapped.
 
 ## Watched run timing (2026-12-22)
 

@@ -20,6 +20,7 @@ const (
 	JobDbx      = "dbx"
 	JobPbi      = "pbi"
 	JobMap      = "map"
+	JobMapSQL   = "map-sql"
 	JobProbes   = "probes"
 )
 
@@ -64,8 +65,9 @@ type Schedule struct {
 	Pbi         any       `json:"pbi,omitempty"`
 	Every       Every     `json:"every,omitempty"`
 	Followups   Followups `json:"followups,omitempty"`
-	Probes      string    `json:"probes,omitempty"`       // operator-installed probes.json, relative to radar.json
-	Targets     Targets   `json:"targets,omitempty"`      // operator-approved target aliases
+	Probes      string    `json:"probes,omitempty"`  // operator-installed probes.json, relative to radar.json
+	Targets     Targets   `json:"targets,omitempty"` // operator-approved target aliases
+	MapSQLHost  string    `json:"map_sql_host,omitempty"`
 	WhileLocked string    `json:"while_locked,omitempty"` // pause (default), run
 }
 
@@ -92,6 +94,7 @@ var defaultEvery = map[string]time.Duration{
 	JobDbx:      15 * time.Minute,
 	JobPbi:      30 * time.Minute,
 	JobMap:      24 * time.Hour,
+	JobMapSQL:   24 * time.Hour,
 	JobProbes:   5 * time.Minute,
 }
 
@@ -236,6 +239,9 @@ func NewWatch(s *Schedule, at time.Time, loc *time.Location) *Watch {
 	}
 	if s.Probes != "" {
 		w.next[JobProbes] = at
+	}
+	if s.MapSQLHost != "" {
+		w.next[JobMapSQL] = at
 	}
 	return w
 }

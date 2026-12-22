@@ -25,6 +25,7 @@ type RadarJobs struct {
 	Probes     *radar.ProbeFile
 	Targets    radar.Targets
 	Now        func() time.Time
+	MapSQLHost string
 	seen       map[string]string
 	probeSeen  map[string]bool
 	hour       int64
@@ -96,6 +97,20 @@ func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, err
 	switch job {
 	case radar.JobProbes:
 		return j.runProbes(ctx)
+	case radar.JobMapSQL:
+		tt, err := j.run(ctx, "map.sql", "host="+j.MapSQLHost)
+		if err != nil {
+			return nil, err
+		}
+		var out []radar.JobResult
+		for _, row := range tt.Rows {
+			event, err := mapJobResult("observed", tt.Cols, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, event)
+		}
+		return out, nil
 	case radar.JobFailures:
 		_, c, err := j.S.radarCall("adf.failures", nil)
 		if err != nil {

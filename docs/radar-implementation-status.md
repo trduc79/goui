@@ -78,10 +78,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 ### 3. Complete and feed the Map (R3)
 
-- [~] The sealed watch transports ingestible ADF/PBI map rows and the hub
+- [~] The sealed watch transports ingestible ADF/PBI map rows and optional
+  SQL procedure read/write edges from an approved SQL host, and the hub
   applies them before advancing its source cursor. ADF references now
   distinguish nested input reads from output writes, with a fallback for
-  older rows. Still connect SQL/Databricks and other harvesters, incremental
+  older rows. Still connect Databricks and other harvesters, incremental
   hashes/cursors, schedules and run history with consistent dataset IDs.
 - [ ] Finish pipeline tree: nested activities, `dependsOn` order, run-derived
   dynamic calls, parameterized child instances, shared children and rolled-up

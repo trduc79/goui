@@ -26,6 +26,14 @@ func StartRadarWatch(s *Service, radarJSON, eventsPath string, now func() time.T
 	if err != nil {
 		return nil, err
 	}
+	if sched.MapSQLHost != "" {
+		if !s.cfg.Has("sql") {
+			return nil, fmt.Errorf("radar: map_sql_host needs the sql family")
+		}
+		if _, ok := s.cfg.SQLHosts[sched.MapSQLHost]; !ok {
+			return nil, fmt.Errorf("radar: map_sql_host %q is not an allowed SQL alias", sched.MapSQLHost)
+		}
+	}
 	var probes *radar.ProbeFile
 	if sched.Probes != "" {
 		aliases := make(map[string]bool, len(sched.Targets))
@@ -57,7 +65,7 @@ func StartRadarWatch(s *Service, radarJSON, eventsPath string, now func() time.T
 	loc := time.UTC // the business zone of radar.json is the next step
 	w := radar.NewWatch(sched, now(), loc)
 	jobs := &RadarJobs{S: s, PerFailure: sched.Followups.PerFailure, PerHour: sched.Followups.PerHour,
-		Probes: probes, Targets: sched.Targets, Now: now}
+		Probes: probes, Targets: sched.Targets, Now: now, MapSQLHost: sched.MapSQLHost}
 	last, err := sink.Replay(func(e radar.Event) error {
 		if e.Kind == "packet" {
 			var p failurePacket

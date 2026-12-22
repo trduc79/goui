@@ -2,8 +2,11 @@ package shellx
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"goui/internal/shellx/radar"
 )
 
 func TestMapSQL(t *testing.T) {
@@ -50,5 +53,22 @@ func TestMapSQL(t *testing.T) {
 	// The procedure is queried once even though two activities call it.
 	if queries != 1 || strings.Join(got.Params, ",") != "dbo.usp_Load" {
 		t.Errorf("queries = %d, params = %v", queries, got.Params)
+	}
+	if err := s.ctx.Set(map[string]string{"rg": "rg-data", "df": "adf-prod"}); err != nil {
+		t.Fatal(err)
+	}
+	jobs := &RadarJobs{S: s, MapSQLHost: "rpt"}
+	events, err := jobs.Run(context.Background(), radar.JobMapSQL)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("watched SQL map = %+v, %v", events, err)
+	}
+	var edge struct {
+		Kind string            `json:"kind"`
+		Row  map[string]string `json:"row"`
+	}
+	if err := json.Unmarshal([]byte(events[0].Line), &edge); err != nil ||
+		events[0].Kind != "map" || edge.Kind != "observed" ||
+		edge.Row["from"] != "sql:rpt/dbo.Control" || edge.Row["kind"] != "reads" {
+		t.Fatalf("watched SQL read edge = %+v, %v", events[0], err)
 	}
 }
