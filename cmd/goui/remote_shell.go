@@ -331,6 +331,28 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		arg, err := marshalArg(req)
 		return remoteCall{op: rdpbridge.ExecSQL, arg: arg, render: render}, err
 
+	case "cmd":
+		if len(args) > 0 {
+			return remoteCall{}, fmt.Errorf("cmd: unexpected argument %q (give the command with -c)", args[0])
+		}
+		command := strings.TrimSpace(c.script)
+		if command == "" {
+			return remoteCall{}, errors.New("usage: goui remote cmd -c \"<command>\"   (one line for cmd.exe, e.g. -c \"ipconfig /all\")")
+		}
+		if len(command) > shellreq.MaxScript {
+			return remoteCall{}, fmt.Errorf("cmd: the command is %d bytes; the limit is %d", len(command), shellreq.MaxScript)
+		}
+		if strings.ContainsAny(command, "\x00\r\n") {
+			return remoteCall{}, errors.New("cmd: the command must be one line (no line breaks); join commands with &")
+		}
+		opts, err := c.opts()
+		if err != nil {
+			return remoteCall{}, err
+		}
+		opts.As = ""
+		arg, err := marshalArg(shellreq.CmdReq{Command: command, Opts: opts})
+		return remoteCall{op: rdpbridge.ExecCmd, arg: arg, render: render}, err
+
 	case "ps":
 		if len(args) > 0 {
 			return remoteCall{}, fmt.Errorf("ps: unexpected argument %q (give the script with -c or -f)", args[0])
@@ -507,6 +529,9 @@ func cmdRemoteShell(sub string, args []string) error {
 	if sub == "az" {
 		fs.StringVar(&cli.query, "query", "", "JMESPath query run by az on the remote, to return only what you need (the cheapest way to save bytes)")
 		fs.BoolVar(&cli.list, "list", false, "print the az commands the helper allows and stop")
+	}
+	if sub == "cmd" {
+		fs.StringVar(&cli.script, "c", "", "the command line cmd.exe runs on the remote (one line; join commands with &)")
 	}
 	if sub == "ps" {
 		fs.StringVar(&cli.script, "c", "", "the PowerShell script to run")

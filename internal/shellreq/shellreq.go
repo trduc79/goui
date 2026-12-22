@@ -80,6 +80,15 @@ type PSReq struct {
 	Opts
 }
 
+// CmdReq is one command line for a classic command shell (cmd.exe; Git Bash is
+// planned, see docs/plan-gitbash-shell.md). The command is run as it is given:
+// it is not a PowerShell script, takes no parameters and has no stdin. The reply
+// is always text.
+type CmdReq struct {
+	Command string `json:"command"`
+	Opts
+}
+
 // NeedScript is what the helper's error says when it does not hold a script hash.
 const NeedScript = "need-script"
 

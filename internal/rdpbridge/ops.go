@@ -58,6 +58,10 @@ const (
 	// (read with [Console]::In.ReadLine()). Argument: JSON shellreq.PSReq. Only
 	// with -shell ps; the helper serves it as a stream handler.
 	ExecPSStream uint8 = 0x2D
+	// ExecCmd runs one command line with cmd.exe as the helper's user, for a
+	// session where PowerShell is missing or blocked. Argument: JSON shellreq.CmdReq.
+	// High risk: only with -shell cmd.
+	ExecCmd uint8 = 0x2E
 )
 
 // IsDiskOp reports whether op belongs to the disk (bulk) path.
@@ -70,7 +74,7 @@ func IsStreamOp(op uint8) bool { return op == ExecPSStream }
 // IsShellOp reports whether op belongs to the shell family of operations.
 func IsShellOp(op uint8) bool {
 	switch op {
-	case ExecPS, ExecPSStream, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob:
+	case ExecPS, ExecPSStream, ExecCmd, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob:
 		return true
 	}
 	return false

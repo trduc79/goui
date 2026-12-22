@@ -281,6 +281,9 @@ func registerShellOps(exec *rdpbridge.Executor) {
 	if cfg.Has("az") {
 		reg("az", rdpbridge.ExecAz, shellSvc.Jobbed("az", shellSvc.Az))
 	}
+	if cfg.Has("cmd") {
+		reg("cmd", rdpbridge.ExecCmd, shellSvc.Jobbed("cmd", shellSvc.Cmd))
+	}
 	if cfg.Has("ps") {
 		reg("ps", rdpbridge.ExecPS, shellSvc.Jobbed("ps", shellSvc.PS))
 		// The streaming form (ExecPSStream) lets stdin lines reach the script
@@ -360,6 +363,9 @@ func setupShell(families string, cfg shellx.Config) error {
 	if svc.Config().Has("ps") {
 		rdpbridge.Logf("WARNING: the ps family lets whoever holds the link key run any PowerShell as %s in this session", os.Getenv("USERNAME"))
 	}
+	if svc.Config().Has("cmd") {
+		rdpbridge.Logf("WARNING: the cmd family lets whoever holds the link key run any cmd.exe command as %s in this session", os.Getenv("USERNAME"))
+	}
 	return nil
 }
 
@@ -438,6 +444,7 @@ func cmdHelper(args []string) error {
 	fs.IntVar(&shellCfg.ScriptCache, "shell-script-cache", 32, "ps scripts kept in memory so the host can run them again by hash (0 = none)")
 	fs.DurationVar(&shellCfg.PSTTL, "shell-ps-ttl", 60*time.Minute, "the ps family switches itself off this long after the helper starts (0 = never)")
 	fs.BoolVar(&shellCfg.PSCLM, "shell-ps-clm", false, "run ps scripts in PowerShell's ConstrainedLanguage mode")
+	fs.DurationVar(&shellCfg.CmdTTL, "shell-cmd-ttl", 60*time.Minute, "the cmd family switches itself off this long after the helper starts (0 = never)")
 	fs.StringVar(&shellCfg.Audit, "shell-audit", "full", "audit log of shell calls in <shell-dir>\\audit.jsonl: full (the default: also the az arguments, SQL text and script text), hash (hashes only) or off")
 	fs.BoolVar(&shellCfg.Redact, "shell-redact", true, "mask payment card numbers and e-mail addresses in ps and sql output")
 	fs.DurationVar(&shellCfg.JobWait, "shell-wait", 15*time.Second, "how long the host waits for a shell call before it goes on in the background as a job (a call can ask for another wait, at most 100s)")
@@ -660,7 +667,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|ctx|paste> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|paste> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -669,7 +676,7 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" {
+	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {

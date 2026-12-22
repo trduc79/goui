@@ -25,7 +25,7 @@ import (
 
 // Config is how the helper's operator set the shell family up.
 type Config struct {
-	// Families switched on: "az", "ps", "sql". (The adf recipes are part of az.)
+	// Families switched on: "az", "ps", "cmd", "sql". (The adf recipes are part of az.)
 	Families []string
 	PSExe    string // PowerShell to run; default powershell.exe (5.1)
 	UsePwsh  bool   // default to pwsh.exe (PowerShell 7) instead
@@ -75,7 +75,9 @@ type Config struct {
 	// PSTTL turns the ps family off this long after the helper started. Zero: never.
 	PSTTL time.Duration
 	// PSCLM runs free scripts in PowerShell's ConstrainedLanguage mode.
-	PSCLM  bool
+	PSCLM bool
+	// CmdTTL turns the cmd family off this long after the helper started. Zero: never.
+	CmdTTL time.Duration
 	Audit  string // off, hash (default) or full
 	Redact bool   // mask card numbers and e-mail addresses in ps output
 	// DiskRaw lets the disk path export unredacted rows (-disk-raw). It is a
@@ -104,13 +106,13 @@ func ParseFamilies(v string) ([]string, error) {
 			continue
 		}
 		switch f {
-		case "az", "ps", "sql":
+		case "az", "ps", "cmd", "sql":
 			out = append(out, f)
 			seen[f] = true
 		case "adf":
 			return nil, errors.New("-shell adf: the adf recipes are part of the az family; use -shell az")
 		default:
-			return nil, fmt.Errorf("-shell: unknown family %q (az, ps)", f)
+			return nil, fmt.Errorf("-shell: unknown family %q (az, ps, cmd, sql)", f)
 		}
 	}
 	return out, nil
@@ -309,6 +311,17 @@ func (s *Service) Describe() []string {
 				out = append(out, "shell ps: ON, but "+err.Error())
 			} else {
 				out = append(out, fmt.Sprintf("shell ps: ON, FREE SCRIPTS ARE ALLOWED (%s; %s; CLM %v)", exe, ttl, s.cfg.PSCLM))
+			}
+		case "cmd":
+			exe, err := findCmd()
+			ttl := "never switches off"
+			if s.cfg.CmdTTL > 0 {
+				ttl = "switches off after " + s.cfg.CmdTTL.String()
+			}
+			if err != nil {
+				out = append(out, "shell cmd: ON, but "+err.Error())
+			} else {
+				out = append(out, fmt.Sprintf("shell cmd: ON, FREE COMMANDS ARE ALLOWED (%s; %s)", exe, ttl))
 			}
 		}
 	}

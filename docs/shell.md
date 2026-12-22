@@ -323,9 +323,22 @@ default (`-shell-redact`): card-like numbers (13-19 digits that pass the Luhn
 check) become `****1234` and e-mail addresses `a***@domain`. This is a safety
 net, not a guarantee.
 
+## `goui remote cmd` (free cmd.exe, high risk)
+A fallback for a session where PowerShell is missing or blocked. It runs **one line** with
+`cmd.exe /d /s /c` as the helper's user (code page switched to UTF-8), for example
+`goui remote cmd -c "ipconfig /all"`. A line break is refused rather than run half; join commands
+with `&`. A non-zero exit code is an error, stderr is appended after `[stderr]`.
+
+It has exactly the safeguards of `ps`: opt-in (`-shell cmd`), a warning at start, it switches itself
+off 60 minutes after the helper starts (`-shell-cmd-ttl`, 0 = never), the audit log has hashes
+only (full text only with `-shell-audit full`), and output is masked and budgeted like every other
+reply. **There is no safe subset of cmd either**, and turning it on bypasses a deliberate block of
+PowerShell, so it is a decision for whoever owns the VM's policy. The MCP tool is `goui_remote_cmd`.
+Git Bash is planned the same way: [plan-gitbash-shell.md](plan-gitbash-shell.md).
+
 ## MCP tools
 `goui mcp` offers the same operations to an AI client: `goui_remote_adf`, `goui_remote_az`,
-`goui_remote_sql`, `goui_remote_ps`, `goui_remote_job` and `goui_remote_ctx` (plus the disk tools in
+`goui_remote_sql`, `goui_remote_ps`, `goui_remote_cmd`, `goui_remote_job` and `goui_remote_ctx` (plus the disk tools in
 [disk.md](disk.md)). `adf`, `az` and `sql` take `changed` (the `-changed` mode). Each one runs
 `goui remote <sub> -json ...`, so the hub, the host-side checks and the helper's allowlists are
 exactly those of the command line, and a helper without the family answers that it does not
@@ -339,11 +352,12 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 ## Helper flags
 | Flag | Default | Meaning |
 |---|---|---|
-| `-shell az,ps` | none (env `GOUI_SHELL`) | families to serve; `adf` and `sql` are planned and refused for now |
+| `-shell az,ps,cmd` | none (env `GOUI_SHELL`) | families to serve; `adf` and `sql` are planned and refused for now |
 | `-az-exe <path>` | PATH | path of `az.cmd` (or `az`) |
 | `-shell-exe <path>` (or `GOUI_PS_EXE`), `-shell-pwsh` | powershell.exe | the PowerShell for `ps` |
 | `-shell-max-bytes`, `-shell-max-rows` | 6144, 200 | default reply budget |
 | `-shell-ps-ttl` | 60m | `ps` switches off this long after start (0 = never) |
+| `-shell-cmd-ttl` | 60m | `cmd` switches off this long after start (0 = never) |
 | `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |
 | `-shell-audit full\|hash\|off` | full | what the audit log records |
 | `-shell-adf-write` | off | allow the adf write actions (rerun, cancel), see "Write actions" |
