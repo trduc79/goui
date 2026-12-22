@@ -358,55 +358,64 @@ func TestPSBudgetAndTruncation(t *testing.T) {
 func TestProcessTreeIsKilled(t *testing.T) {
 	needPowerShell(t)
 	s, _ := newTestService(t, "ps", nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	countPings := func() string {
 		out, _ := exec.Command(psExe(t), "-NoProfile", "-Command",
 			`(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | Measure-Object).Count`).Output()
 		return strings.TrimSpace(string(out))
 	}
-	// Prove the child exists while the script runs, so "0 left" below means
-	// something. Poll instead of checking once: a slow machine may need a while
-	// to start the child.
-	alive := make(chan string, 1)
+	// Run the call in the background and cancel it ourselves once the child is
+	// visible: a slow machine must not race a fixed deadline.
+	callDone := make(chan error, 1)
 	go func() {
-		deadline := time.Now().Add(3500 * time.Millisecond)
-		for {
-			n := countPings()
-			if n != "0" && n != "" {
-				alive <- n
-				return
-			}
-			if time.Now().After(deadline) {
-				alive <- n
-				return
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
+		// The child is a ping with a recognisable arguments list, started from the script.
+		_, err := s.PS(ctx, psArg(t, shellreq.PSReq{Script: `Start-Process -FilePath ping.exe -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru | Out-Null; Start-Sleep -Seconds 60`}))
+		callDone <- err
 	}()
-	t0 := time.Now()
-	// The child is a ping with a recognisable arguments list, started from the script.
-	_, err := s.PS(ctx, psArg(t, shellreq.PSReq{Script: `Start-Process -FilePath ping.exe -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru | Out-Null; Start-Sleep -Seconds 60`}))
-	if err == nil || !strings.Contains(err.Error(), "did not finish") {
-		t.Fatalf("cancel = %v", err)
+	seen := ""
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
+		if n := countPings(); n != "0" && n != "" {
+			seen = n
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
-	if time.Since(t0) > 15*time.Second {
-		t.Errorf("the call took %v to stop", time.Since(t0))
+	if seen == "" {
+		cancel()
+		<-callDone
+		t.Fatalf("the child ping never appeared, so the kill below would prove nothing")
 	}
-	time.Sleep(500 * time.Millisecond)
-	if n := <-alive; n == "0" || n == "" {
-		t.Errorf("the child ping was not running during the call (count %q): the test proves nothing", n)
+	tc := time.Now()
+	cancel()
+	select {
+	case err := <-callDone:
+		if err == nil || !strings.Contains(err.Error(), "did not finish") {
+			t.Fatalf("cancel = %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the call did not stop after cancel")
 	}
-	// Any ping started by this test with "-n 60" must be gone.
-	if n := countPings(); n != "0" {
-		t.Errorf("%s ping process(es) from the cancelled script are still running", n)
+	if d := time.Since(tc); d > 20*time.Second {
+		t.Errorf("the call took %v to stop after cancel", d)
+	}
+	// Any ping started by this test must be gone; the kill can take a moment.
+	gone := false
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
+		if n := countPings(); n == "0" {
+			gone = true
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if !gone {
+		t.Error("ping process(es) from the cancelled script are still running")
 		if exe, ferr := findPS("", false); ferr == nil {
 			_ = exec.Command(exe, "-NoProfile", "-Command",
 				`Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`).Run()
 		}
 	}
 }
-
 func TestPSTempFilesAreRemoved(t *testing.T) {
 	needPowerShell(t)
 	s, _ := newTestService(t, "ps", nil)
