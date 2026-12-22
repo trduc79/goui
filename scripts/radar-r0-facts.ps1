@@ -75,7 +75,9 @@ if ($az) {
     $databricks = 0
     foreach ($d in @(JsonOf (az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null))) {
       $kids = @()
-      foreach ($a in @($d.properties.activities)) {
+      $acts = @($d.properties.activities)
+      if ($acts.Count -eq 0) { $acts = @($d.activities) } # the list form may be flat
+      foreach ($a in $acts) {
         if ($a.type -eq 'ExecutePipeline') { $kids += $a.typeProperties.pipeline.referenceName }
         if ($a.type -eq 'ExecuteSSISPackage') { $ssis++ }
         if ($a.type -like 'Databricks*') { $databricks++ }
@@ -110,6 +112,7 @@ if ($az) {
       foreach ($x in @($acts) | Select-Object -First 2) {
         Say 'fail' ($x.t + ' ' + $x.c + ' ' + (Norm $x.m))
       }
+      if (@($acts).Count -eq 0) { Say 'fail' ('run ' + $r.p + ' (no failed activity in the window)') }
     }
 
     # Does the helper's az login reach Power BI? (yes/no, no token)
