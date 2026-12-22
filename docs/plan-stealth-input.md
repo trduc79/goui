@@ -3,9 +3,9 @@
 Status: probe done for mstsc (section 11). Background typing works with
 `-direct -technique focus` while the session is behind another window, and
 through the hub too (and so every MCP remote tool): the hub carries the
-technique since #79, checked live on 2026-12-22. Steps 1 to 3 of the order
-of work are merged (step 3 in #88, with the goodbye fix in #87); step 4 is
-next. Section 12 lists what blocked the work,
+technique since #79, checked live on 2026-12-22. Steps 1 to 4 of the order
+of work are merged (step 3 in #88, with the goodbye fix in #87; step 4, the
+mode decided at connect, in #90); step 5 is next. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
@@ -381,6 +381,26 @@ the keyboard; goui does not press real modifiers), and a yellow code during
 a background line (the hub runs one command at a time, so a second command
 cannot meet a busy helper). Unit tests cover both gates.
 
+### Live check of #90 (2026-12-22)
+
+Same session and procedure, with a build of #90.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `auto -technique post`, session behind (a forced background failure) | **falls back**: `pong` in 15.7 s, connect 12.1 s | hub log: `background input failed at the hello step (... no hello within 8s ...); connecting in the foreground`. The session came forward at +8.9 s, for the foreground connect. Status line: `new session (foreground input: background failed at the hello step)`. After the ping, the session was in front in 0 of 222 samples, through the goodbye |
+| background ping, session behind | **works**: `pong`, connect 2.7 s | `(background input)`; session in front in 0 of 238 samples over 26 s |
+| foreground ping | **works**: `pong`, connect 3.2 s | `(foreground input)` |
+| live tests (`GOUI_OPTICAL_LIVE=1`): billboard buttons, optical loopback, hub, busy light | **pass** | through the new `ConnectHost` options |
+
+The first run of the forced failure found a gap in #87: the fallback session
+kept the requested technique, `post`, so its posted goodbye went out as
+plain posts behind the session and was never acknowledged (the helper
+ends such a session by its own timeout). Fixed in #90: a foreground session
+posts its goodbye with `focus`, and the re-run showed `goodbye sent`.
+
+Not run live: auto against a locked remote (the code is not seen, so auto
+fails without taking the window). `connectStepAction` covers it.
+
 ## 12. Why we are stuck
 
 The probe proved the mechanism. What was built around it works only under the
@@ -413,6 +433,7 @@ posted/strict/technique" was wrong about the technique. Fix: 13.1.
   window.
 
 Fix: decide the mode inside `ConnectHost`, before any command exists (13.2).
+**Fixed** in #90.
 
 **B3. Background focus handling is the foreground one with the click
 swapped.**
@@ -517,6 +538,38 @@ is typed. Each step passes or decides the outcome:
 - Delete the CLI's re-run (`mode == "auto"` in `remote.go`) and
   `canFallBackToForeground`. Count fallbacks in `ConnectHost` per step
   (`type.mode.fallback.hello`, `.focus`, ...).
+
+**As built (#90), with 13.1.**
+
+- `HostOptions` has `Input`, `Technique` and `HelloWait`; the zero value is
+  foreground with `focus`. `InputTechnique` moved to an untagged file, with
+  `focus` as its zero value. The process globals for the mode and the
+  technique are gone; `SetStrict` stays.
+- `ConnectHost` runs one attempt per mode (`connectOnce`), each with a new
+  connection ID. Steps 1, 2, 3, 5 and 6 are as in the table. Step 4 (echo)
+  comes with step 5 of the order of work; the local lock check in step 1
+  with step 8.
+- Departure: a busy (yellow) helper at step 3 does not make auto fall back.
+  The foreground would only take the user's window to wait on the same
+  task.
+- The hello wait is 8 s when the watcher's last sighting was the helper's
+  idle code (`helperIdle`), else 15 s.
+- The session reports `InputMode()` (what it settled on) and `Fallback()`
+  (the step, if auto fell back). There is no `Technique()` yet; the ladder
+  (step 6) will need it. The hub reply carries both, and the status line
+  prints them: `new session (foreground input: background failed at the
+  hello step)`.
+- `hubRequest` has `Input`. The hub reads `Posted` only when `Input` is
+  missing (an older CLI), and the CLI still sets `Posted` for an older hub,
+  where auto then runs as background without the fallback. The reuse key
+  uses the requested mode, so an auto session that fell back is reused as
+  it is.
+- A foreground session posts its goodbye with `focus`, whatever technique
+  was requested (`sessionTechnique`): the live check found the fallback
+  session's goodbye going out as plain posts.
+- Not covered: the shell commands (`sql`, `ps`, `az`, `adf`, `job`, ...)
+  have no `-input` and ignore `GOUI_REMOTE_INPUT`, so they, and the MCP
+  tools on them, always run in the foreground. See the checklist.
 
 ### 13.3 Focus in background mode: wait, do not click
 
@@ -702,7 +755,8 @@ Rules:
 - The delivery is still picked once per line from the input mode. Since #84
   a hub session is reused only with the same input settings, so in practice
   a session keeps its mode. Fixing it at connect comes with step 4
-  (`HostOptions`).
+  (`HostOptions`). Done in #90: the typer's own `posted` flag, set at
+  connect.
 
 The watcher file has no build tag and makes no Win32 calls, but the package
 still builds only on Windows, because the untagged `record.go` calls the
@@ -811,7 +865,7 @@ default throughout.
 | 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #84). Seen live on 2026-12-22: `goui remote ping -input background` without `-direct`, session behind another window, answers `pong` (section 11, live check through the hub) |
 | 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | **Merged** (#85): watcher tests pass; live tests pass; foreground ping connects (section 11, live check) |
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | **Merged** (#88; goodbye fix #87). A background ping answers without the posted click (section 11). Yellow waits and the modifier gate are unit-tested; holding Shift by hand is still to try |
-| 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
+| 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | **Merged** (#90). Pure table test passes; `auto -technique post` fell back at the hello step after 8 s and answered `pong` (section 11). The locked remote is covered by the table test, not run live |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | payload tests pass; a live test posts a probe line to a local `Billboard` and reads the echo |
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | pure test of rung order and memory; first run against the Windows App (msrdc) |
 | 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | results recorded in section 11 |
@@ -870,7 +924,8 @@ Hub and mode
 - [x] hub propagation test (#80)
 - [x] mode and technique in the hub's reuse key; an unknown or missing technique no longer keeps the previous request's (B4; #84)
 - [x] live check through the hub: `goui remote ping -input background` with the session behind (step 1). `pong` in 2.8 s, the session never in front (2026-12-22, section 11)
-- [ ] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors"
+- [x] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors". Merged in #90
+- [ ] shell commands (`sql`, `ps`, `az`, `adf`, `job`, ...): `-input` and `-technique`, `GOUI_REMOTE_INPUT` as the default, so the MCP tools on them can run in the background (13.2 as built)
 
 Typer
 
@@ -906,5 +961,5 @@ Tests
 
 - [x] `strictEnterAction(For)`, `postedFirstPieceGate`, `retryWaitsForFocus`, `inputModeName`, key encoding, target validation
 - [x] watcher tests (step 2). Merged in #85
-- [ ] connect step table (step 4)
+- [x] connect step table (step 4). Merged in #90
 - [ ] echo payload and ladder order (steps 5 and 6)
