@@ -102,6 +102,12 @@ the approved idle-pull/config-delivery fallback. The helper's event file is
 not yet compacted, so it must be monitored for disk usage. Neither disk ACK
 nor synthetic end-to-end tests prove the morning packet deadline.
 
+Pending reads now use sparse in-memory offsets (one per 100 events) instead of
+rescanning all acknowledged history for every transfer. Replay rebuilds the
+offsets from the event file after a helper restart. This improves the read
+cost for a large acknowledged backlog, but does **not** compact the file or
+set a retention policy; disk growth remains an open operational issue.
+
 ## Flow map edge rendering (2026-12-22)
 
 The dashboard Flow view now requests depth-one lineage for displayed nodes

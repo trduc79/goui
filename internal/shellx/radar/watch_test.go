@@ -240,3 +240,43 @@ func TestFileSinkPendingRespectsHubCursorAndBatchLimit(t *testing.T) {
 		t.Fatal("oversized batch was accepted")
 	}
 }
+
+func TestFileSinkPendingDeepBacklogAfterRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	sink, err := NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := int64(1); i <= 350; i++ {
+		if err := sink.Write(Event{Seq: i, Kind: "run", Ref: "run"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() {
+		t.Helper()
+		for _, tc := range []struct {
+			after, first, count int64
+		}{{0, 1, 100}, {99, 100, 100}, {298, 299, 52}, {350, 0, 0}} {
+			batch, err := sink.Pending(tc.after, 100)
+			if err != nil || int64(len(batch)) != tc.count {
+				t.Fatalf("after %d: %d events, %v", tc.after, len(batch), err)
+			}
+			if len(batch) > 0 && batch[0].Seq != tc.first {
+				t.Fatalf("after %d: first event is %d", tc.after, batch[0].Seq)
+			}
+		}
+	}
+	check()
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sink, err = NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	if last, err := sink.Replay(nil); err != nil || last != 350 {
+		t.Fatalf("replay = %d, %v", last, err)
+	}
+	check()
+}

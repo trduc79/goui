@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -91,8 +92,13 @@ func (r *Runner) runJobs(ctx context.Context, at time.Time, due []string) ([]Eve
 
 // FileSink appends events as JSON lines to events.jsonl.
 type FileSink struct {
-	mu sync.Mutex
-	f  *os.File
+	mu          sync.Mutex
+	f           *os.File
+	checkpoints []eventOffset
+}
+
+type eventOffset struct {
+	seq, offset int64
 }
 
 // NewFileSink opens (or creates) the file for appending.
@@ -119,6 +125,7 @@ func (s *FileSink) Replay(accept func(Event) error) (int64, error) {
 	const maxLine = 64 << 10
 	reader := bufio.NewReaderSize(s.f, maxLine)
 	var offset, last int64
+	s.checkpoints = nil
 	for {
 		line, err := reader.ReadSlice('\n')
 		if errors.Is(err, io.EOF) {
@@ -147,6 +154,9 @@ func (s *FileSink) Replay(accept func(Event) error) (int64, error) {
 				return 0, fmt.Errorf("events.jsonl at byte %d: %w", offset, err)
 			}
 		}
+		if event.Seq%100 == 0 {
+			s.checkpoints = append(s.checkpoints, eventOffset{event.Seq, offset})
+		}
 		last = event.Seq
 		offset += int64(len(line))
 	}
@@ -161,12 +171,19 @@ func (s *FileSink) Pending(after int64, limit int) ([]Event, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.f.Seek(0, io.SeekStart); err != nil {
+	var offset, previous int64
+	idx := sort.Search(len(s.checkpoints), func(i int) bool {
+		return s.checkpoints[i].seq > after
+	})
+	if idx > 0 {
+		offset = s.checkpoints[idx-1].offset
+		previous = s.checkpoints[idx-1].seq - 1
+	}
+	if _, err := s.f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
 	reader := bufio.NewReaderSize(s.f, 64<<10)
 	var out []Event
-	var offset, previous int64
 	for len(out) < limit {
 		line, err := reader.ReadSlice('\n')
 		if errors.Is(err, io.EOF) && len(line) == 0 {
@@ -200,13 +217,20 @@ func (s *FileSink) Write(e Event) error {
 	b = append(b, '\n')
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.f.Seek(0, io.SeekEnd); err != nil {
+	offset, err := s.f.Seek(0, io.SeekEnd)
+	if err != nil {
 		return err
 	}
 	if _, err := s.f.Write(b); err != nil {
 		return err
 	}
-	return s.f.Sync()
+	if err := s.f.Sync(); err != nil {
+		return err
+	}
+	if e.Seq%100 == 0 {
+		s.checkpoints = append(s.checkpoints, eventOffset{e.Seq, offset})
+	}
+	return nil
 }
 
 // Close closes the file.

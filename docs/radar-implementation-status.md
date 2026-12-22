@@ -123,9 +123,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   maps packets to incidents, and now ingests verified sealed disktalk Radar
   transfers with a separate hub-applied `upto` ACK. The helper sends batches
   from `events.jsonl` without advancing on the disk byte ACK; failed hub
-  ingestion retries after collector restart. See `radar-notes.md` for the
-  invocation and tests. Still implement approved idle-pull/config delivery,
-  bounded event-file retention, large-backlog and offline-drive acceptance,
+  ingestion retries after collector restart. Pending reads use sparse offsets,
+  rebuilt on replay, rather than rescanning the entire acknowledged prefix.
+  See `radar-notes.md` for the invocation and tests. Still implement approved
+  idle-pull/config delivery, bounded event-file retention and offline-drive acceptance,
   and real remote-to-host verification.
 - [~] Opt-in local evaluation runs at startup and every minute independently
   of new failures and disk transport; it does not yet route notifications.
