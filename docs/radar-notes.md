@@ -80,6 +80,13 @@ latency/byte measurement. Validate all identifiers and the six real failure
 types against sanitized remote fixtures before relying on follow-up coverage.
 The plan's one-command/<30 s/<=1.5 KB acceptance criterion remains open.
 
+`adf.failures` and the watch now mark a failure `recovered` only if a later
+successful run of the same pipeline belongs to its nonempty ADF run group and
+is marked latest. A separate scheduled execution may cover another period,
+so its success cannot close the earlier failure. Missing run-group metadata
+leaves the failure open rather than guessing; a fake-CLI test covers both
+different and missing groups. Actual rerun semantics still need R0 fixtures.
+
 ## Watch restart recovery (2026-12-22)
 
 `StartRadarWatch` now replays complete lines of the helper's `events.jsonl`

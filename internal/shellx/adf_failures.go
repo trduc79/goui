@@ -8,9 +8,9 @@ import (
 // each. A run started by another run (a child of Execute Pipeline) is left out:
 // its failure is part of its parent's chain and adf.why shows it there.
 //
-// A failure is "recovered" when a later run of the same pipeline succeeded and
-// is the latest one: a rerun or the next scheduled run fixed it. The runs query
-// is the only call besides the why walk of each failed run, which is capped.
+// A failure is "recovered" only when a later successful run in the same
+// run group is the latest one. A new scheduled run may process a different
+// period, so it cannot establish that the earlier failure was fixed.
 
 // maxWhyWalks is how many failed runs one adf.failures call walks.
 const maxWhyWalks = 10
@@ -60,7 +60,7 @@ func adfFailuresWith(ctx context.Context, c *recipeCall, skip func(failureRun, s
 		}
 		state := "failed"
 		for _, o := range runs {
-			if o.pipeline == r.pipeline && o.start > r.start && o.status == "Succeeded" && o.latest {
+			if r.group != "" && o.group == r.group && o.pipeline == r.pipeline && o.start > r.start && o.status == "Succeeded" && o.latest {
 				state = "recovered"
 				break
 			}

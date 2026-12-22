@@ -61,8 +61,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 - [~] The helper now accepts an explicit `-radar-rules <rules.json>`; it
   validates the file at startup and both `adf.why` and `adf.failures` (including
   watch packets) use the selected rules. Without the flag they use built-ins.
-  Add reviewed real-failure fixtures; distinguish a recovered rerun by
-  run group where appropriate; resolve ForEach/Fail parents with definitions
+  Recovery now requires a later successful run in the same nonempty ADF run
+  group; a subsequent scheduled run cannot prove recovery of an earlier
+  period. Add reviewed real-failure fixtures; resolve ForEach/Fail parents with definitions
   when time-window heuristics are ambiguous.
 - [~] The helper watch now emits bounded, redacted failure packets with
   read-only rule follow-ups (details in `radar-notes.md`). Still add mapped

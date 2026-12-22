@@ -51,6 +51,32 @@ func TestADFFailuresRootsAndRecovered(t *testing.T) {
 	}
 }
 
+func TestADFFailuresDifferentRunGroupIsNotRecovered(t *testing.T) {
+	const runsJSON = `{"value":[
+	 {"pipelineName":"PL_Grouped","status":"Failed","runStart":"2026-03-10T05:00:00Z","runId":"11111111-1111-1111-1111-111111111111","runGroupId":"g1"},
+	 {"pipelineName":"PL_Grouped","status":"Succeeded","runStart":"2026-03-10T06:00:00Z","runId":"33333333-3333-3333-3333-333333333333","runGroupId":"g2","isLatest":true},
+	 {"pipelineName":"PL_Unknown","status":"Failed","runStart":"2026-03-10T05:00:00Z","runId":"44444444-4444-4444-4444-444444444444"},
+	 {"pipelineName":"PL_Unknown","status":"Succeeded","runStart":"2026-03-10T06:00:00Z","runId":"55555555-5555-5555-5555-555555555555","isLatest":true}
+	]}`
+	s, _ := recipeSvc(t, map[string]string{
+		"datafactory pipeline-run query-by-factory":      runsJSON,
+		"datafactory activity-run query-by-pipeline-run": failureActs,
+	})
+	out, err := s.Recipe(context.Background(), recipeArg(t, "adf.failures"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rr := rows(t, out)
+	if len(rr) != 2 {
+		t.Fatalf("rows = %v", rr)
+	}
+	for _, row := range rr {
+		if row[6] != "failed" {
+			t.Errorf("%s was incorrectly recovered: %v", row[0], row)
+		}
+	}
+}
+
 func TestADFFailuresUsesReviewedRules(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rules.json")
