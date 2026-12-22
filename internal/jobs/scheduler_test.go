@@ -613,3 +613,51 @@ func TestCloseInputRace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSharedListWithExclusiveTarget: remote commands share their session and
+// hold their remote target alone; a job exclusive on the session waits for
+// them all.
+func TestSharedListWithExclusiveTarget(t *testing.T) {
+	s := testScheduler(t, Options{MaxParallel: 3})
+	remote := func(name, target string, started, release chan struct{}) *Job {
+		t.Helper()
+		j, err := s.Submit(Spec{Name: name, Access: Exclusive,
+			Resources: []Resource{Resource("remote:" + target)}, Shared: []Resource{"session:remote"},
+			Run: blockingRun(started, release, nil)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	aStarted, aRelease := make(chan struct{}), make(chan struct{})
+	a := remote("sql 1", "sql", aStarted, aRelease)
+	waitStarted(t, aStarted)
+	bStarted, bRelease := make(chan struct{}), make(chan struct{})
+	b := remote("ps", "ps", bStarted, bRelease)
+	waitStarted(t, bStarted) // another target on the same session overlaps
+
+	cStarted, cRelease := make(chan struct{}), make(chan struct{})
+	c := remote("sql 2", "sql", cStarted, cRelease)
+	assertNotStarted(t, cStarted, "a second command on the same remote target")
+
+	dStarted, dRelease := make(chan struct{}), make(chan struct{})
+	d, _ := s.Submit(Spec{Name: "move the session window", Access: Exclusive,
+		Resources: []Resource{"session:remote"}, Run: blockingRun(dStarted, dRelease, nil)})
+	assertNotStarted(t, dStarted, "an exclusive session job while remote commands run")
+
+	close(aRelease)
+	waitStarted(t, cStarted)
+	assertNotStarted(t, dStarted, "an exclusive session job while remote commands still run")
+	close(bRelease)
+	close(cRelease)
+	waitStarted(t, dStarted)
+	close(dRelease)
+	for _, j := range []*Job{a, b, c, d} {
+		if _, err := j.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if info := a.info(); len(info.Shared) != 1 || info.Shared[0] != "session:remote" {
+		t.Errorf("JobInfo.Shared = %v, want [session:remote]", info.Shared)
+	}
+}

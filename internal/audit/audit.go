@@ -25,6 +25,14 @@ type Entry struct {
 	Action  string    `json:"action"`
 	Target  string    `json:"target,omitempty"`
 	Outcome string    `json:"outcome"` // "ok" or the error
+	// For a remote command (plan-stealth-input.md section 6): the input mode
+	// its session used, the technique of its posted lines, and how many lines
+	// were typed each way, the connect's included. Background input is not
+	// seen by the user, so the log says which it was.
+	Input           string `json:"input,omitempty"`
+	Technique       string `json:"technique,omitempty"`
+	LinesForeground int64  `json:"lines_foreground,omitempty"`
+	LinesBackground int64  `json:"lines_background,omitempty"`
 }
 
 const (

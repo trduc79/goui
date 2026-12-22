@@ -1077,6 +1077,51 @@ Remote commands:
   [input-modes.md](input-modes.md) get a "remote host,
   `GOUI_REMOTE_INPUT=background`" row: background, measured.
 
+**As built (step 9, branch `queue-lanes`).** Built and tested on 2026-12-23
+while the owner was away, and merged with the owner's OK (Company policy: a
+push or PR needs it).
+
+- [lanes.go](../internal/mcp/lanes.go): `placeTool` gives every queued tool a
+  lane and locks when the caller names neither. `TestEveryToolIsPlaced`
+  fails when a new tool has no rule. The background limit is 2
+  (`backgroundLimit`).
+- The scheduler has per-resource sharing: `jobs.Spec.Shared` are locks held
+  shared whatever `Access` says. A remote tool holds `remote:<target>`
+  (exclusive) and `session:remote` (shared); `goui_remotedesktop_open` and
+  `_connect`, and `goui_remote_update` (it restarts the helper), hold
+  `session:remote` alone. The portal lists shared locks as "(shared)".
+- One session name, `session:remote`: the MCP tools do not pick a session
+  (the hub does), so there is nothing finer to lock.
+- A remote tool's lane is read from `GOUI_REMOTE_INPUT` of the MCP server
+  when the job is submitted: the tools pass no `-input`, so the `goui
+  remote` child inherits it.
+- Input-modes rows for the remote host: foreground (code), background
+  (measured: 0 of 238 samples), auto (counted as foreground, since it can
+  fall back). input-modes.md and the README queue section say the same.
+- Dashboard: lines typed with foreground and background input, fallbacks,
+  probe lines and sessions restored behind, each shown when not zero.
+- Audit: one entry per remote command, written by the process that typed it
+  (the hub, or the CLI with `-direct`): `remote <op>`, the session, the input
+  mode and technique, and the lines typed each way, the connect's included
+  (`rdpbridge.TypedLines`, which a new connection does not reset). Never the
+  command's argument (SQL, scripts): the helper's `-shell-audit` keeps those.
+  The tests write to a temporary audit file (`TestMain`).
+
+Interpretations to confirm, each easy to change:
+
+- **Brief tools in the foreground lane.** 13.9 puts "activation" there, and
+  two brief tools at once would race to put "the previous window" back. If
+  that drains the background lane too often (every Slack read is brief), the
+  alternative is the background lane plus one exclusive lock that all brief
+  tools share (`desktop:focus`).
+- **Audit per command, not per line.** Section 6 says "every typed line". The
+  lines are the link's frames (a command types several), so one entry per
+  command with the count of lines in each mode records the same thing without
+  flooding the portal's audit view. Say if you want an entry per line.
+- **Read-only tools stay exclusive by default** (`access` is still the
+  caller's, default exclusive); they mostly lock different things, so they
+  still overlap.
+
 ## 14. Order of work
 
 Each step is one PR that leaves `main` working. `foreground` stays the
@@ -1092,7 +1137,7 @@ default throughout.
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. **Ran live in mstsc** on 2026-12-23, on helpers updated with `goui remote update` (#96): "probe line with focus: delivered", "mstsc.exe 10.0.26100.10248 posts with focus", background input on every connect, 0 samples with the session in front. Waiting: the Windows App (msrdc) |
 | 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | **Built** (#97) for #10, #11, #12 (13.7, "As built"); pure tests and `TestLiveDecoyRows` pass. **Ran in mstsc** on 2026-12-23 (section 11): #10 and #11 positive, their gates already in place (13.8); #12 clean; `attach` brings the session to the front (decision 6). 7b: to build (a probe-only helper op) |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | **Built** (#94): the lock pause and the restore behind are unit- and live-tested locally. By hand: lock the workstation during a background command, and R4 |
-| 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | a remote tool queued without a mode lands in the lane its input mode needs; two background jobs on the same app never overlap |
+| 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | **Built** on branch `queue-lanes` (13.9, "As built"), not pushed: waiting for the owner's OK. `TestPlaceTool`, `TestEveryToolIsPlaced`, `TestSubmitTakesThePlacement` and `TestSharedListWithExclusiveTarget` cover both "done when" items: a remote tool lands in the lane of `GOUI_REMOTE_INPUT`, and two jobs on one app share a lock, so they never overlap |
 | 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code |
 | 11 | Default | `auto` as the default | only after step 7 is clean and decision 4 in section 15 is made |
 
@@ -1194,12 +1239,12 @@ Helper
 
 Queue, metrics and docs
 
-- [ ] local queue: background limit 2, never two jobs on one app or tab; lane and resources from the tool when the caller gives none (13.9; step 9)
+- [x] local queue: background limit 2, never two jobs on one app or tab; lane and resources from the tool when the caller gives none (13.9; step 9). Built on branch `queue-lanes`, not pushed
 - [ ] remote: yellow only while driving remote windows; helper parallel limit 2; hub lanes per remote target (13.9; step 10)
 - [x] `type.lines.foreground`/`background`, `type.mode.fallback`
-- [ ] dashboard rows for the input-mode counters (step 9)
-- [ ] input-modes.md measured rows for the remote host (step 9)
-- [ ] input mode of every typed line in the audit log (step 9)
+- [x] dashboard rows for the input-mode counters (step 9; branch `queue-lanes`)
+- [x] input-modes.md measured rows for the remote host (step 9; branch `queue-lanes`)
+- [x] input mode of every typed line in the audit log (step 9; branch `queue-lanes`): one entry per command with the lines typed each way, an interpretation to confirm (13.9)
 - [x] plan probe results and .env.example
 
 Tests

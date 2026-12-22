@@ -358,29 +358,22 @@ func (s *Scheduler) foregroundRunningLocked() bool {
 	return false
 }
 
-// compatibleLocked reports whether j may run alongside every running job.
+// compatibleLocked reports whether j may run alongside every running job:
+// on every resource both hold, both must hold it shared.
 func (s *Scheduler) compatibleLocked(j *Job) bool {
-	access := effectiveAccess(j)
-	for _, r := range j.spec.Resources {
+	for _, r := range allResources(j) {
+		_, access := holds(j, r)
 		for _, rj := range s.running {
-			if !sharesResource(rj.spec.Resources, r) {
+			held, raccess := holds(rj, r)
+			if !held {
 				continue
 			}
-			if access == Exclusive || effectiveAccess(rj) == Exclusive {
+			if access == Exclusive || raccess == Exclusive {
 				return false
 			}
 		}
 	}
 	return true
-}
-
-func sharesResource(resources []Resource, r Resource) bool {
-	for _, x := range resources {
-		if x == r {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Scheduler) startLocked(j *Job) {

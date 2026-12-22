@@ -68,9 +68,13 @@ type Spec struct {
 	Name      string     // human description
 	Mode      Mode       // lane
 	Access    Access     // resource access inside the background lane
-	Resources []Resource // locks the job touches
-	Priority  int        // higher runs first within a lane (FIFO on ties)
-	InputSafe bool       // may receive extra input while running
+	Resources []Resource // locks the job touches, with Access
+	// Shared are locks the job always holds shared, whatever Access says: a
+	// remote command shares its session with other remote commands but holds
+	// its remote target exclusively. A resource in both lists is exclusive.
+	Shared    []Resource
+	Priority  int  // higher runs first within a lane (FIFO on ties)
+	InputSafe bool // may receive extra input while running
 	// InputBuffer is the input mailbox capacity (default 16).
 	InputBuffer int
 	// Context, when set, is the job's parent context: cancelling it cancels
@@ -220,6 +224,7 @@ type JobInfo struct {
 	Mode      string   `json:"mode"`
 	Access    string   `json:"access"`
 	Resources []string `json:"resources,omitempty"`
+	Shared    []string `json:"shared,omitempty"` // held shared whatever Access says
 	Priority  int      `json:"priority,omitempty"`
 	InputSafe bool     `json:"input_safe,omitempty"`
 	State     State    `json:"state"`
@@ -240,6 +245,9 @@ func (j *Job) info() JobInfo {
 		Priority:  j.spec.Priority,
 		InputSafe: j.spec.InputSafe,
 		State:     j.state,
+	}
+	for _, r := range j.spec.Shared {
+		info.Shared = append(info.Shared, string(r))
 	}
 	for _, r := range j.spec.Resources {
 		info.Resources = append(info.Resources, string(r))
@@ -264,6 +272,37 @@ func effectiveAccess(j *Job) Access {
 		return Exclusive
 	}
 	return j.spec.Access
+}
+
+// holds reports whether j holds r and how: through Resources with the job's
+// access, or through Shared. A resource in both lists is held exclusively if
+// the job's access is exclusive.
+func holds(j *Job, r Resource) (bool, Access) {
+	held, access := false, Shared
+	for _, x := range j.spec.Shared {
+		if x == r {
+			held = true
+			break
+		}
+	}
+	for _, x := range j.spec.Resources {
+		if x == r {
+			held = true
+			if a := effectiveAccess(j); a == Exclusive {
+				access = Exclusive
+			}
+			break
+		}
+	}
+	return held, access
+}
+
+// allResources is every resource j holds, in either list.
+func allResources(j *Job) []Resource {
+	if len(j.spec.Shared) == 0 {
+		return j.spec.Resources
+	}
+	return append(append([]Resource(nil), j.spec.Resources...), j.spec.Shared...)
 }
 
 // Totals are lifetime counters.

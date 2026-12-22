@@ -542,7 +542,19 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, opts rdpbridge.H
 	return s, session, false, time.Since(t0).Milliseconds(), nil
 }
 
+// run runs one command and records it in the audit log.
 func (h *hubServer) run(job *hubJob) hubReply {
+	aud := startRemoteAudit(job.req.Op)
+	rep := h.runJob(job, aud)
+	var err error
+	if !rep.OK {
+		err = errors.New(rep.Err)
+	}
+	aud.done(err)
+	return rep
+}
+
+func (h *hubServer) runJob(job *hubJob, aud *remoteAudit) hubReply {
 	req := job.req
 	h.stats.setRunning(true)
 	defer h.stats.setRunning(false)
@@ -583,6 +595,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			return rep
 		}
 		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
+		aud.connected(session, sess)
 		rep.Input, rep.Fallback, rep.Technique = sessionInputFields(sess)
 		rep.Helper = helperBuild(sess)
 		if err := checkHelperOffers(sess, req.Op); err != nil {

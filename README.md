@@ -841,12 +841,28 @@ workflows.
 ### Job queue
 
 `goui_queue_submit` runs any other goui tool as a job (see
-`JOB_QUEUE_PLAN.md`). Background jobs (default) run in parallel up to the
-scheduler's limit, but never at the same time as an incompatible job: each job
-holds resource locks (`window:<hwnd>` by default when the arguments name a
-window, else `app:goui`), shared readers may overlap and exclusive holders run
-alone. `mode: "foreground"` puts a job in the exclusive lane: it waits for all
-running jobs to finish, blocks new starts and runs alone. `goui_queue_status`
+`JOB_QUEUE_PLAN.md`). There are two lanes. The foreground lane runs one job at
+a time, alone: it waits for all running jobs to finish and blocks new starts.
+The background lane runs up to 2 jobs at once, but never at the same time as an
+incompatible job: each job holds resource locks, shared readers may overlap and
+exclusive holders run alone.
+
+Without `mode` and `resources`, both come from the tool
+([internal/mcp/lanes.go](internal/mcp/lanes.go)):
+
+- Foreground lane: real input (`foreground: true`), activation (`goui_activate`,
+  `goui_pin`, `goui_window_state` activate), the commands `goui_input_modes`
+  calls brief (Slack reads, Edge navigation, ...), and remote tools unless
+  `GOUI_REMOTE_INPUT=background`.
+- Locks: `window:<hwnd>` when the arguments name a window, else the tool's app
+  (`app:slack`, `app:teams`, ...). A remote tool holds its target alone
+  (`remote:sql`, `remote:edge/<profile>`) and shares `session:remote` with the
+  other remote tools; `goui_remotedesktop_open` and `_connect`, and
+  `goui_remote_update`, hold the session alone. Reads that touch nothing
+  (`goui_windows`, `goui_screenshot` of the screen) lock nothing; anything else
+  without a window falls back to `app:goui`.
+
+`mode` and `resources` given by the caller win. `goui_queue_status`
 reads the scheduler or one job's state/result and `goui_queue_cancel` stops a
 queued or running job.
 

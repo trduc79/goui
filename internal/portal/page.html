@@ -133,13 +133,15 @@ function table(cols, rows, empty) {
   if (!rows.length) return `<div class="empty">${esc(empty || "Nothing here yet.")}</div>`;
   return `<table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
+// A job's locks: its own, then those it always holds shared (a remote command's session).
+const resourceList = j => [...(j.resources || []), ...(j.shared || []).map(r => `${r} (shared)`)].join(", ");
 const jname = j => `${esc(j.name)}${j.instance ? ` <span class="pill">${esc(j.instance.split("-").pop())}</span>` : ""}`;
 const jobRow = j => `<tr>
   <td class="num">${esc(j.id)}</td>
   <td>${jname(j)}</td>
   <td>${statePill(j.state)}</td>
   <td>${esc(j.mode)} / ${esc(j.access)}</td>
-  <td>${esc((j.resources || []).join(", "))}</td>
+  <td>${esc(resourceList(j))}</td>
   <td>${esc(when(j))}</td></tr>`;
 const histRow = j => `<tr>
   <td class="num">${esc(j.id)}</td>
@@ -193,7 +195,7 @@ async function jobsView() {
     <td>${esc(j.name)}</td>
     <td>${statePill(j.state)}</td>
     <td>${esc(j.mode)} / ${esc(j.access)}</td>
-    <td>${esc((j.resources || []).join(", "))}</td>
+    <td>${esc(resourceList(j))}</td>
     <td>${esc(when(j))}</td>
     <td>${j.state === "running" && j.input_safe && canInput ? `<button data-input="${esc(j.id)}">input</button> ` : ""}${canCancel ? `<button class="danger" data-cancel="${esc(j.id)}">cancel</button>` : ""}</td>
   </tr>`);
@@ -306,6 +308,8 @@ const PHASES = [
 ];
 const STATS = [
   ["type.lines","lines typed"], ["type.chars","chars typed"], ["type.retypes","retyped lines"], ["type.refused","refused lines"],
+  ["type.lines.foreground","lines, foreground input"], ["type.lines.background","lines, background input"],
+  ["type.mode.fallback","fell back to foreground"], ["type.probes","probe lines"], ["session.restored","restored behind"],
   ["capture.frames","frames read"], ["link.tx.data","data sent"], ["link.tx.ack","acks sent"], ["link.tx.resend","resent"],
   ["link.rx.data","data received"], ["link.rx.dup","duplicates"], ["link.rx.ahead","early"], ["link.rx.bad","damaged"],
   ["helper.lines","lines read"]

@@ -985,7 +985,14 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	if rdpbridge.IsStreamOp(call.op) {
 		return errors.New("-stream needs the hub (it forwards stdin to the running command); do not use -direct")
 	}
+	aud := startRemoteAudit(call.op)
+	err := executeDirect(call, c, aud)
+	aud.done(err)
+	return err
+}
 
+// executeDirect runs one command without the hub (-direct).
+func executeDirect(call remoteCall, c remoteConn, aud *remoteAudit) error {
 	key, err := linkKey()
 	if err != nil {
 		return err
@@ -1022,6 +1029,7 @@ func executeRemote(call remoteCall, c remoteConn) error {
 		return err
 	}
 	defer sess.Close()
+	aud.connected(session, sess)
 	note := helperNote(helperBuild(sess), buildCommit())
 	if c.showStats {
 		input, fallback, technique := sessionInputFields(sess)

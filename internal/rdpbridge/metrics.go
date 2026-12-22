@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,6 +23,26 @@ type Metrics struct {
 
 // Stats is the process-wide collector.
 var Stats = NewMetrics()
+
+// The lines typed since the process started, by input mode. Unlike Stats they
+// are never reset (a new connection resets Stats), so the audit log can take
+// the difference over one command, reconnects included.
+var typedForeground, typedBackground atomic.Int64
+
+func countTypedLine(posted bool) {
+	if posted {
+		typedBackground.Add(1)
+	} else {
+		typedForeground.Add(1)
+	}
+}
+
+// TypedLines returns how many lines this process has typed into remote
+// sessions with real keystrokes (foreground) and with posted key messages
+// (background).
+func TypedLines() (foreground, background int64) {
+	return typedForeground.Load(), typedBackground.Load()
+}
 
 // NewMetrics returns an empty collector whose clock starts now.
 func NewMetrics() *Metrics {
