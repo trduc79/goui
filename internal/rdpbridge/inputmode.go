@@ -46,19 +46,28 @@ func ParseInputMode(s string) (InputMode, error) {
 type InputTechnique int
 
 const (
+	// InputTechniqueAuto lets the connect pick the technique (plan 13.5): a
+	// helper that echoes gets probe lines, the technique remembered for this
+	// client first, then focus, attach and sendtimeout, until one echoes; with
+	// one that does not, the remembered technique or focus. It is the zero
+	// value and the default. It is a request only: keys are never posted with
+	// it (postKeys treats it as focus).
+	InputTechniqueAuto InputTechnique = iota
 	// InputFocusMessages posts WM_SETFOCUS before the keys and WM_KILLFOCUS
-	// after. It is the zero value: the default, measured to work while the
-	// session is behind (plain posting does not).
-	InputFocusMessages InputTechnique = iota
-	InputPost                         // plain PostMessage
-	InputAttachFocus                  // AttachThreadInput + SetFocus around the post
-	InputSendTimeout                  // synchronous SendMessageTimeout
-	InputChar                         // WM_CHAR per rune (known not to reach RDP; regression row)
+	// after: measured to work while the session is behind (plain posting does
+	// not).
+	InputFocusMessages
+	InputPost        // plain PostMessage
+	InputAttachFocus // AttachThreadInput + SetFocus around the post
+	InputSendTimeout // synchronous SendMessageTimeout
+	InputChar        // WM_CHAR per rune (known not to reach RDP; regression row)
 )
 
 // String names the technique.
 func (t InputTechnique) String() string {
 	switch t {
+	case InputTechniqueAuto:
+		return "auto"
 	case InputPost:
 		return "post"
 	case InputAttachFocus:
@@ -71,11 +80,13 @@ func (t InputTechnique) String() string {
 	return "focus"
 }
 
-// ParseInputTechnique reads a technique name (post, focus, attach, sendtimeout,
-// char); empty means the default, focus.
+// ParseInputTechnique reads a technique name (auto, post, focus, attach,
+// sendtimeout, char); empty means the default, auto.
 func ParseInputTechnique(s string) (InputTechnique, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "focus":
+	case "", "auto":
+		return InputTechniqueAuto, nil
+	case "focus":
 		return InputFocusMessages, nil
 	case "post":
 		return InputPost, nil
@@ -86,7 +97,7 @@ func ParseInputTechnique(s string) (InputTechnique, error) {
 	case "char":
 		return InputChar, nil
 	}
-	return InputFocusMessages, fmt.Errorf("unknown input technique %q (post, focus, attach, sendtimeout, char)", s)
+	return InputTechniqueAuto, fmt.Errorf("unknown input technique %q (auto, focus, attach, sendtimeout, post, char)", s)
 }
 
 // connectStep is one check ConnectHost runs before it types a background
@@ -97,7 +108,7 @@ const (
 	stepPreflight connectStep = iota + 1 // session not minimized, input window valid
 	stepCode                             // the billboard code seen
 	stepFocus                            // the code black: focused and idle
-	stepEcho                             // the idle code echoes a probe line (13.4; not built yet)
+	stepEcho                             // a probe line echoed: a technique delivers and the layout fits (13.4, 13.5)
 	stepHello                            // the knock answered by a hello in time
 	stepCaps                             // the helper decodes lower-case lines
 )
@@ -164,8 +175,10 @@ func helloWaitFor(helperIdle bool) time.Duration {
 // HostOptions are the input settings of one connection.
 type HostOptions struct {
 	Input InputMode
-	// Technique delivers background (posted) keys. Its zero value is
-	// InputFocusMessages, the default measured to work behind the session.
+	// Technique delivers background (posted) keys. Its zero value,
+	// InputTechniqueAuto, lets the connect pick one with probe lines (plan
+	// 13.5); any other value is used as given, after one probe line that
+	// checks the layout.
 	Technique InputTechnique
 	// HelloWait, when set, replaces helloWaitFor for the background knock.
 	HelloWait time.Duration

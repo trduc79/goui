@@ -5,8 +5,9 @@ Status: probe done for mstsc (section 11). Background typing works with
 through the hub too (and so every MCP remote tool): the hub carries the
 technique since #79, checked live on 2026-12-22. Steps 1 to 5 of the order
 of work are done (step 3 in #88, with the goodbye fix in #87; step 4, the
-mode decided at connect, in #90; step 5, the helper's echo, in #91); step 6
-is next. Section 12 lists what blocked the work,
+mode decided at connect, in #90; step 5, the helper's echo, in #91). Step 6,
+the technique ladder, is built (#92) and waits for its first run against a
+redeployed helper in the RDP session. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
@@ -544,21 +545,21 @@ is typed. Each step passes or decides the outcome:
 
 - `HostOptions` has `Input`, `Technique` and `HelloWait`; the zero value is
   foreground with `focus`. `InputTechnique` moved to an untagged file, with
-  `focus` as its zero value. The process globals for the mode and the
-  technique are gone; `SetStrict` stays.
+  `focus` as its zero value (since #92 the zero value is `auto`, 13.5). The
+  process globals for the mode and the technique are gone; `SetStrict`
+  stays.
 - `ConnectHost` runs one attempt per mode (`connectOnce`), each with a new
   connection ID. Steps 1, 2, 3, 5 and 6 are as in the table. Step 4 (echo)
-  comes with step 6 of the order of work, the ladder, which is its first
-  user: step 5 built the echo but does not yet send a probe at connect
-  (13.4, as built). The local lock check in step 1 comes with step 8.
+  came with step 6 of the order of work, the ladder (#92; 13.5, as built).
+  The local lock check in step 1 comes with step 8.
 - Departure: a busy (yellow) helper at step 3 does not make auto fall back.
   The foreground would only take the user's window to wait on the same
   task.
 - The hello wait is 8 s when the watcher's last sighting was the helper's
   idle code (`helperIdle`), else 15 s.
 - The session reports `InputMode()` (what it settled on) and `Fallback()`
-  (the step, if auto fell back). There is no `Technique()` yet; the ladder
-  (step 6) will need it. The hub reply carries both, and the status line
+  (the step, if auto fell back), and since #92 `Technique()`. The hub reply
+  carries them, and the status line
   prints them: `new session (foreground input: background failed at the
   hello step)`.
 - `hubRequest` has `Input`. The hub reads `Posted` only when `Input` is
@@ -672,9 +673,9 @@ As built (#91):
   Total 1` code. `helperEchoes()` says the helper offers the echo;
   `waitEcho(ctx, probe, timeout)` polls every 20 ms until the echo is
   complete or the time is up.
-- Not yet sent at connect. Step 6 sends the probe from `connectOnce` (step 4
-  of the connect table), because the ladder is the first thing that acts on
-  the result. Until then, connecting is unchanged.
+- Not sent at connect in #91. Step 6 (#92) sends it from `connectOnce`
+  (step 4 of the connect table), because the ladder is the first thing that
+  acts on the result.
 - A probe needs an Enter before it, to end whatever an earlier attempt left
   in the billboard's line, and none after it. Step 6 sends `"\n" + probe`;
   the knock's own leading Enter then ends the probe, and the helper skips
@@ -711,6 +712,54 @@ As built (#91):
 - `attach` fixes (B6), before it joins the ladder: `runtime.LockOSThread` for
   the attached span, and first a `SendMessageTimeout(WM_NULL)` ping with 1 s.
   A client that does not answer is not attached to.
+
+As built (#92):
+
+- `InputTechniqueAuto` (`auto`) is the zero value of `InputTechnique` and
+  the default of `-technique`. It is a request only: `postedTechniqueFor`
+  and `postKeys` treat it as `focus` if it ever reaches them. An empty
+  technique in a hub request (a CLI from before #79) means `auto`; a CLI
+  from #79 to #91 always sent one, `focus` unless told otherwise, so it keeps
+  its explicit `focus` and gets one probe for the layout.
+- `ladder.go` (untagged, pure): `ladderRungs`, `startTechnique` (no probe:
+  the one asked for, else the remembered one, else `focus`), the process's
+  `techniqueMemory`, `runLadder` with a `probeAttempt`, `LayoutError`
+  (`errors.Is` `ErrKeyboardLayout`, with the keys that differ and a guess:
+  AZERTY or QWERTZ) and `ErrNoTechnique`, which lists each rung tried and
+  what its probe showed.
+- In `connectOnce`, step 4 runs after the black code (step 3) when the
+  watcher's last sighting was an echoing idle code. A failure there is
+  `stepEcho`: background fails; auto connects in the foreground, which types
+  characters with `SendInput` and so does not care about the layout.
+- `lineTyper.probe` sets the rung's technique, posts `"\n" + probe` with
+  `typeProbe` (`typeChunks` without the Enter piece: same gates, fresh black
+  sightings, leading Enter) and waits `probeEchoWait`, 1.5 s, for the echo.
+  Each rung gets a new probe line, so a late echo of an earlier one is never
+  taken for the current one.
+- Stops early: a layout error (the layout does not change with the
+  technique); a refusal or a lost code (the attempt's own error, at
+  `stepEcho`, like the knock's at `stepHello`); and a probe sent with the
+  session in front, where every technique posts plainly. A probe delivered
+  in front is used but not remembered (`Measured` false).
+- Memory: `remoteClient(input)` is the client's executable and file version
+  (`w32.ProcessPath`, `w32.FileVersion`), `mstsc.exe 10.0.26100.1` say. Only
+  an `auto` ladder remembers, only a measured rung, and only in this process:
+  the hub's, or one `-direct` command's. No file cache (as planned).
+- The session reports `Technique()`; the hub reply carries it for background
+  sessions, and the status line prints `(background input, attach)`. The
+  hub's reuse key uses the requested technique, so `bg-auto`.
+- Counters: `connect.echo` (time), `type.probes`.
+- Tests: rung order with and without memory, start technique, memory per
+  client version, layout guess and error, the ladder against fake probes
+  (first and later rungs, lost keys, Caps Lock, layout, nothing, refusal,
+  session in front, a late echo of an earlier probe, a cancelled context).
+  `TestLiveLadder` (`GOUI_OPTICAL_LIVE=1`) runs the ladder against a local
+  billboard whose first rung drops all keys after the first 10: it waits the
+  full 1.5 s, says "keys lost", and the next rung's whole echo is read 52 ms
+  after it was posted; 2.0 s in all.
+- Not yet run against a session: the helper in it must be redeployed first.
+  With an old helper the connect is as before: no probe, `focus` or the
+  remembered technique, and the knock decides.
 
 ### 13.6 Code watcher and line delivery (lands first)
 
@@ -905,7 +954,7 @@ default throughout.
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | **Merged** (#88; goodbye fix #87). A background ping answers without the posted click (section 11). Yellow waits and the modifier gate are unit-tested; holding Shift by hand is still to try |
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | **Merged** (#90). Pure table test passes; `auto -technique post` fell back at the hello step after 8 s and answered `pong` (section 11). The locked remote is covered by the table test, not run live |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | **Done** (#91). Payload tests pass; `TestLiveIdleEcho` posts a probe line to a local `Billboard` and reads the whole echo in 380-410 ms. Not yet sent at connect (step 6). The helper in the RDP session still has to be redeployed |
-| 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | pure test of rung order and memory; first run against the Windows App (msrdc) |
+| 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. Waiting: a run against a redeployed helper, in mstsc and then the Windows App (msrdc) |
 | 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | results recorded in section 11 |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | a locked workstation pauses a background command instead of failing it; R4 recorded |
 | 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | a remote tool queued without a mode lands in the lane its input mode needs; two background jobs on the same app never overlap |
@@ -931,7 +980,9 @@ default throughout.
    named sign-off (section 6). Who signs off?
 5. **Layouts.** US-compatible only for the first version (the echo refuses
    the rest by measurement), or AZERTY and QWERTZ too (a scan-code table per
-   layout, checked by the same echo)?
+   layout, checked by the same echo)? #92 refuses the rest, with an error
+   that names the keys and guesses the layout, and auto falls back to the
+   foreground, which is not affected. Adding layouts stays open.
 
 ## 16. Implementation checklist
 
@@ -979,14 +1030,15 @@ Typer
 - [x] gates: modifiers per key, session in front (13.8; step 3). Merged in #88
 - [ ] by hand: hold Shift during a background ping; it pauses and goes on after release (step 3)
 - [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
-- [ ] technique ladder with memory (step 6)
+- [x] technique ladder with memory (step 6). Built in #92; the local live test passes
+- [ ] first run of the ladder against a redeployed helper: mstsc, then the Windows App (step 6)
 
 Helper
 
 - [x] case-insensitive lines and knock, `HelloCapLowerLines`
 - [x] idle-code echo of `xj` probe lines (step 5). Done in #91; the local live test passes
 - [ ] redeploy the helper in the RDP session so it echoes (by hand)
-- [ ] send the probe at connect and act on the result (step 4 of the connect table; step 6)
+- [x] send the probe at connect and act on the result (step 4 of the connect table; step 6). Built in #92
 - [ ] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7)
 
 Queue, metrics and docs
@@ -1005,4 +1057,4 @@ Tests
 - [x] watcher tests (step 2). Merged in #85
 - [x] connect step table (step 4). Merged in #90
 - [x] echo payload, classification and `waitEcho` (step 5). Done in #91
-- [ ] ladder order (step 6)
+- [x] ladder order, memory and outcomes (step 6). Built in #92

@@ -154,6 +154,43 @@ func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
 	return err
 }
 
+// probe is the ladder's probeAttempt (plan 13.5): it posts one probe line with
+// tech, as typeProbe does, and returns what the helper's idle code echoed
+// within probeEchoWait. The technique stays set for the lines that follow.
+func (t *lineTyper) probe(ctx context.Context, tech InputTechnique, line string) (echo string, inFront bool, err error) {
+	t.bg.setTechnique(tech)
+	inFront = t.bg.sessionForeground()
+	if err := t.typeProbe(ctx, line); err != nil {
+		return "", inFront, err
+	}
+	inFront = inFront || t.bg.sessionForeground()
+	echo, _ = t.w.waitEcho(ctx, line, probeEchoWait)
+	return echo, inFront, nil
+}
+
+// typeProbe posts a probe line the way a background line is typed, with its
+// gates and a fresh black sighting before every piece and its leading Enter,
+// but without the Enter that would submit it: the helper's idle code echoes
+// the line typed so far, and the knock's leading Enter ends it later.
+func (t *lineTyper) typeProbe(ctx context.Context, line string) error {
+	Stats.Inc("type.probes", 1)
+	d := t.bg
+	if err := t.w.codeVisible(ctx, 10*time.Second); err != nil {
+		return err
+	}
+	if err := d.focus(ctx, time.Now()); err != nil {
+		return err
+	}
+	ok, err := t.typeChunks(ctx, d, line, false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrBillboardNotFocused
+	}
+	return nil
+}
+
 func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) error {
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -176,7 +213,7 @@ func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) e
 			return err
 		}
 		Stats.Since("type.prelude", pre)
-		ok, err := t.typeChunks(ctx, d, line)
+		ok, err := t.typeChunks(ctx, d, line, true)
 		if err != nil {
 			return err
 		}
@@ -193,7 +230,7 @@ func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) e
 		if err := d.refocus(ctx); err != nil {
 			return err
 		}
-		if _, err := t.typeChunks(ctx, d, ""); err != nil { // Enter only: ends the partial line
+		if _, err := t.typeChunks(ctx, d, "", true); err != nil { // Enter only: ends the partial line
 			return err
 		}
 	}
@@ -205,9 +242,10 @@ func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) e
 // piece is typed only when a sighting taken since the previous piece began shows
 // the billboard focused and none since the line began showed it red or yellow.
 // The final Enter is its own piece and needs a sighting taken after the last
-// character, so a line is never submitted into another window. It reports false
-// when focus was lost part-way.
-func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string) (bool, error) {
+// character, so a line is never submitted into another window. Without enter
+// (a probe line) the line is left unsubmitted. It reports false when focus was
+// lost part-way.
+func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string, enter bool) (bool, error) {
 	runes := []rune(s)
 	var pieces []string
 	for len(runes) > 0 {
@@ -221,7 +259,11 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string) (b
 		// glued to the front of this line. Empty lines are ignored by the helper.
 		pieces[0] = "\n" + pieces[0]
 	}
-	pieces = append(pieces, "\n") // Enter, as its own checked piece
+	if enter {
+		pieces = append(pieces, "\n") // Enter, as its own checked piece
+	}
+	last := len(pieces) - 1
+	isEnter := func(i int) bool { return enter && i == last }
 
 	// The watcher looks at the session until the line is done.
 	stop := t.w.watch(ctx)
@@ -249,7 +291,7 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string) (b
 			// pieces only need one taken since the previous piece began. After a
 			// gate that waited, only a sighting taken since counts.
 			since := pieceStart
-			if i == len(pieces)-1 {
+			if isEnter(i) {
 				since = pieceEnd
 			}
 			if gateEnd.Sub(g0) > 20*time.Millisecond && gateEnd.After(since) {
@@ -279,7 +321,7 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string) (b
 				return false, nil
 			}
 		}
-		if i == len(pieces)-1 && StrictEnabled() {
+		if isEnter(i) && StrictEnabled() {
 			// Strict: the Enter that ends the line is only sent when the remote
 			// screen was just seen and the session owns the foreground.
 			visible := true

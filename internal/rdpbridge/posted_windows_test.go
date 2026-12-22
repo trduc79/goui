@@ -60,13 +60,13 @@ func TestKeyEncoding(t *testing.T) {
 }
 
 func TestInputTechniqueNames(t *testing.T) {
-	for _, name := range []string{"post", "focus", "attach", "sendtimeout", "char"} {
+	for _, name := range []string{"auto", "post", "focus", "attach", "sendtimeout", "char"} {
 		tech, err := ParseInputTechnique(name)
 		if err != nil || tech.String() != name {
 			t.Errorf("%q -> %v, %v", name, tech, err)
 		}
 	}
-	if tech, err := ParseInputTechnique(""); err != nil || tech != InputFocusMessages {
+	if tech, err := ParseInputTechnique(""); err != nil || tech != InputTechniqueAuto {
 		t.Errorf("default = %v, %v", tech, err)
 	}
 	if _, err := ParseInputTechnique("nope"); err == nil {
@@ -89,6 +89,9 @@ func TestPostedTechniqueFor(t *testing.T) {
 		{InputPost, true, InputPost},
 		{InputSendTimeout, true, InputSendTimeout},
 		{InputChar, true, InputChar},
+		// Auto is a request: never posted as such, and plain in front.
+		{InputTechniqueAuto, false, InputFocusMessages},
+		{InputTechniqueAuto, true, InputPost},
 	} {
 		if got := postedTechniqueFor(c.tech, c.inFront); got != c.want {
 			t.Errorf("postedTechniqueFor(%v, inFront=%v) = %v, want %v", c.tech, c.inFront, got, c.want)
@@ -125,9 +128,10 @@ func TestPostedFocusWaitsThroughYellow(t *testing.T) {
 	}
 }
 
-// A background connection posts with the technique it asked for; a foreground
-// one posts only its goodbye, behind the session, with the one that works
-// there, even when auto fell back from a technique that just failed.
+// A background connection posts with the technique it asked for, or focus
+// for auto until the connect picks one; a foreground one posts only its
+// goodbye, behind the session, with the one that works there, even when auto
+// fell back from a technique that just failed.
 func TestSessionTechnique(t *testing.T) {
 	for _, asked := range []InputTechnique{InputFocusMessages, InputPost, InputAttachFocus, InputSendTimeout} {
 		if got := sessionTechnique(true, asked); got != asked {
@@ -136,5 +140,11 @@ func TestSessionTechnique(t *testing.T) {
 		if got := sessionTechnique(false, asked); got != InputFocusMessages {
 			t.Errorf("foreground, asked %v: %v, want focus", asked, got)
 		}
+	}
+	if got := sessionTechnique(true, InputTechniqueAuto); got != InputFocusMessages {
+		t.Errorf("background, auto: %v, want focus until the ladder picks", got)
+	}
+	if got := sessionTechnique(false, InputTechniqueAuto); got != InputFocusMessages {
+		t.Errorf("foreground, auto: %v, want focus", got)
 	}
 }

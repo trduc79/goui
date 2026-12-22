@@ -23,15 +23,15 @@ func TestParseInputMode(t *testing.T) {
 	}
 }
 
-// A HostOptions left at its zero value types in the foreground and, if it is
-// ever posted, uses the technique measured to work behind the session.
+// A HostOptions left at its zero value types in the foreground and, in
+// background, lets the connect pick the technique.
 func TestHostOptionsZeroValue(t *testing.T) {
 	var o HostOptions
 	if o.Input != InputForeground {
 		t.Errorf("zero input mode = %v, want foreground", o.Input)
 	}
-	if o.Technique != InputFocusMessages {
-		t.Errorf("zero technique = %v, want focus", o.Technique)
+	if o.Technique != InputTechniqueAuto {
+		t.Errorf("zero technique = %v, want auto", o.Technique)
 	}
 }
 

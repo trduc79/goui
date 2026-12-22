@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,21 @@ import (
 // validInputExe reports whether exe is a Remote Desktop client.
 func validInputExe(exe string) bool {
 	return strings.EqualFold(exe, "mstsc.exe") || strings.EqualFold(exe, "msrdc.exe")
+}
+
+// remoteClient names the remote desktop client that owns the input window,
+// as the key of the technique memory: its executable and file version, such
+// as "mstsc.exe 10.0.26100.1". A client update starts the ladder over.
+func remoteClient(input uintptr) string {
+	path := w32.ProcessPath(w32.WindowPID(input))
+	if path == "" {
+		return ""
+	}
+	name := strings.ToLower(filepath.Base(path))
+	if v := w32.FileVersion(path); v != "" {
+		return name + " " + v
+	}
+	return name
 }
 
 // validInputTarget reports whether hwnd is still the input window of session.
@@ -40,6 +56,9 @@ func validInputTarget(session, hwnd uintptr) bool {
 // would tell a client that really has focus that it lost it, and plain posting
 // works there (section 11 of the plan).
 func postedTechniqueFor(t InputTechnique, sessionInFront bool) InputTechnique {
+	if t == InputTechniqueAuto {
+		t = InputFocusMessages // a request, never posted as such
+	}
 	if sessionInFront && (t == InputFocusMessages || t == InputAttachFocus) {
 		return InputPost
 	}
@@ -98,6 +117,9 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration, techn
 // checking that hwnd is a session's input window. Only postTextKeys and tests
 // that post to goui's own windows call it.
 func postKeys(hwnd uintptr, text string, delay time.Duration, tech InputTechnique) error {
+	if tech == InputTechniqueAuto {
+		tech = InputFocusMessages // auto is a request; the connect resolves it, this is a safety net
+	}
 	cleanup := func() {}
 	switch tech {
 	case InputFocusMessages:
@@ -201,14 +223,14 @@ type postedDelivery struct {
 func (p *postedDelivery) technique() InputTechnique     { return InputTechnique(p.tech.Load()) }
 func (p *postedDelivery) setTechnique(t InputTechnique) { p.tech.Store(int32(t)) }
 
-// sessionTechnique is the technique a connection posts with. A background
-// connection uses the one it was asked for: its knock was delivered with it. A
-// foreground connection posts only its goodbye, while the session is behind
-// (postLine), so it uses the one measured to work there, whatever was asked
-// for: an auto connection that fell back may have asked for one that just
-// failed.
+// sessionTechnique is the technique a connection attempt starts with. A
+// background attempt uses the one it was asked for, or focus for auto until
+// the connect picks one (startTechnique, the ladder). A foreground connection
+// posts only its goodbye, while the session is behind (postLine), so it uses
+// the one measured to work there, whatever was asked for: an auto connection
+// that fell back may have asked for one that just failed.
 func sessionTechnique(background bool, requested InputTechnique) InputTechnique {
-	if background {
+	if background && requested != InputTechniqueAuto {
 		return requested
 	}
 	return InputFocusMessages
