@@ -207,8 +207,9 @@ func TestHelperRegistersOnlyTheFamiliesSwitchedOn(t *testing.T) {
 	if err := setupShell("", cfg); err != nil || shellSvc != nil {
 		t.Errorf("an empty -shell must leave the shell off: %v", err)
 	}
-	if err := setupShell("adf", cfg); err == nil {
-		t.Error("-shell adf accepted before it exists")
+	// An unknown family is warned about and left out, not a reason to stop.
+	if err := setupShell("adf", cfg); err != nil || shellSvc != nil {
+		t.Errorf("-shell adf must be ignored with a warning, got err=%v svc=%v", err, shellSvc != nil)
 	}
 }
 

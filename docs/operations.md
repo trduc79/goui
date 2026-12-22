@@ -21,7 +21,7 @@
 ## Helper (`goui helper serve`)
 | Flag | Default | Meaning |
 |---|---|---|
-| `-debug` | off | last 5 log lines in small text under the code |
+| `-debug` (env `GOUI_DEBUG=1`) | off | last 5 log lines in small text under the code |
 | `-dwell` | 150ms | least time per code of a burst |
 | `-task-timeout` | 2m | longest one task; the light is yellow meanwhile |
 | `-session-timeout` (env `GOUI_SESSION_TIMEOUT`) | 30s | end a session after this idle time (0 = never) |
