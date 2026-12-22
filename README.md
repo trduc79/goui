@@ -511,6 +511,54 @@ extension. `.vscode\extensions.json` recommends it.
 
 ## First-time setup
 
+### Quick start (copy-paste)
+
+`goui` is not on `PATH`: run it as `.\bin\goui.exe` from the repo root, or add
+`bin\` to `PATH`. Everything below is PowerShell.
+
+**1. On this PC (the host)** - local window automation needs only the build:
+
+```powershell
+.\build.ps1                         # builds bin\goui.exe (downloads a portable Go once)
+.\bin\goui.exe help                 # lists every command
+.\bin\goui.exe windows              # checks it works: lists your windows as JSON
+```
+
+**2. Remote use only** - make the key and the settings file:
+
+```powershell
+Copy-Item .env.example bin\.env     # .env is read from the folder of the exe you run
+.\bin\goui.exe remote keygen        # prints a 64-character key; copy it
+notepad bin\.env                    # paste it after GOUI_LINK_KEY= and save
+```
+
+The key is a secret: keep it out of chat, tickets and git (`.env` and `bin\` are
+gitignored). The host and the remote must use the same key.
+
+**3. On the remote machine** (inside the RDP session) - copy `goui.exe` and the same
+`.env` into one folder there, then, from that folder:
+
+```powershell
+.\goui.exe helper serve -shell az,sql    # leave it running; add -disk <path> for big results
+```
+
+**4. Back on this PC** - check the link (the first command starts the hub by itself):
+
+```powershell
+.\bin\goui.exe remote ping
+```
+
+Keep the RDP window visible and not minimized while a remote command runs: the host
+types into it, and pressing **Insert five times** stops the host or helper at once.
+
+**5. Use it from an AI client (MCP)** - the repo's `.mcp.json` already registers the
+server (`scripts\Start-GouiMCP.cmd` runs `bin\goui.exe mcp`). Build first, open the
+repo folder in Claude Code (or reload MCP), and the `goui_*` tools appear. After you
+rebuild, restart the MCP server and the hub (`goui.exe` processes started from `bin\`),
+because a running process keeps the old binary.
+
+### The steps in detail
+
 1. **Get `goui.exe`** - build it (`.\build.ps1`, see above) or copy it from another machine.
 2. **Make the link key once** and keep it: `goui remote keygen`. The host PC and the remote
    session both need the same key.
