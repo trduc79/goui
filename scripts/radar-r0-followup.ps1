@@ -2,13 +2,11 @@
 # Run it in the remote session:
 #   powershell -ExecutionPolicy Bypass -File radar-r0-followup.ps1
 #   powershell -ExecutionPolicy Bypass -File radar-r0-followup.ps1 -RG <rg> -DF <factory>
-# It only reads. Names, counts and paths - never a token or a data value.
+# It only reads. Names and counts - never a token, profile record or data value.
 param([string]$RG, [string]$DF)
 $ErrorActionPreference = 'SilentlyContinue'
 
 function Say($k, $v) { '{0}={1}' -f $k, $(if ($null -eq $v -or "$v" -eq '') { '-' } else { "$v" }) }
-
-Say 'host' ([Environment]::MachineName)
 
 $az = Get-Command az
 Say 'az' ($(if ($az) { 'yes' } else { 'no' }))
@@ -36,14 +34,18 @@ if ($az) {
   if ("$n" -match '^\d+$') { Say 'storage-accounts' $n } else { Say 'storage-accounts' 'unreadable' }
 }
 
-# goui.exe under the profile (the helper runs it from somewhere).
+# Check whether goui.exe is under the profile without printing local paths.
 $found = Get-ChildItem $env:USERPROFILE -Filter goui.exe -Recurse -Depth 4 -ErrorAction SilentlyContinue | Select-Object -First 2
-Say 'goui-exe' ($(if ($found) { ($found | ForEach-Object FullName) -join '; ' } else { 'not under %USERPROFILE% (depth 4)' }))
+Say 'goui-exe-under-profile' ($(if ($found) { 'yes' } else { 'no (depth 4)' }))
 
-# Databricks profiles (names only).
+# Do not print the CLI's profile table: it may include host and identity fields.
 if (Get-Command databricks) {
-  $names = databricks auth profiles 2>$null | Select-Object -Skip 1 | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ }
-  Say 'dbx-profiles' (($names | Select-Object -First 6) -join ',')
+  $profileLines = @(databricks auth profiles 2>$null)
+  if ($LASTEXITCODE -eq 0) {
+    Say 'dbx-profiles-sampled' (@($profileLines | Select-Object -Skip 1 | Where-Object { "$_".Trim() }).Count)
+  } else {
+    Say 'dbx-profiles-sampled' 'unreadable'
+  }
 }
 
 # Still yours to answer, one short line each:

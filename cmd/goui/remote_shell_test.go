@@ -248,6 +248,10 @@ func TestPlanSQL(t *testing.T) {
 	if err != nil || c.op != rdpbridge.ExecRecipe || !strings.Contains(c.arg, `"name":"sql.top"`) || !strings.Contains(c.arg, `host=rpt`) {
 		t.Fatalf("recipe call = %+v %v", c, err)
 	}
+	c, err = planShellCall("sql", []string{"ssis.recent", "since=24h"}, shellCLI{host: "ssis"})
+	if err != nil || c.op != rdpbridge.ExecRecipe || !strings.Contains(c.arg, `"name":"ssis.recent"`) || !strings.Contains(c.arg, `host=ssis`) {
+		t.Fatalf("SSIS recipe call = %+v %v", c, err)
+	}
 	for _, args := range [][]string{nil, {"DELETE", "FROM", "t"}, {"SELECT", "1;", "DROP", "TABLE", "t"}, {"top"}, {"cols", "a;b"}} {
 		if _, err := planShellCall("sql", args, shellCLI{}); err == nil {
 			t.Errorf("sql %v was accepted", args)
@@ -255,6 +259,17 @@ func TestPlanSQL(t *testing.T) {
 	}
 	if _, err := planShellCall("sql", []string{"SELECT 1"}, shellCLI{host: "Bad Alias"}); err == nil {
 		t.Error("bad alias accepted")
+	}
+}
+
+func TestRemoteRecipeFamiliesReachPlanner(t *testing.T) {
+	for _, sub := range []string{"dbx", "blob", "radar", "fix"} {
+		t.Run(sub, func(t *testing.T) {
+			err := cmdRemote([]string{sub, "invalid-recipe"})
+			if err == nil || strings.Contains(err.Error(), "unknown remote subcommand") {
+				t.Fatalf("remote %s did not reach recipe validation: %v", sub, err)
+			}
+		})
 	}
 }
 

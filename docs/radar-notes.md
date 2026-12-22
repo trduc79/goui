@@ -22,17 +22,30 @@ acceptance:
 - One configured SQL alias targets SSISDB. A read-only aggregate over visible
   `catalog.executions` for the preceding 24 hours returned zero rows; that
   does not prove there were no executions or that error-detail access works.
-- The Databricks status probe failed with `unknown remote subcommand "dbx"`;
-  the running remote command helper does not expose that subcommand. Its
-  profile/login state, job reads and UC permission remain unverified. Do not
-  infer that Databricks itself is down from this routing error.
+- The normal Databricks status command failed with `unknown remote subcommand
+  "dbx"` in the local CLI. Routing the same read-only `dbx.status` recipe
+  through the already-supported `adf` command reached the helper, which
+  reported that the default `prod` workspace alias has no configured profile.
+  Other aliases, login state, job reads and UC permission remain unverified.
+  Do not infer that Databricks itself is down from either configuration error.
 
 The checked-in R0 scripts were not executed because one prints the beginning
 of raw pipeline JSON and the other prints full Databricks profile lines.
-Sanitize those probes before using them. Next R0 checks still need the exact
-authorized subscription/factory scope, representative normalized failures,
-safe input/output and link-size measurements, a remote helper with DBX routing,
-and owner-reviewed report/commitment data.
+They have since been changed to omit those fields and raw error messages,
+reporting bounded activity types/error codes and a profile count instead.
+Review environment-specific names in their local output before sharing it.
+Next R0 checks still need the exact authorized subscription/factory scope,
+representative normalized failures, safe input/output and link-size
+measurements, a configured Databricks profile alias and owner-reviewed
+report/commitment data.
+
+The local `goui remote` dispatcher previously rejected `dbx`, `blob`, `radar`
+and `fix` before their existing recipe planner could run. It now routes those
+families, and `goui remote sql ssis.recent`/`ssis.errors` preserve their
+registered `ssis.` prefix instead of incorrectly prepending `sql.`. The
+dispatch and recipe-shape tests use no remote session. Rebuild/install the
+local CLI before retrying the DBX status probe; this code change alone does
+not verify the remote profile or its permissions.
 
 ## ADF watch packets (2026-12-22)
 

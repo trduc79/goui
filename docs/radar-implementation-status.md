@@ -37,8 +37,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 - [~] A bounded, read-only R0 sample was collected through the helper; see
   [the R0 observations](radar-notes.md#bounded-r0-remote-sample). The two R0
-  scripts were **not** run: their raw pipeline/profile output needs sanitizing
-  first. The sample is not a cross-subscription inventory or live acceptance.
+  scripts were **not** run during the sample; their raw pipeline/profile/error
+  output has since been removed, but their names still require local review.
+  The sample is not a cross-subscription inventory or live acceptance.
 - [ ] Enumerate in-scope subscriptions/factories, pipeline count and maximum
   Execute Pipeline depth, folder/layer conventions, dependency-check patterns,
   SSIS execution-id location and SSISDB access. Get 20-30 representative,

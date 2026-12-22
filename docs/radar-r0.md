@@ -44,16 +44,18 @@ with `where.exe az` and `az extension list` there before installing anything.
 ## The scripts
 
 - `scripts/radar-r0-facts.ps1` - the facts (subscription, factories, pipeline
-  counts, Execute Pipeline depth, SSIS/Databricks activities, recent failures
-  with normalized messages, the Power BI token, storage accounts, the
-  Databricks CLI and profiles).
+  counts, sampled Execute Pipeline depth, SSIS/Databricks activities, recent
+  failure types and bounded error codes, Power BI token availability, storage
+  accounts, Databricks CLI and profile count).
 - `scripts/radar-r0-followup.ps1` - the gaps (visible subscriptions, factories
-  when the login sees none, the storage count, where goui.exe is, the profile
-  names).
+  when the login sees none, the storage count, whether goui.exe is under the
+  profile, and the profile count).
 
-Both are read-only, capped, and print names, counts, codes and normalized
-messages only: never a token, a secret or a data value. Their whole output is
-short enough to type back.
+Both are read-only and cap the enumerated detail. They do not print raw
+pipeline JSON, error messages or Databricks profile records. They still print
+environment-specific subscription/factory/pipeline names: review the output
+locally and copy only sanitized aggregates into repository notes. Sampled
+counts and depths are not complete inventories.
 
 ## Roles (least privilege)
 

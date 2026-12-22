@@ -299,7 +299,10 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			if c.db != "" {
 				rargs = append(rargs, "db="+c.db)
 			}
-			name := "sql." + args[0]
+			name := args[0]
+			if !strings.HasPrefix(name, "ssis.") {
+				name = "sql." + name
+			}
 			if err := shellx.CheckRecipe(name, rargs); err != nil {
 				return remoteCall{}, err
 			}
