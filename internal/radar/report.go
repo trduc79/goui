@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
 )
 
 // Power BI report definitions (docs/plan-radar.md 6.13): an exported report
