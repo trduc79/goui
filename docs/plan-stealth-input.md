@@ -312,3 +312,51 @@ synchronous send that could hang). `attach` is kept as a fallback technique;
 | #8 | posted wheel | not run | needs the WinForms scroll-readback harness from section 5.1 (the billboard cannot observe a wheel) |
 | #10 | modifier bleed | not run | needs real Ctrl/Shift held down, which sends modifiers into whatever app is foreground; only safe with the user's go-ahead |
 | #11 | user interleave | not run | needs the user typing in the session at the same time |
+
+## 12. Implementation checklist
+
+Legend: [x] merged and verified, [ ] still to do (bold = next), (!) needs the user.
+
+Read side
+- [x] R1 capture while the session is behind another window
+- [ ] R2 partly off-screen capture
+- [ ] R3 minimized: restore with SW_SHOWNOACTIVATE or refuse (ConnectHost refuses today)
+- [ ] R4 other virtual desktop
+- [ ] R5 locked workstation: pause instead of failing
+
+Write side (probe rows)
+- [x] #1/#3/#7 combined: posted keys + posted click, works in front, fails behind with plain post
+- [x] #2 WM_CHAR negative
+- [x] #4 WM_SETFOCUS, #5 AttachThreadInput+SetFocus, #6 SendMessageTimeout: all work behind
+- [ ] #8 wheel (needs the WinForms scroll harness)
+- [ ] #9 clipboard paste (low priority)
+- (!) #10 modifier bleed (needs approval to press real modifiers)
+- (!) #11 user interleave (needs the user typing in the session)
+- [x] #3a uppercase/shift not needed (case-insensitive helper)
+
+Techniques and typer
+- [x] InputTechnique post/focus/attach/sendtimeout, focus the background default
+- [ ] **auto ladder**: on connect try focus, then attach, then sendtimeout, and remember what worked
+- [ ] **shared codeWatcher**: move look/SetCode/SetTint/codeVisible/clearSince/waitFocused out of ForegroundTyper
+- [ ] remove the dead KeyTyper / NewWindowsHostTransport
+- [x] target validation (session root, IHWindowClass, mstsc/msrdc) and click bounds
+- [x] helper HelloCapLowerLines check and minimized-session refusal
+
+Mode selection and hub
+- [x] -input foreground|background|auto (GOUI_REMOTE_INPUT), hub carries posted/strict/technique
+- [x] auto falls back only for pre-delivery errors, background attempt capped
+- [ ] hub propagation test (posted/technique/strict through the JSON request)
+
+Queue
+- (!) move remote jobs from the foreground lane to the background lane with exclusive window:<session>/session:<sid> locks (needs a decision on remote parallelism)
+
+Metrics and docs
+- [x] type.lines.foreground/background, type.mode.fallback
+- [ ] dashboard rows for the input-mode counters
+- [x] plan probe results and .env.example
+- [ ] input-modes.md measured rows for the remote host
+
+Tests
+- [x] strictEnterAction(For), postedFirstPieceGate, retryWaitsForFocus, inputModeName, key encoding, target validation
+- [ ] watcher tests after the extraction
+- [ ] auto fallback policy (canFallBackToForeground)
