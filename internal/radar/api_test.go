@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"goui/internal/notify"
 )
 
 func TestAPI(t *testing.T) {
@@ -45,6 +47,8 @@ func TestAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer api.Close()
+	fake := &notify.Fake{}
+	api.SetNotifier(fake)
 	srv := httptest.NewServer(api.Handler())
 	defer srv.Close()
 
@@ -230,8 +234,14 @@ func TestAPI(t *testing.T) {
 	if code, body := req("POST", "/api/radar/triage", tri); code != 200 || !strings.Contains(body, `"id":"triage1-2026-12-21"`) || !strings.Contains(body, `"alerts":[{`) {
 		t.Errorf("triage = %d %s", code, body)
 	}
+	if len(fake.Got) != 1 || !strings.Contains(fake.Got[0].Text, "AT-RISK") {
+		t.Errorf("the toast = %+v", fake.Got)
+	}
 	if _, body := req("POST", "/api/radar/triage", tri); strings.Contains(body, `"alerts":[{`) {
 		t.Errorf("the alert repeated: %s", body)
+	}
+	if len(fake.Got) != 1 {
+		t.Errorf("the toast repeated: %+v", fake.Got)
 	}
 	if code, _ := req("POST", "/api/radar/triage", `{}`); code != 400 {
 		t.Errorf("empty packet = %d", code)

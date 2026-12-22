@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"goui/internal/notify"
 	"goui/internal/radar"
 	"goui/internal/shellx"
 )
@@ -68,6 +69,7 @@ func cmdRadar(args []string) error {
 	if err != nil {
 		return err
 	}
+	api.SetNotifier(notify.Toast{})
 	defer api.Close()
 	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
