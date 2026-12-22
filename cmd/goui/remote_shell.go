@@ -477,6 +477,7 @@ func cmdRemoteShell(sub string, args []string) error {
 	fs.DurationVar(&c.timeout, "timeout", 3*time.Minute, "how long to wait for the helper (it stops a command at its own -task-timeout, 2m by default)")
 	fs.IntVar(&c.module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&c.quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
+	applyLinkFlags := addLinkFlags(fs)
 	inputOptions := addInputFlags(fs)
 	fs.BoolVar(&cli.asJSON, "json", false, "print the helper's reply as JSON")
 	if sub != "ctx" {
@@ -562,6 +563,11 @@ func cmdRemoteShell(sub string, args []string) error {
 		}
 		return nil
 	}
+	resistance, err := applyLinkFlags()
+	if err != nil {
+		return err
+	}
+	c.resistance = resistance
 	stopVK, err := parseStopKey(stopKey)
 	if err != nil {
 		return err
