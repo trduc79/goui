@@ -35,6 +35,9 @@ func TestParseTabs(t *testing.T) {
 	if len(tabs) != 2 || tabs[0].Selected || tabs[1].Selected || tabs[1].index != 1 {
 		t.Fatalf("tabs = %+v", tabs)
 	}
+	if tabs[0].Position != 1 || tabs[1].Position != 2 {
+		t.Fatalf("positions = %d, %d", tabs[0].Position, tabs[1].Position)
+	}
 	if tab, err := findTab(tabs, "docs", 0); err != nil || tab.Name != "Docs" {
 		t.Fatalf("findTab = %+v, %v", tab, err)
 	}

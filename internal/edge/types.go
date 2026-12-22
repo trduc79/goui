@@ -5,6 +5,7 @@ package edge
 // Tab is one browser tab from the tab strip.
 type Tab struct {
 	Name     string `json:"name"`
+	Position int    `json:"position"` // 1-based position in the tab strip
 	Selected bool   `json:"selected,omitempty"`
 
 	index int // snapshot index for UIA actions
