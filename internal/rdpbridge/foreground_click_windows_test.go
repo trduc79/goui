@@ -4,6 +4,7 @@ package rdpbridge
 
 import (
 	"errors"
+	"image"
 	"testing"
 
 	"goui/internal/w32"
@@ -36,5 +37,16 @@ func TestCheckClickTargetRefusesInvalidSession(t *testing.T) {
 	f := &ForegroundTyper{Session: 0}
 	if err := f.checkClickTarget(10, 10); !errors.Is(err, ErrClickOutsideSession) {
 		t.Errorf("err = %v, want ErrClickOutsideSession", err)
+	}
+}
+
+func TestClickOffsetIsTopRightOfTheCode(t *testing.T) {
+	box := image.Rect(100, 200, 420, 520) // 320 wide: margin 40
+	x, y := clickOffset(box)
+	if x <= box.Max.X || x >= box.Max.X+40 {
+		t.Errorf("x = %d, want in the right margin (%d..%d)", x, box.Max.X, box.Max.X+40)
+	}
+	if y < box.Min.Y || y > box.Min.Y+40 {
+		t.Errorf("y = %d, want near the top edge (%d)", y, box.Min.Y)
 	}
 }
