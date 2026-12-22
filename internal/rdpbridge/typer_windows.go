@@ -4,7 +4,6 @@ package rdpbridge
 
 import (
 	"context"
-	"errors"
 	"image"
 	"sync/atomic"
 	"time"
@@ -30,6 +29,9 @@ type lineDelivery interface {
 	// refocus waits for focus again after it was lost part-way through a line.
 	// It is only called when retryWaitsForFocus(posted()) allows it.
 	refocus(ctx context.Context) error
+	// beforePiece runs the delivery's own gates before every piece (background:
+	// no held modifier, and local input idle while the session is in front).
+	beforePiece(ctx context.Context) error
 	// send types one piece of a line.
 	send(piece string, delay time.Duration) error
 	// sessionForeground reports whether the session owns the foreground; the
@@ -126,7 +128,7 @@ func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
 		// Which input mode actually delivered the line (dashboard counter).
 		Stats.Inc("type.lines."+inputModeName(d.posted()), 1)
 	}
-	if errors.Is(err, ErrBillboardNotVisible) || errors.Is(err, ErrBillboardNotFocused) || errors.Is(err, ErrBillboardBusy) {
+	if refusedForNow(err) {
 		Stats.Inc("type.refused", 1)
 		// Refused for now, nothing wrong with the link: the Link sends the frame
 		// again instead of failing the session.
@@ -216,11 +218,25 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string) (b
 			if err := waitWhilePaused(ctx); err != nil {
 				return false, err
 			}
+		}
+		// The delivery's gates come before the focus checks.
+		g0 := time.Now()
+		if err := d.beforePiece(ctx); err != nil {
+			return false, err
+		}
+		gateEnd := time.Now()
+		waited += gateEnd.Sub(g0)
+		Stats.Add("type.gate", gateEnd.Sub(g0))
+		if i > 0 {
 			// Enter must follow a sighting taken after the last character; other
-			// pieces only need one taken since the previous piece began.
+			// pieces only need one taken since the previous piece began. After a
+			// gate that waited, only a sighting taken since counts.
 			since := pieceStart
 			if i == len(pieces)-1 {
 				since = pieceEnd
+			}
+			if gateEnd.Sub(g0) > 20*time.Millisecond && gateEnd.After(since) {
+				since = gateEnd
 			}
 			w0 := time.Now()
 			ok, err := t.w.clearSince(ctx, since, lineStart, 3*time.Second)

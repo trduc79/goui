@@ -107,19 +107,26 @@ func KeyHeld(vk uint16) bool {
 	return r&0x8000 != 0
 }
 
+// modifierKeys are the keys that change what another key does.
+var modifierKeys = []uint16{VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}
+
+// AnyModifierHeld reports whether Shift, Ctrl, Alt or either Windows key is
+// physically down right now.
+func AnyModifierHeld() bool {
+	for _, vk := range modifierKeys {
+		if KeyHeld(vk) {
+			return true
+		}
+	}
+	return false
+}
+
 // WaitModifiersReleased waits until Shift, Ctrl, Alt and both Windows keys are
 // all up, so input sent afterwards is not combined with a held modifier.
 func WaitModifiersReleased(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		held := false
-		for _, vk := range []uint16{VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN} {
-			if KeyHeld(vk) {
-				held = true
-				break
-			}
-		}
-		if !held {
+		if !AnyModifierHeld() {
 			return nil
 		}
 		if time.Now().After(deadline) {

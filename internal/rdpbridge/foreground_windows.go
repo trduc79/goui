@@ -40,6 +40,10 @@ func (f *foregroundDelivery) bring() error { return f.Bring() }
 
 func (f *foregroundDelivery) sessionForeground() bool { return w32.IsForegroundWindow(f.session) }
 
+// beforePiece has nothing to check in the foreground: the focus checks between
+// pieces cover it, and SendInput is the user's own keyboard path.
+func (f *foregroundDelivery) beforePiece(ctx context.Context) error { return nil }
+
 // send types with SendInput: the remote client only forwards keystrokes it
 // receives as real input.
 func (f *foregroundDelivery) send(piece string, delay time.Duration) error {
