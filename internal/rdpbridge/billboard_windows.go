@@ -24,10 +24,12 @@ import (
 // no session). The host-side adapters in optical_windows.go and the entire link,
 // codec and session stack above are what the tests exercise.
 //
-// Input arrives as WM_CHAR: the host's KeyTyper posts each character and a
-// submitting Enter, which the window's message pump turns into a terminating
-// '\r'. The window must hold keyboard focus inside the session to receive them
-// (the plan's click channel re-focuses it if the user clicks away).
+// Input arrives as WM_CHAR: the host types each character and a submitting
+// Enter into the Remote Desktop window (real keystrokes, or key messages posted
+// to its input window in background mode), the remote client forwards them as
+// key events, and the window's message pump turns them into characters and a
+// terminating '\r'. The window must hold keyboard focus inside the session to
+// receive them; the helper takes focus back when it loses it (-keep-focus).
 type Billboard struct {
 	title   string
 	x, y, w int

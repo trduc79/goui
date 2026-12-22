@@ -34,7 +34,7 @@ func TestPointInClient(t *testing.T) {
 }
 
 func TestCheckClickTargetRefusesInvalidSession(t *testing.T) {
-	f := &ForegroundTyper{Session: 0}
+	f := &foregroundDelivery{session: 0}
 	if err := f.checkClickTarget(10, 10); !errors.Is(err, ErrClickOutsideSession) {
 		t.Errorf("err = %v, want ErrClickOutsideSession", err)
 	}

@@ -78,7 +78,7 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	// The session is brought to the front before each typed line, because the
 	// remote client only forwards keystrokes while its window is active. The
 	// user's window is restored when the session closes.
-	typer := &ForegroundTyper{Session: sessionHWND, Input: inputHWND, Capture: WindowCapturer{HWND: sessionHWND}, Params: p}
+	typer := newLineTyper(sessionHWND, inputHWND, WindowCapturer{HWND: sessionHWND}, p)
 	// Bring the session forward before listening: the helper's billboard must be
 	// on screen to be read, and the knock is typed into it. Background mode
 	// skips the activation: the capture also works while the session is behind.
@@ -87,7 +87,7 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 		return nil, errors.New("rdpbridge: the session is minimized; background input needs it visible (restore it without activating first)")
 	}
 	if !PostedInput() {
-		if err := typer.Bring(); err != nil {
+		if err := typer.fg.Bring(); err != nil {
 			typer.Restore()
 			return nil, fmt.Errorf("bring session to foreground: %w", err)
 		}
@@ -102,7 +102,7 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	// its lock screen or sign-in page, the keystrokes would go into the password
 	// box and count as failed sign-ins.
 	wt := time.Now()
-	found := typer.waitCode(ctx, 8*time.Second)
+	found := typer.w.waitCode(ctx, 8*time.Second)
 	Stats.Since("connect.code", wt)
 	if !found {
 		link.Close()
