@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -381,4 +382,19 @@ func TestHubInputLifecycleConcurrent(t *testing.T) {
 		close(stop)
 	}()
 	wg.Wait()
+}
+
+func TestHubRequestCarriesInputMode(t *testing.T) {
+	req := hubRequest{Cmd: "call", Posted: true, Strict: true, Technique: "attach"}
+	b, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got hubRequest
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Posted || !got.Strict || got.Technique != "attach" {
+		t.Fatalf("roundtrip = %+v", got)
+	}
 }
