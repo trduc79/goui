@@ -112,6 +112,14 @@
       <thead><tr><th>id</th><th>dataset</th><th>every</th><th>by</th><th>tier</th></tr></thead>
       <tbody></tbody>
     </table>
+    <h3>Edit commitments</h3>
+    <label for="commitJSON">Reviewed commitments JSON</label>
+    <textarea id="commitJSON" rows="12" spellcheck="false" style="width:100%"></textarea>
+    <div class="toolbar">
+      <label for="commitReason">Reason for change</label>
+      <input id="commitReason" placeholder="required for audit" size="40">
+      <button id="commitSave">Save reviewed commitments</button>
+    </div>
   </section>
 
   <section id="review" hidden>

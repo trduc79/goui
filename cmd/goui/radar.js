@@ -6,6 +6,7 @@ const tok = document.querySelector("meta[name=radar-token]").content;
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let commitETag = "";
 
 async function api(path, opts = {}) {
   const r = await fetch(path, {
@@ -43,7 +44,11 @@ async function load(tab) {
       : "<p>No incidents.</p>";
   }
   if (tab === "reports") {
-    const cf = await api("/api/radar/config/commitments");
+    const r = await fetch("/api/radar/config/commitments", { headers: { "X-Radar-Token": tok } });
+    const cf = await r.json();
+    if (!r.ok) throw new Error(cf.error || r.status + " " + r.statusText);
+    commitETag = r.headers.get("ETag") || "";
+    $("#commitJSON").value = JSON.stringify({ ...cf, commitments: cf.commitments || [] }, null, 2);
     const tb = $("#commits tbody");
     tb.textContent = "";
     for (const c of cf.commitments || []) {
@@ -129,6 +134,27 @@ async function load(tab) {
     $("#warningList").innerHTML = all.length ? all.map(card).join("") : "<p>No warnings.</p>";
   }
 }
+
+$("#commitSave").onclick = async () => {
+  const reason = $("#commitReason").value.trim();
+  if (!reason) {
+    $("#status").textContent = "A reason is required before saving commitments.";
+    return;
+  }
+  try {
+    const value = JSON.parse($("#commitJSON").value);
+    if (!value || !Array.isArray(value.commitments)) throw new Error("Expected an object with a commitments array.");
+    await api("/api/radar/config/commitments", {
+      method: "POST",
+      headers: { "If-Match": commitETag },
+      body: JSON.stringify({ value, reason }),
+    });
+    $("#commitReason").value = "";
+    await load("reports");
+  } catch (e) {
+    $("#status").textContent = e.message;
+  }
+};
 
 async function loadHistory() {
   const q = new URLSearchParams({ limit: "50" });

@@ -240,6 +240,13 @@ covered the empty page and a synthetic watched dataset update; no live source
 or dashboard-only morning acceptance is implied. Empty incident, suggestion
 and alert lists also render instead of failing on a `null` API response.
 
+The Reports tab also has a reviewed commitments JSON editor. A save requires
+an explicit reason, goes through the hub's existing validation and audit path,
+and supplies the ETag returned on load so a stale editor cannot overwrite a
+newer change. Browser validation on a temporary hub covered editing and
+displaying a commitment. This is a raw JSON editor, not the planned guided
+per-group commitment and suggestion workflow.
+
 ## Reviewed helper classifier rules (2026-12-22)
 
 The helper accepts `-radar-rules <path-to-rules.json>` when started with

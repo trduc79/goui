@@ -148,7 +148,7 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   filter and an as-known-at timestamp.
   Complete pipeline ancestry/lens, model tables, badges and interactive
   column trace. Finish per-group filters across pages, richer run/update Timeline,
-  Explorer/History, commitment editor/suggestions/on-time rates, alert bell and
+  Explorer/History, guided commitment suggestions/on-time rates, alert bell and
   historical issue/alert strip; validate accessibility and five working-day
   dashboard-only morning check. Existing tabs are not proof of these behaviors.
 - [~] The read-only MCP `radar_incident` now retrieves incident history,
