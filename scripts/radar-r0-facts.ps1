@@ -75,24 +75,29 @@ if ($az) {
   if ($first) {
     $rg, $df = $first.rg, $first.name
 
-    # One list call carries every pipeline definition of the factory.
+    # The list carries the names only on this CLI, so sample the definitions:
+    # the names that hint at SSIS/Databricks/master first, then the first ones.
     $defs = @{}
     $ssis = 0
     $databricks = 0
     $types = @{}
-    foreach ($d in @(JsonOf (az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null))) {
+    $names = @(JsonOf (az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null) | ForEach-Object { $_.name })
+    $hinted = @($names | Where-Object { $_ -match '(?i)ssis|dbx|databricks|master|extract|exec' } | Select-Object -First 10)
+    $sample = @($hinted + @($names | Select-Object -First 10)) | Select-Object -Unique -First 10
+    foreach ($p in $sample) {
+      $d = JsonOf (az datafactory pipeline show -g $rg --factory-name $df --name $p -o json 2>$null)
       $kids = @()
       $acts = @($d.properties.activities)
-      if (-not $d.properties.activities) { $acts = @($d.activities) } # the list form may be flat
+      if (-not $d.properties.activities) { $acts = @($d.activities) } # the show form may be flat
       foreach ($a in $acts) {
         $types[$a.type] = 1 + $types[$a.type]
         if ($a.type -eq 'ExecutePipeline') { $kids += $a.typeProperties.pipeline.referenceName }
         if ($a.type -eq 'ExecuteSSISPackage') { $ssis++ }
         if ($a.type -like 'Databricks*') { $databricks++ }
       }
-      $defs[$d.name] = @($kids | Where-Object { $_ })
+      $defs[$p] = @($kids | Where-Object { $_ })
     }
-    Say 'scanned' ($defs.Count.ToString() + ' pipeline definitions')
+    Say 'scanned' ($defs.Count.ToString() + ' pipeline definitions (sampled of ' + $names.Count + ')')
     $max = 0
     foreach ($p in $defs.Keys) {
       $cur, $n, $seen = $p, 1, @{}
