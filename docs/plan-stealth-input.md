@@ -3,9 +3,10 @@
 Status: probe done for mstsc (section 11). Background typing works with
 `-direct -technique focus` while the session is behind another window, and
 through the hub too (and so every MCP remote tool): the hub carries the
-technique since #79, checked live on 2026-12-22. Steps 1 to 4 of the order
-of work are merged (step 3 in #88, with the goodbye fix in #87; step 4, the
-mode decided at connect, in #90); step 5 is next. Section 12 lists what blocked the work,
+technique since #79, checked live on 2026-12-22. Steps 1 to 5 of the order
+of work are done (step 3 in #88, with the goodbye fix in #87; step 4, the
+mode decided at connect, in #90; step 5, the helper's echo, in #91); step 6
+is next. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
@@ -547,8 +548,9 @@ is typed. Each step passes or decides the outcome:
   technique are gone; `SetStrict` stays.
 - `ConnectHost` runs one attempt per mode (`connectOnce`), each with a new
   connection ID. Steps 1, 2, 3, 5 and 6 are as in the table. Step 4 (echo)
-  comes with step 5 of the order of work; the local lock check in step 1
-  with step 8.
+  comes with step 6 of the order of work, the ladder, which is its first
+  user: step 5 built the echo but does not yet send a probe at connect
+  (13.4, as built). The local lock check in step 1 comes with step 8.
 - Departure: a busy (yellow) helper at step 3 does not make auto fall back.
   The foreground would only take the user's window to wait on the same
   task.
@@ -638,8 +640,8 @@ The helper can give one without a protocol change:
   watcher records `idle`, `echoes` and `echo` when the header is `Seq 0,
   Total 1` and the payload starts with `idle`.
 - The host sends a probe line with `postTextKeys` directly, after a fresh
-  black sighting and with the gates of 13.8, and never with an Enter. The
-  knock's leading Enter ends it, and the helper skips it as a garbled line
+  black sighting and with the gates of 13.8, and never with a trailing
+  Enter. The knock's leading Enter ends it, and the helper skips it as a garbled line
   (`helperOptical.ReadFrame`).
 
 The probe line is `xj`, a 4-letter nonce from layout-invariant letters, a
@@ -650,7 +652,43 @@ space, and `abcdefghijklmnopqrstuvwxyz234567`: every symbol the link types.
 | equal, ignoring case | delivered; the layout covers every Base32 symbol, `k` and space |
 | prefix and nonce right, alphabet differs | delivered; layout not supported. Log the keys that differ |
 | equal, all upper case | Caps Lock is on. Fine: the helper decodes either case |
+| prefix and nonce right, then cut short | incomplete: keys were lost after the start (added when built) |
 | nothing | not delivered with this technique |
+
+As built (#91):
+
+- Helper: `echoIdle` in `remote_windows.go` replaces `showIdle`. It draws
+  `idle\x01<echo>` before `waitKnock`, redraws 50 ms after a change and only
+  when the shown echo changed, and its `stop` returns only once nothing more
+  will be drawn, so the session's first frame is never overwritten. The
+  billboard publishes its partial line (`Partial`, `PartialChanged`) from
+  the UI thread.
+- `echo.go` (untagged): `idleEcho` shows only lines that start with `xj` in
+  any case, cut to 48 bytes without splitting a character (`cutBytes`);
+  `parseIdlePayload`; `newProbeLine`; `classifyEcho`, which returns
+  `delivered`, `caps lock`, `layout` (with the keys that differ, as
+  `want>got`), `incomplete` or `none`.
+- Host: the watcher records `idle`, `echoes` and `echo` from a `Seq 0,
+  Total 1` code. `helperEchoes()` says the helper offers the echo;
+  `waitEcho(ctx, probe, timeout)` polls every 20 ms until the echo is
+  complete or the time is up.
+- Not yet sent at connect. Step 6 sends the probe from `connectOnce` (step 4
+  of the connect table), because the ladder is the first thing that acts on
+  the result. Until then, connecting is unchanged.
+- A probe needs an Enter before it, to end whatever an earlier attempt left
+  in the billboard's line, and none after it. Step 6 sends `"\n" + probe`;
+  the knock's own leading Enter then ends the probe, and the helper skips
+  that line as garbled.
+- `postKeys` is `postTextKeys` without the session-target check, for the
+  live test, which posts into a goui-owned `Billboard` window.
+- Tests: payload round trip and capacity, probe alphabet, classification
+  (including an AZERTY row that must report `2>é`), the watcher reading the
+  echo, `waitEcho`. `TestLiveIdleEcho` (`GOUI_OPTICAL_LIVE=1`) opens a local
+  billboard, posts a probe with `post` and reads the whole echo in 380-410 ms
+  (five runs), then posts `hunter2` and sees the echo stay empty.
+- An old helper shows plain `idle`: `helperEchoes()` is false and the host
+  goes on as before. The helper in the RDP session has to be redeployed to
+  echo.
 
 ### 13.5 Technique ladder
 
@@ -866,7 +904,7 @@ default throughout.
 | 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | **Merged** (#85): watcher tests pass; live tests pass; foreground ping connects (section 11, live check) |
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | **Merged** (#88; goodbye fix #87). A background ping answers without the posted click (section 11). Yellow waits and the modifier gate are unit-tested; holding Shift by hand is still to try |
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | **Merged** (#90). Pure table test passes; `auto -technique post` fell back at the hello step after 8 s and answered `pong` (section 11). The locked remote is covered by the table test, not run live |
-| 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | payload tests pass; a live test posts a probe line to a local `Billboard` and reads the echo |
+| 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | **Done** (#91). Payload tests pass; `TestLiveIdleEcho` posts a probe line to a local `Billboard` and reads the whole echo in 380-410 ms. Not yet sent at connect (step 6). The helper in the RDP session still has to be redeployed |
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | pure test of rung order and memory; first run against the Windows App (msrdc) |
 | 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | results recorded in section 11 |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | a locked workstation pauses a background command instead of failing it; R4 recorded |
@@ -886,7 +924,9 @@ default throughout.
    the local queue and for remote commands on one session.
 3. **Echo scope (13.4).** Echo only `xj` probe lines (recommended), or any
    partial line while idle (simpler, but stray typing becomes visible in the
-   code).
+   code). Step 5 (#91) built the recommended option, the more private one;
+   it is not yet confirmed by the owner. Changing it means changing one
+   function, `idleEcho`.
 4. **Default mode.** `auto` needs #10 and #12 clean, the audit field, and a
    named sign-off (section 6). Who signs off?
 5. **Layouts.** US-compatible only for the first version (the echo refuses
@@ -944,7 +984,9 @@ Typer
 Helper
 
 - [x] case-insensitive lines and knock, `HelloCapLowerLines`
-- [ ] idle-code echo of `xj` probe lines (step 5)
+- [x] idle-code echo of `xj` probe lines (step 5). Done in #91; the local live test passes
+- [ ] redeploy the helper in the RDP session so it echoes (by hand)
+- [ ] send the probe at connect and act on the result (step 4 of the connect table; step 6)
 - [ ] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7)
 
 Queue, metrics and docs
@@ -962,4 +1004,5 @@ Tests
 - [x] `strictEnterAction(For)`, `postedFirstPieceGate`, `retryWaitsForFocus`, `inputModeName`, key encoding, target validation
 - [x] watcher tests (step 2). Merged in #85
 - [x] connect step table (step 4). Merged in #90
-- [ ] echo payload and ladder order (steps 5 and 6)
+- [x] echo payload, classification and `waitEcho` (step 5). Done in #91
+- [ ] ladder order (step 6)
