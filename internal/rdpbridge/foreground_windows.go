@@ -389,6 +389,9 @@ func (f *ForegroundTyper) Bring() error {
 // clickCode clicks beside the billboard's code (top right), so the remote gives the
 // billboard keyboard focus. It does nothing until the code has been found.
 func (f *ForegroundTyper) clickCode() error {
+	// Refresh the code position right before clicking: a stale box is how a
+	// click ends up beside the board.
+	f.look()
 	f.mu.Lock()
 	box := f.code
 	f.mu.Unlock()
@@ -401,10 +404,17 @@ func (f *ForegroundTyper) clickCode() error {
 	}
 	cx, cy := clickOffset(box)
 	x, y := rect.Left+int32(cx), rect.Top+int32(cy)
-	Logf("host: click code at %d,%d (code box %v in window at %d,%d)", x, y, box, rect.Left, rect.Top)
+	// Always give the billboard focus: if the right margin is off the session
+	// (the board sits at the screen edge), click the code itself instead.
 	if err := f.checkClickTarget(x, y); err != nil {
-		return err
+		cx, cy = box.Min.X+box.Dx()/2, box.Min.Y+box.Dy()/2
+		x, y = rect.Left+int32(cx), rect.Top+int32(cy)
+		Logf("host: the code's right margin is not clickable (%v); clicking the code centre at %d,%d", err, x, y)
+		if err := f.checkClickTarget(x, y); err != nil {
+			return err
+		}
 	}
+	Logf("host: click code at %d,%d (code box %v in window at %d,%d)", x, y, box, rect.Left, rect.Top)
 	return w32.MouseClick(x, y, "left", false)
 }
 
