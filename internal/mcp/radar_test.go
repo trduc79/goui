@@ -24,6 +24,19 @@ func incidentTool(t *testing.T) tool {
 	return tool{}
 }
 
+func TestRadarProbeTestRequiresID(t *testing.T) {
+	for _, registered := range radarTools() {
+		if registered.Name != "radar_probe_test" {
+			continue
+		}
+		if _, err := registered.call(args{}); err == nil || !strings.Contains(err.Error(), "give an id") {
+			t.Fatalf("missing probe id error = %v", err)
+		}
+		return
+	}
+	t.Fatal("radar_probe_test not registered")
+}
+
 func TestRadarIncidentRead(t *testing.T) {
 	dir, err := os.MkdirTemp(".", "radar-incident-test-")
 	if err != nil {

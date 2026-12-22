@@ -97,6 +97,19 @@ func radarTools() []tool {
 			},
 		},
 		{
+			Name:        "radar_probe_test",
+			Description: "Run one operator-approved filesystem probe in the remote helper's running watch without recording an update. Returns opaque object IDs and completeness metadata.",
+			InputSchema: schema(map[string]any{
+				"id": desc(pStr, "Probe id from the operator-installed probes.json."),
+			}, "id"),
+			run: func(a args) (any, error) {
+				if a.str("id") == "" {
+					return nil, fmt.Errorf("probe-test: give an id")
+				}
+				return runRemoteShell("radar", nil, []string{"probe-test", a.str("id")}, shellSecs(a))
+			},
+		},
+		{
 			Name:        "radar_today",
 			Description: "Today's Radar incidents from the Radar folder: open, acknowledged, recovered and resolved, worst impact first. Read-only. Commitment states come with the hub API.",
 			InputSchema: schema(map[string]any{

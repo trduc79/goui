@@ -205,6 +205,8 @@ probe from the running helper watch's approved `probes.json`. It reports up to
 50 observations with opaque object IDs, arrival times, sizes and completeness
 without sending update events or changing probe deduplication state. Unknown
 IDs, missing watches/catalogues and unsupported probers fail explicitly.
+The `radar_probe_test` MCP tool calls the same helper recipe through the
+existing remote-shell link; it does not bypass the helper allowlist.
 Only the currently enabled fs probe type is supported; this is not approval
 to run network probes or proof of a real source's timestamp semantics.
 

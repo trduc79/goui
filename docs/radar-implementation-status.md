@@ -155,7 +155,8 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   dashboard-only morning check. Existing tabs are not proof of these behaviors.
 - [~] The read-only MCP `radar_incident` now retrieves incident history,
   downstream context and matching commitments. Complete planned
-  triage/lease/probe-test tools; `radar_today` currently reads the folder
+  triage/lease tools; `radar_probe_test` now invokes the approved helper
+  diagnostic. `radar_today` currently reads the folder
   without a stale-data pull or
   commitment states (`internal/mcp/radar.go`). MCP acknowledgement, note,
   resolution and proposal writes now use the token-guarded localhost hub API
