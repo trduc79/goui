@@ -32,13 +32,21 @@ if ($az) {
   Say 'sub' (az account show --query name -o tsv 2>$null)
   $exts = az extension list --query "[].name" -o tsv 2>$null
   Say 'adf-ext' ($(if (@($exts) -contains 'datafactory') { 'yes' } else { 'no - run: az extension add --name datafactory' }))
-  $facs = az datafactory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null | ConvertFrom-Json
-  Say 'factories' (@($facs).Count)
+  # TSV lines, filtered: a wrapper banner before the output must not break it.
+  $raw = @(az datafactory list --query "[].resourceGroup + '/' + name" -o tsv 2>$null |
+    ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[^/\s]+/[^/\s]+$' })
+  Say 'factories' $raw.Count
+  if ($raw.Count -eq 0) {
+    $firstLine = az datafactory list -o tsv 2>$null | Where-Object { "$_".Trim() } | Select-Object -First 1
+    Say 'factories-hint' ((Norm "$firstLine") + ' (default subscription; try az account set -s <name>)')
+  }
   $first = $null
-  foreach ($f in @($facs) | Select-Object -First $cap) {
-    $pipes = az datafactory pipeline list -g $f.rg --factory-name $f.name --query "[].name" -o json 2>$null | ConvertFrom-Json
-    Say ("factory " + $f.name) (@($pipes).Count.ToString() + " pipelines")
-    if (-not $first) { $first = [pscustomobject]@{ rg = $f.rg; name = $f.name; pipes = @($pipes) } }
+  foreach ($fg in $raw | Select-Object -First $cap) {
+    $f = [pscustomobject]@{ rg = ($fg -split '/')[0]; name = ($fg -split '/')[1] }
+    $pipes = @(az datafactory pipeline list -g $f.rg --factory-name $f.name --query "[].name" -o tsv 2>$null |
+      ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[^/\s]+$' })
+    Say ("factory " + $f.name) ($pipes.Count.ToString() + " pipelines")
+    if (-not $first) { $first = [pscustomobject]@{ rg = $f.rg; name = $f.name; pipes = $pipes } }
   }
 
   if ($first) {
