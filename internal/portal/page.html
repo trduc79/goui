@@ -87,6 +87,7 @@
   <button data-tab="radar">Radar</button>
   <button data-tab="metrics">Metrics</button>
   <button data-tab="logs">Logs</button>
+  <button id="reload" title="Refresh now" style="margin-left:auto">↻ Refresh</button>
 </nav>
 <main id="view"><div class="empty">Loading…</div></main>
 <script>
@@ -205,7 +206,7 @@ let subTool = "", subArgs = "", subMode = "background";
 async function historyView() {
   const hist = await api("/api/history?limit=" + encodeURIComponent(histLimit));
   const rows = hist.filter(j => !histState || j.state === histState).slice().reverse().map(histRow);
-  const states = [...new Set(hist.map(j => j.state))].sort();
+  const states = [...new Set([...hist.map(j => j.state), ...(histState ? [histState] : [])])].sort();
   return `<div class="controls">
       <label>show <select id="hist-limit">${["25","50","100","500","1000"].map(v => `<option ${v===histLimit?"selected":""}>${v}</option>`).join("")}</select> newest</label>
       <label>state <select id="hist-state"><option value="">all</option>${states.map(s => `<option ${s===histState?"selected":""}>${esc(s)}</option>`).join("")}</select></label>
@@ -374,10 +375,17 @@ async function alertBanner() {
   }
 }
 
+// AUTO are the tabs that keep themselves current. Every other tab - and any
+// tab while a control in the view has focus - keeps its content, so a select,
+// an open dropdown or a half-typed form is never pulled from under the reader.
+const AUTO = new Set(["overview", "jobs"]);
+const busy = () => {
+  const a = document.activeElement, v = document.getElementById("view");
+  return a && a !== document.body && v && v.contains(a);
+};
+
 async function refresh(auto) {
-  const focused = document.activeElement;
-  if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
-  if (auto && (tab === "audit" || tab === "radar")) return; // read on demand, not polled
+  if (auto && (!AUTO.has(tab) || busy())) return;
   const gen = ++generation, myTab = tab;
   // Keep the log box where the reader left it when the same tab re-renders.
   const oldPre = document.querySelector("#view pre");
@@ -464,7 +472,9 @@ document.addEventListener("click", async e => {
   }
   refresh();
 });
-loadEndpoints().then(() => refresh()); setInterval(() => refresh(true), 2000);
+document.getElementById("reload").addEventListener("click", () => refresh());
+setInterval(() => { document.getElementById("clock").textContent = new Date().toLocaleTimeString(); }, 1000);
+loadEndpoints().then(() => refresh()); setInterval(() => refresh(true), 3000);
 const tokenInput = document.getElementById("token");
 tokenInput.value = token;
 tokenInput.addEventListener("input", () => {
