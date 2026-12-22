@@ -385,12 +385,13 @@ func cmdHelper(args []string) error {
 	fs.StringVar(&corner, "corner", "br", "billboard corner: br (lower right), bl, tr, tl")
 	fs.IntVar(&margin, "margin", 16, "gap in pixels between the billboard and the screen edge")
 	var keepFocus, debug bool
-	var focusEvery, sessionTimeout, taskTimeout time.Duration
+	var focusEvery, focusIdle, sessionTimeout, taskTimeout time.Duration
 	var stopKey string
 	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the helper at once (a single key name, e.g. insert, esc, pause)")
 	fs.DurationVar(&taskTimeout, "task-timeout", 2*time.Minute, "longest one task may run; the billboard code is yellow while a task runs, and goes back to normal after this even if the task has not returned (0 = no limit)")
 	fs.DurationVar(&sessionTimeout, "session-timeout", envDuration("GOUI_SESSION_TIMEOUT", 30*time.Second), "end a host session after this long with no traffic and no running command; a new host knock starts a new one (0 = never); env GOUI_SESSION_TIMEOUT, e.g. 45s")
 	fs.BoolVar(&keepFocus, "keep-focus", true, "keep the billboard the focused window so the host's typed frames arrive (set false to share focus)")
+	fs.DurationVar(&focusIdle, "focus-idle", 5*time.Second, "with -keep-focus, do not take focus back while the mouse or keyboard was used in this session less than this long ago (0 = take it back without waiting)")
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
 	var dwell time.Duration
 	fs.DurationVar(&dwell, "dwell", rdpbridge.HelperDwell, "least time each code of a burst stays on the billboard; the host must read it in this time (raise it if frames are missed, lower it to go faster)")
@@ -565,7 +566,7 @@ func cmdHelper(args []string) error {
 		if err := w32.EnsureForeground(bb.HWND(), 2*time.Second); err != nil {
 			fmt.Fprintln(os.Stderr, "goui helper: could not take focus:", err)
 		}
-		go keepBillboardFocused(ctx, bb, focusEvery)
+		go keepBillboardFocusedIdle(ctx, bb, focusEvery, focusIdle)
 	}
 	// The code turns yellow while a task runs, so the host does not type into a
 	// busy helper; it turns itself back after the task limit.
@@ -607,6 +608,15 @@ func envDuration(name string, def time.Duration) time.Duration {
 // keepBillboardFocused retakes foreground for the billboard whenever another
 // window has taken it. It runs until ctx is done.
 func keepBillboardFocused(ctx context.Context, bb *rdpbridge.Billboard, every time.Duration) {
+	keepBillboardFocusedIdle(ctx, bb, every, 0)
+}
+
+// keepBillboardFocusedIdle is keepBillboardFocused that also leaves the screen
+// alone while someone is using the VM: focus is retaken only once the mouse and
+// keyboard have been idle for idle (0 = retake without waiting). The code turns
+// red meanwhile, as for any lost focus, and the host's click gives it focus
+// back when it needs to type.
+func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, every, idle time.Duration) {
 	hwnd := bb.HWND()
 	if every <= 0 {
 		every = 5 * time.Second
@@ -650,6 +660,9 @@ func keepBillboardFocused(ctx context.Context, bb *rdpbridge.Billboard, every ti
 			}
 			if time.Since(lastRetake) < every {
 				continue // the code is red already; retaking is tried every `every`
+			}
+			if idle > 0 && w32.IdleTime() < idle {
+				continue // someone is working in this session: wait until they stop
 			}
 			lastRetake = time.Now()
 			if err := w32.EnsureForeground(hwnd, time.Second); err != nil {
