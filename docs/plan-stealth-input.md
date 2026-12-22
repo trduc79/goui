@@ -3,8 +3,9 @@
 Status: probe done for mstsc (section 11). Background typing works with
 `-direct -technique focus` while the session is behind another window, and
 through the hub too (and so every MCP remote tool): the hub carries the
-technique since #79, checked live on 2026-12-22. Steps 1 and 2 of the order
-of work are merged; step 3 is next. Section 12 lists what blocked the work,
+technique since #79, checked live on 2026-12-22. Steps 1 to 3 of the order
+of work are merged (step 3 in #88, with the goodbye fix in #87); step 4 is
+next. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
@@ -363,7 +364,22 @@ and it is a finding of its own:
   with posted input whenever the helper decodes lower-case lines
   (`HelloCapLowerLines`, every helper since #65). It is the one line the hub
   types while no command runs, so nothing is lost by not taking the
-  foreground for it.
+  foreground for it. **Fixed** in #87.
+
+### Live check after #87 and #88 (2026-12-22)
+
+Same session and procedure, with a build of both PRs together, before they
+were merged.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| background, session behind, no posted click (#88) | **works**: `pong`, connect 2.9 s | session in front in 0 of 238 samples over 26 s, through the goodbye. Hub log: no `posted click` line any more; the focus checks passed on the helper's own focus |
+| foreground ping, then the goodbye (#87) | **works**: `pong`, connect 3.0 s | session in front only while the ping ran; after it returned, in 0 of 236 samples over 26 s, through the goodbye. Hub log: `the session is behind; typing the goodbye with posted input, so it stays there`, then `goodbye sent` (acknowledged) |
+
+Not run live: holding Shift during a background ping (it needs a person on
+the keyboard; goui does not press real modifiers), and a yellow code during
+a background line (the hub runs one command at a time, so a second command
+cannot meet a busy helper). Unit tests cover both gates.
 
 ## 12. Why we are stuck
 
@@ -416,7 +432,7 @@ swapped.**
 - It works today because the helper takes focus back by itself (3.2
   correction), not because of the click.
 
-Fix: 13.3.
+Fix: 13.3. **Fixed** in #88.
 
 **B4. The hub reuses a session across input modes.** The reuse key in
 `ensure` is window, module, quiet zone, resistance and key generation. A
@@ -524,6 +540,26 @@ is typed. Each step passes or decides the outcome:
   technique (`WM_SETFOCUS` ... `WM_KILLFOCUS`). Pass: the code turns black
   within 2 s, and the wait above then clicks once after 1.5 s of red. Fail:
   delete `postClickCode`.
+
+**As built (#88), with 13.8 items 1-3.**
+
+- `postedDelivery.focus` is `waitBlack` with no `onRed` hook: 12 s for red,
+  `busyWait` for yellow. Typing no longer calls `postClickCode`; it stays
+  until 7b decides.
+- This relies on the helper's own focus retake. A helper started with
+  `-keep-focus=false` never turns black again in background mode once it
+  loses focus; the line is refused and the command fails.
+- `beforePiece` is the new hook on `lineDelivery`, run before the focus
+  checks of every piece (the foreground's does nothing). The background one
+  waits up to 2 s for released modifiers (`ErrModifierHeld`) and, with the
+  session in front, up to 10 s for 2 s without local input
+  (`ErrLocalInputActive`). Both are retryable, like the billboard refusals
+  (`refusedForNow` in `gates.go`).
+- `postTextKeys` checks `w32.AnyModifierHeld` before every key, and posts
+  plain messages while the session is in front (`postedTechniqueFor`).
+- After a gate that waited, a piece needs a code sighting taken since.
+- The goodbye of a foreground session is posted while the session is behind
+  (#87, `postLine` and `HostSession.OnBeforeBye`).
 
 ### 13.4 Key echo on the helper's idle code
 
@@ -774,7 +810,7 @@ default throughout.
 | --- | --- | --- | --- |
 | 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #84). Seen live on 2026-12-22: `goui remote ping -input background` without `-direct`, session behind another window, answers `pong` (section 11, live check through the hub) |
 | 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | **Merged** (#85): watcher tests pass; live tests pass; foreground ping connects (section 11, live check) |
-| 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | a background command waits through a yellow code instead of failing; holding Shift pauses it |
+| 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | **Merged** (#88; goodbye fix #87). A background ping answers without the posted click (section 11). Yellow waits and the modifier gate are unit-tested; holding Shift by hand is still to try |
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | payload tests pass; a live test posts a probe line to a local `Billboard` and reads the echo |
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | pure test of rung order and memory; first run against the Windows App (msrdc) |
@@ -843,9 +879,10 @@ Typer
 - [x] helper `HelloCapLowerLines` check and minimized-session refusal
 - [x] delete `KeyTyper` and `NewWindowsHostTransport` (#82, #83)
 - [x] **`codeWatcher` and `lineDelivery` split** (B7; step 2). Merged in #85
-- [ ] background: no click per line, wait for black, yellow waits (B3; step 3)
-- [ ] the hub types the idle goodbye with posted input when the helper has `HelloCapLowerLines`, so a foreground session does not come forward 15 s after its command (section 11, live check; with step 3)
-- [ ] gates: modifiers per key, session in front (13.8; step 3)
+- [x] background: no click per line, wait for black, yellow waits (B3; step 3). Merged in #88
+- [x] the hub types the idle goodbye with posted input when the helper has `HelloCapLowerLines`, so a foreground session does not come forward 15 s after its command (section 11, live check; with step 3). Merged in #87, checked live
+- [x] gates: modifiers per key, session in front (13.8; step 3). Merged in #88
+- [ ] by hand: hold Shift during a background ping; it pauses and goes on after release (step 3)
 - [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
 - [ ] technique ladder with memory (step 6)
 
