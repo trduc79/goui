@@ -65,6 +65,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
 	mux.HandleFunc("GET /api/radar/brief", a.brief)
 	mux.HandleFunc("GET /api/radar/alerts", a.listAlerts)
+	mux.HandleFunc("GET /api/radar/warnings", a.listWarnings)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("POST /api/radar/triage", a.triage)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
@@ -466,6 +467,22 @@ func (a *API) listAlerts(w http.ResponseWriter, r *http.Request) {
 		list[i], list[j] = list[j], list[i]
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// listWarnings is GET /warnings: run-time warnings from the timing runs and
+// volume warnings from the update log.
+func (a *API) listWarnings(w http.ResponseWriter, r *http.Request) {
+	sess, err := a.session()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	vol, err := sess.VolumeWarnings()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runtime": sess.RuntimeWarnings(time.Now()), "volume": vol})
 }
 
 // brief is GET /brief?day=: the morning brief as text.

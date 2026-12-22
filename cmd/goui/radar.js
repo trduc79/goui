@@ -118,6 +118,15 @@ async function load(tab) {
           .join("")
       : "<p>No alerts.</p>";
   }
+  if (tab === "warnings") {
+    const rep = await api("/api/radar/warnings");
+    const card = (w) => `<article class="card ${esc(w.kind)}">
+        <h3>${esc(w.kind)} <small>${esc(w.node)}${w.at ? " · " + esc(w.at) : ""}</small></h3>
+        ${w.detail ? `<p>${esc(w.detail)}</p>` : ""}
+      </article>`;
+    const all = [...(rep.runtime || []), ...(rep.volume || [])];
+    $("#warningList").innerHTML = all.length ? all.map(card).join("") : "<p>No warnings.</p>";
+  }
 }
 
 // trace shows one column's upstream and downstream.

@@ -31,10 +31,12 @@ const (
 
 // Event is one update-log record (6.6), the fields the state engine needs.
 type Event struct {
+	DS     string    `json:"ds,omitempty"`   // the dataset it is about
 	T      time.Time `json:"t"`              // event time: when the data was there
 	Seen   time.Time `json:"seen,omitempty"` // observation time: when Radar knew
 	Period string    `json:"period"`
 	Kind   string    `json:"kind,omitempty"` // update (default), restate, fail, skip
+	Rows   int64     `json:"rows,omitempty"` // volume, when the source gives it
 }
 
 // DatasetState is one dataset at one time.
