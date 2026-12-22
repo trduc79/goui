@@ -3,6 +3,37 @@
 This file records the original R1 slice. For the current cross-phase inventory,
 see [radar-implementation-status.md](radar-implementation-status.md).
 
+## Bounded R0 remote sample
+
+Read-only helper recipes sampled the currently selected remote Azure context;
+no credentials, pipeline names, raw errors or customer values were copied to
+these notes. This does not enumerate every subscription or establish production
+acceptance:
+
+- The factory-list recipe returned 30 rows in the visible context. The
+  pipeline-list recipe returned 285 rows for the selected factory. Neither
+  count establishes an in-scope cross-subscription total.
+- The 24-hour ADF health result contained 64 pipeline rows, with 118
+  succeeded and 4 failed runs summed from those rows. The separate top-level
+  failure recipe returned 3 failures, all classified `ssis` and marked
+  `recovered`. The difference is not evidence of a fourth root failure:
+  the health and top-level failure recipes apply different grouping rules.
+  These are bounded observations, not the required six failure-type fixtures.
+- One configured SQL alias targets SSISDB. A read-only aggregate over visible
+  `catalog.executions` for the preceding 24 hours returned zero rows; that
+  does not prove there were no executions or that error-detail access works.
+- The Databricks status probe failed with `unknown remote subcommand "dbx"`;
+  the running remote command helper does not expose that subcommand. Its
+  profile/login state, job reads and UC permission remain unverified. Do not
+  infer that Databricks itself is down from this routing error.
+
+The checked-in R0 scripts were not executed because one prints the beginning
+of raw pipeline JSON and the other prints full Databricks profile lines.
+Sanitize those probes before using them. Next R0 checks still need the exact
+authorized subscription/factory scope, representative normalized failures,
+safe input/output and link-size measurements, a remote helper with DBX routing,
+and owner-reviewed report/commitment data.
+
 ## ADF watch packets (2026-12-22)
 
 The helper watch now turns each newly seen top-level failed ADF run into one

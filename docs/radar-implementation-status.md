@@ -35,10 +35,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 ### 1. Establish R0 facts and permissions **before live integration**
 
-- [ ] Run the read-only, capped `scripts/radar-r0-facts.ps1` and
-  `scripts/radar-r0-followup.ps1` **in the authorized remote session**; record
-  only sanitized facts and gaps, not tokens, raw errors or data values. The
-  scripts sample factories; a sample depth/count is not a full inventory.
+- [~] A bounded, read-only R0 sample was collected through the helper; see
+  [the R0 observations](radar-notes.md#bounded-r0-remote-sample). The two R0
+  scripts were **not** run: their raw pipeline/profile output needs sanitizing
+  first. The sample is not a cross-subscription inventory or live acceptance.
 - [ ] Enumerate in-scope subscriptions/factories, pipeline count and maximum
   Execute Pipeline depth, folder/layer conventions, dependency-check patterns,
   SSIS execution-id location and SSISDB access. Get 20-30 representative,
