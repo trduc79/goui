@@ -509,6 +509,24 @@ installation is needed on the machine. Run `.\build.ps1` or
 an existing one), then open the folder and install the recommended Go
 extension. `.vscode\extensions.json` recommends it.
 
+## First-time setup
+
+1. **Get `goui.exe`** - build it (`.\build.ps1`, see above) or copy it from another machine.
+2. **Make the link key once** and keep it: `goui remote keygen`. The host PC and the remote
+   session both need the same key.
+3. **Configure** - copy `.env.example` to `.env` next to `goui.exe` and fill in `GOUI_LINK_KEY`
+   plus what you use (`GOUI_SQL_<ALIAS>_*`, `GOUI_DISK` on the remote / `GOUI_DISK_DIR` on this
+   PC, `GOUI_SHELL`). The same names also work in the Windows user environment; the `.env` next to
+   the exe is read at startup.
+4. **On the remote machine** (inside the RDP session) start the helper:
+   `goui.exe helper serve -shell az,sql`
+   Add `-disk \\tsclient\G\goui-disk` for big results over the redirected drive (docs\disk.md).
+5. **On this PC** check it: `goui remote ping` (the first command starts the hub by itself). For
+   the disk path, also run `goui disk collect -disk-dir G:\goui-disk` (or give the hub
+   `-disk-dir`).
+6. **Optional**: `goui dashboard` (http://localhost:8787) shows the link and disk performance,
+   `goui help` lists every command, and the guides are in `docs\` (shell.md, disk.md, ...).
+
 ## CLI
 
 Run `goui help` for the full list. Output is JSON; all window/control options are
