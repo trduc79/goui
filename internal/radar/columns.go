@@ -1,6 +1,8 @@
 package radar
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -523,6 +525,135 @@ func (g *ColumnGraph) DataFlowColumns(script, flow string) int {
 			}
 		}
 		last = out
+	}
+	return n
+}
+
+// ---- dbt manifest + catalog (src=dbt) ----
+
+// dbtManifest is the part of manifest.json the column map needs.
+type dbtManifest struct {
+	Nodes map[string]struct {
+		Name         string `json:"name"`
+		ResourceType string `json:"resource_type"`
+		Schema       string `json:"schema"`
+		Database     string `json:"database"`
+		DependsOn    struct {
+			Nodes []string `json:"nodes"`
+		} `json:"depends_on"`
+	} `json:"nodes"`
+}
+
+// dbtCatalog is the part of catalog.json the column map needs.
+type dbtCatalog struct {
+	Nodes map[string]struct {
+		Metadata struct {
+			Schema   string `json:"schema"`
+			Name     string `json:"name"`
+			Database string `json:"database"`
+		} `json:"metadata"`
+		Columns map[string]struct {
+			Name string `json:"name"`
+		} `json:"columns"`
+	} `json:"nodes"`
+}
+
+// DBTColumns parses a dbt manifest and catalog into column edges. dbt does not
+// store column lineage itself, so a column a parent model also has is a copy
+// edge (src=dbt, conf=medium): the best signal without the compiled SQL.
+func (g *ColumnGraph) DBTColumns(manifest, catalog []byte) (int, error) {
+	var m dbtManifest
+	var cat dbtCatalog
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return 0, fmt.Errorf("manifest.json: %w", err)
+	}
+	if err := json.Unmarshal(catalog, &cat); err != nil {
+		return 0, fmt.Errorf("catalog.json: %w", err)
+	}
+	tableOf := map[string]string{}
+	colsOf := map[string][]string{}
+	for id, n := range cat.Nodes {
+		sch := n.Metadata.Schema
+		if sch == "" {
+			sch = m.Nodes[id].Schema
+		}
+		name := n.Metadata.Name
+		if name == "" {
+			name = m.Nodes[id].Name
+		}
+		if sch == "" || name == "" {
+			continue
+		}
+		key := strings.ToLower(sch + "." + name)
+		tableOf[id] = key
+		seen := map[string]bool{}
+		for _, col := range n.Columns {
+			cl := strings.ToLower(col.Name)
+			if cl == "" || seen[cl] {
+				continue
+			}
+			seen[cl] = true
+			colsOf[id] = append(colsOf[id], cl)
+			g.AddColumn(Column{ID: key + ":" + cl, DS: key, Name: cl, Kind: ColKindColumn})
+		}
+		sort.Strings(colsOf[id])
+	}
+	n := 0
+	for id, node := range m.Nodes {
+		child := tableOf[id]
+		if child == "" {
+			continue
+		}
+		for _, dep := range node.DependsOn.Nodes {
+			parent := tableOf[dep]
+			if parent == "" {
+				continue
+			}
+			for _, col := range colsOf[id] {
+				for _, pc := range colsOf[dep] {
+					if pc != col {
+						continue
+					}
+					g.AddEdge(ColEdge{From: parent + ":" + col, To: child + ":" + col, Kind: ColCopy, Src: "dbt", Conf: "medium"})
+					n++
+				}
+			}
+		}
+	}
+	return n, nil
+}
+
+// ---- Unity Catalog lineage (src=uc) ----
+
+// UCLineageRow is one row of Unity Catalog column lineage
+// (system.access.column_lineage, or the lineage API's column rows).
+type UCLineageRow struct {
+	SourceTable  string `json:"source_table"`
+	SourceColumn string `json:"source_column"`
+	TargetTable  string `json:"target_table"`
+	TargetColumn string `json:"target_column"`
+	EntityType   string `json:"entity_type,omitempty"` // NOTEBOOK, VIEW, FUNCTION, ...
+}
+
+// UCColumns adds typed column edges from Unity Catalog lineage rows: the most
+// complete source when UC is on (docs/plan-radar.md 6.13). A same-name step is
+// a copy, anything else an expression.
+func (g *ColumnGraph) UCColumns(rows []UCLineageRow) int {
+	n := 0
+	for _, r := range rows {
+		st, tt := normTable(r.SourceTable), normTable(r.TargetTable)
+		sc, tc := normCol(r.SourceColumn), normCol(r.TargetColumn)
+		if st == "" || tt == "" || sc == "" || tc == "" {
+			continue
+		}
+		kind := ColExpr
+		if sc == tc {
+			kind = ColCopy
+		}
+		g.AddColumn(Column{ID: st + ":" + sc, DS: st, Name: sc, Kind: ColKindColumn})
+		g.AddColumn(Column{ID: tt + ":" + tc, DS: tt, Name: tc, Kind: ColKindColumn})
+		g.AddEdge(ColEdge{From: st + ":" + sc, To: tt + ":" + tc, Kind: kind, Src: "uc", Conf: "high"})
+		n++
 	}
 	return n
 }

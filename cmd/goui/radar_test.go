@@ -49,7 +49,7 @@ func TestRadarPage(t *testing.T) {
 		t.Fatalf("code = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`content="abc123"`, "Today", "Flow map", "Timeline", "Reports", "Review", "Columns", "Brief", "Alerts", "Warnings", `id="mapAt"`, `id="issues"`, `id="play"`, `id="colDS"`, `id="briefText"`, `id="warningList"`, "/radar.js"} {
+	for _, want := range []string{`content="abc123"`, "Today", "Flow map", "Timeline", "Reports", "Review", "Columns", "Brief", "Alerts", "Warnings", `id="mapAt"`, `id="mapAtB"`, `id="mapGroup"`, `id="issues"`, `id="play"`, `id="colDS"`, `id="briefText"`, `id="warningList"`, "/radar.js"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
