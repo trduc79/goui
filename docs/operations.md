@@ -8,6 +8,12 @@
    `goui.exe`: goui loads it at start (only `GOUI_*` and `EDGEAI_*` names, and a
    variable already set in the environment wins). `.env` is gitignored; never
    commit or print it.
+   A long-lived process (the hub, an MCP server) also finds a variable set
+   **after** it started: `GOUI_*`/`EDGEAI_*` values are read, in order, from the
+   process environment, the `.env` next to `goui.exe`, the Windows user
+   environment and the Windows machine environment (`internal/envx`). The
+   value itself is never logged; `goui remote hub -credentials` shows only
+   names and sources.
 2. Build with `.\build.ps1` (vet, tests, `bin\goui.exe`).
 3. Copy the **same** exe to the remote session and run `goui helper serve`.
    Stop any running hub first (`goui remote hub -stop`).
@@ -64,12 +70,28 @@ and requires a black sighting between pieces. If the code turns red (focus
 lost) typing stops. A locked session is refused. Emergency stop: **Insert x5**.
 
 ## Hub
-`goui remote hub [-reuse 15s] [-idle 30m] [-stop] [-status] [-stop-key]`
-is one background process holding one helper session so commands reuse it
-instead of reconnecting (connect about 1.4 s, goodbye about 0.8 s). Commands run
-one at a time (FIFO). It auto-starts on the first `goui remote ...` call.
-Unix socket `~/goui/hub.sock`, log `~/goui/hub.log`, authenticated by a hash of
-the key. Stop it before replacing `goui.exe`.
+`goui remote hub [-reuse 15s] [-idle 30m] [-stop] [-status] [-reload]
+[-credentials] [-stop-key]` is one background process holding one helper
+session so commands reuse it instead of reconnecting (connect about 1.4 s,
+goodbye about 0.8 s). Commands run one at a time (FIFO). It auto-starts on the
+first `goui remote ...` call. Unix socket `~/goui/hub.sock`, log
+`~/goui/hub.log`, authenticated by a hash of the key. Stop it before replacing
+`goui.exe`.
+
+- `-credentials` lists which credential variables are set and where they come
+  from (process, `.env`, user or machine environment), never their values.
+- `-reload` re-reads the credentials and the plugin manifests, then closes the
+  helper session so the next command reconnects with the new settings. It
+  reports only what changed.
+- If a hub was started with an old key and a caller presents the key that the
+  environment now holds, the hub adopts it (and logs that it did) instead of
+  refusing. A key that matches neither is still refused.
+
+Plugins re-read their environment (`GOUI_EDGEAI`, `EDGEAI_STATE_DIR`,
+`GOUI_PLUGIN_BLOCKLIST`, ...) on every call, so a value set in Windows after
+the helper started is picked up without restarting it. Plugin manifest files
+are cached per process: restart the helper (billboard **Restart**) after
+adding or editing a manifest JSON.
 
 ## Browsing results
 Dashboard: `goui dashboard [-addr localhost:8787] [-dir]` (see

@@ -22,6 +22,7 @@ import (
 
 	"goui/internal/appsnap"
 	"goui/internal/disktalk"
+	"goui/internal/envx"
 	"goui/internal/plugin"
 	"goui/internal/rdpbridge"
 	"goui/internal/remotedesktop"
@@ -37,11 +38,18 @@ const linkKeyEnv = "GOUI_LINK_KEY"
 const defaultRemoteMax = 200
 
 func linkKey() ([]byte, error) {
-	v := os.Getenv(linkKeyEnv)
-	if v == "" {
-		return nil, fmt.Errorf("set %s (or put it in a .env next to goui.exe) to the shared link key (create one with: goui remote keygen)", linkKeyEnv)
+	// envx also reads the .env file and the Windows user/machine environment, so
+	// a long-lived process (the hub, an MCP server) finds a key set after it
+	// started. The value itself is never put into an error.
+	v, src, ok := envx.Lookup(linkKeyEnv)
+	if !ok {
+		return nil, fmt.Errorf("set %s (in the environment, a .env next to goui.exe, or the Windows user environment) to the shared link key (create one with: goui remote keygen)", linkKeyEnv)
 	}
-	return rdpbridge.ParseLinkKey(v)
+	key, err := rdpbridge.ParseLinkKey(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s from the %s environment: %w", linkKeyEnv, src, err)
+	}
+	return key, nil
 }
 
 // helperExecutor is the helper's complete allowlist: ping, the app list and the
@@ -56,25 +64,56 @@ var (
 	// or GOUI_EDGEAI_PROFILE); a call that names a profile overrides it.
 	pluginProfile = map[string]string{}
 
-	pluginOnce sync.Once
-	pluginReg  *plugin.Registry
+	pluginMu  sync.Mutex
+	pluginReg *plugin.Registry
 
 	// shellSvc serves the shell operations (PowerShell, Azure CLI, context) when the
 	// helper was started with -shell; nil leaves those operations unregistered.
 	shellSvc *shellx.Service
 )
 
-// registry loads the plugin manifests once: the built-in ones and the *.json
-// files in plugins folders next to goui.exe and in ~/goui/plugins.
+// registry returns the plugin manifests: the built-in ones and the *.json
+// files in plugins folders next to goui.exe and in ~/goui/plugins. It is loaded
+// once, and again after reloadRegistry.
 func registry() *plugin.Registry {
-	pluginOnce.Do(func() {
-		var problems []string
-		pluginReg, problems = plugin.Load(plugin.DefaultDirs()...)
-		for _, p := range problems {
-			rdpbridge.Logf("plugin: %s", p)
-		}
-	})
+	pluginMu.Lock()
+	defer pluginMu.Unlock()
+	if pluginReg == nil {
+		pluginReg = loadPluginRegistry()
+	}
 	return pluginReg
+}
+
+// loadPluginRegistry reads the manifests and logs the problems. pluginMu must
+// be held.
+func loadPluginRegistry() *plugin.Registry {
+	reg, problems := plugin.Load(plugin.DefaultDirs()...)
+	for _, p := range problems {
+		rdpbridge.Logf("plugin: %s", p)
+	}
+	return reg
+}
+
+// reloadRegistry re-reads the manifests so a new or edited JSON file in a
+// plugins folder is picked up without restarting the hub. It reports whether
+// the set of plugin names or their sources changed.
+func reloadRegistry() bool {
+	pluginMu.Lock()
+	defer pluginMu.Unlock()
+	before := registryFingerprint(pluginReg)
+	pluginReg = loadPluginRegistry()
+	return registryFingerprint(pluginReg) != before
+}
+
+func registryFingerprint(r *plugin.Registry) string {
+	if r == nil {
+		return ""
+	}
+	var parts []string
+	for _, n := range r.Names() {
+		parts = append(parts, n+"="+r.Sources[n])
+	}
+	return strings.Join(parts, ";")
 }
 
 // allowPlugin turns on one capability, written plugin:capability.
@@ -417,7 +456,7 @@ func cmdHelper(args []string) error {
 		}
 	}
 	rdpbridge.HelperDwell = dwell
-	if v := os.Getenv("GOUI_EDGEAI_PROFILE"); v != "" && pluginProfile["edge"] == "" {
+	if v, _, ok := envx.Lookup("GOUI_EDGEAI_PROFILE"); ok && pluginProfile["edge"] == "" {
 		if !plugin.ValidProfile(v) {
 			return fmt.Errorf("GOUI_EDGEAI_PROFILE: %q is not a valid profile name", v)
 		}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"goui/internal/envx"
 	"goui/internal/filelock"
 )
 
@@ -23,8 +24,10 @@ var blocklistMu sync.Mutex
 
 // BlocklistPath is $GOUI_PLUGIN_BLOCKLIST, or <home>\goui\plugins-disabled.json.
 func BlocklistPath() string {
-	if p := strings.TrimSpace(os.Getenv("GOUI_PLUGIN_BLOCKLIST")); p != "" {
-		return p
+	if v, _, ok := envx.Lookup("GOUI_PLUGIN_BLOCKLIST"); ok {
+		if p := strings.TrimSpace(v); p != "" {
+			return p
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
