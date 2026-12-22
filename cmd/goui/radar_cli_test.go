@@ -51,6 +51,7 @@ func TestRadarCLIReadRoutesAndValidation(t *testing.T) {
 		if r.Header.Get("X-Radar-Token") != "tok" {
 			t.Error("missing hub token")
 		}
+
 		paths = append(paths, r.URL.String())
 		w.Write([]byte("{}\n"))
 	}))
@@ -80,5 +81,15 @@ func TestRadarCLIReadRoutesAndValidation(t *testing.T) {
 	}
 	if len(paths) != 3 {
 		t.Fatal("invalid requests reached hub")
+	}
+}
+
+func TestRadarCommandIsDispatched(t *testing.T) {
+	old := os.Args
+	os.Args = []string{"goui", "radar", "unknown"}
+	defer func() { os.Args = old }()
+	err := run()
+	if err == nil || !strings.Contains(err.Error(), "radar: unknown command") {
+		t.Fatalf("radar dispatch: %v", err)
 	}
 }

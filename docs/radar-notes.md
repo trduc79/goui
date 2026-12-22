@@ -214,8 +214,21 @@ config export|import <name> -file <path>` reads or changes a named
 configuration there. These commands require `-token` (and accept `-addr`);
 config imports also require `-reason`. The hub, not the CLI, validates and
 audits the change. The client refuses non-loopback addresses, bounds responses
-to 1 MiB, and surfaces HTTP and audit errors. This is not a replacement for
+to 1 MiB, and surfaces HTTP and audit errors. The top-level `goui radar`
+dispatcher is wired into the executable; prior to that fix, `radar serve`
+returned "unknown command" despite passing package-level tests. This is not a replacement for
 testing group scopes, override/version history or real pilot graph quality.
+
+## Timeline run and update history (2026-12-22)
+
+The hub's `GET /api/radar/history` returns up to 100 newest runs and dataset
+updates per collection, with exact node/dataset and as-known-at filters.
+Malformed limits and timestamps return explicit errors; result memory stays
+bounded while replaying the logs. The Timeline tab now shows both histories
+beside its existing ETA controls. Browser validation against a temporary hub
+covered the empty page and a synthetic watched dataset update; no live source
+or dashboard-only morning acceptance is implied. Empty incident, suggestion
+and alert lists also render instead of failing on a `null` API response.
 
 ## Reviewed helper classifier rules (2026-12-22)
 

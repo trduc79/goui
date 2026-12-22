@@ -143,8 +143,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 - [~] The Flow SVG now draws directed edges from depth-one lineage rather than
   inferred transitive links, with A/B changes and stale-request protection.
+  The Timeline displays bounded persisted run/update history with a node
+  filter and an as-known-at timestamp.
   Complete pipeline ancestry/lens, model tables, badges and interactive
-  column trace. Finish per-group filters across pages, run/update Timeline,
+  column trace. Finish per-group filters across pages, richer run/update Timeline,
   Explorer/History, commitment editor/suggestions/on-time rates, alert bell and
   historical issue/alert strip; validate accessibility and five working-day
   dashboard-only morning check. Existing tabs are not proof of these behaviors.

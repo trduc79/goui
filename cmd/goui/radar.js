@@ -56,8 +56,9 @@ async function load(tab) {
       tb.appendChild(tr);
     }
   }
+  if (tab === "timeline") await loadHistory();
   if (tab === "review") {
-    const list = await api("/api/radar/suggestions?pending=1");
+    const list = (await api("/api/radar/suggestions?pending=1")) || [];
     const box = $("#suggestions");
     box.innerHTML = list.length
       ? list
@@ -106,7 +107,7 @@ async function load(tab) {
     $("#briefText").textContent = rep.brief;
   }
   if (tab === "alerts") {
-    const list = await api("/api/radar/alerts");
+    const list = (await api("/api/radar/alerts")) || [];
     $("#alertList").innerHTML = list.length
       ? list
           .map(
@@ -128,6 +129,22 @@ async function load(tab) {
     $("#warningList").innerHTML = all.length ? all.map(card).join("") : "<p>No warnings.</p>";
   }
 }
+
+async function loadHistory() {
+  const q = new URLSearchParams({ limit: "50" });
+  const node = $("#historyNode").value.trim();
+  if (node) q.set("node", node);
+  const at = $("#historyAt").value;
+  if (at) q.set("at", new Date(at).toISOString());
+  const rep = await api("/api/radar/history?" + q.toString());
+  const runs = (rep.runs || []).map((r) =>
+    `<article class="card"><h4>${esc(r.node)} · ${esc(r.status)}</h4><p>${esc(r.start)}${r.end && !r.end.startsWith("0001-") ? " → " + esc(r.end) : ""}</p></article>`);
+  const updates = (rep.updates || []).map((u) =>
+    `<article class="card"><h4>${esc(u.ds)} · ${esc(u.period)}</h4><p>arrived ${esc(u.t)} · seen ${esc(u.seen)} · ${esc(u.how)}${u.probe ? " · probe " + esc(u.probe) : ""}</p></article>`);
+  $("#historyOut").innerHTML = `<h3>Runs</h3>${runs.join("") || "<p>No runs.</p>"}<h3>Dataset updates</h3>${updates.join("") || "<p>No updates.</p>"}`;
+}
+
+$("#historyGo").onclick = () => loadHistory().catch((e) => ($("#status").textContent = e.message));
 
 // trace shows one column's upstream and downstream.
 async function trace(id) {
@@ -197,7 +214,7 @@ $("#play").onclick = () => {
 // loadIssues draws one mark per incident over the time it was open; a click
 // jumps the map to that moment.
 async function loadIssues() {
-  incidents = await api("/api/radar/incidents");
+  incidents = (await api("/api/radar/incidents")) || [];
   const strip = $("#issues");
   strip.textContent = "";
   if (!incidents.length) return;

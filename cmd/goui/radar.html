@@ -94,6 +94,12 @@
 
   <section id="timeline" hidden>
     <div class="toolbar">
+      <input id="historyNode" placeholder="node or dataset (optional)" aria-label="Filter history by node or dataset" size="40">
+      <input id="historyAt" type="datetime-local" aria-label="History as known at">
+      <button id="historyGo">Show history</button>
+    </div>
+    <div id="historyOut"></div>
+    <div class="toolbar">
       <input id="etaTarget" placeholder="target node" size="40">
       <input id="etaDue" placeholder="due (RFC3339, optional)" size="24">
       <button id="etaGo">ETA</button>

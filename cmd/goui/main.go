@@ -156,6 +156,7 @@ AI / MCP:
   dashboard [-addr localhost:8787]  web page of host/helper performance and logs,
                                read from the run records both sides write; start it
                                any time, on either machine
+  radar serve|find|eta|map|config  Radar hub and token-guarded local CLI
   remote hub [-stop|-status]   the one background process that holds the helper session;
                                "goui remote ..." starts it by itself, runs commands through
                                it one at a time and reuses the open session (-direct skips it)
@@ -235,6 +236,8 @@ func run() error {
 		}
 		e := automation.NewEngine()
 		return mcp.Serve(e, os.Stdin, os.Stdout)
+	case "radar":
+		return cmdRadar(rest)
 	}
 
 	e := automation.NewEngine()

@@ -76,6 +76,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/map/lineage", a.mapLineage)
 	mux.HandleFunc("GET /api/radar/map/columns", a.mapColumns)
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
+	mux.HandleFunc("GET /api/radar/history", a.history)
 	mux.HandleFunc("GET /api/radar/brief", a.brief)
 	mux.HandleFunc("GET /api/radar/alerts", a.listAlerts)
 	mux.HandleFunc("GET /api/radar/warnings", a.listWarnings)
