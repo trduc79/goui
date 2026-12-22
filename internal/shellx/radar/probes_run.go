@@ -66,7 +66,7 @@ func (FsProbe) Probe(ctx context.Context, p Probe, t Target, period string) ([]O
 		}
 		obs := Observation{
 			Key:  filepath.ToSlash(filepath.Join(strings.Trim(p.Prefix, "/"), e.Name())),
-			T:    info.ModTime(),
+			T:    arrivalTime(info),
 			How:  p.Time,
 			Prec: 's',
 			Size: info.Size(),
