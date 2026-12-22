@@ -873,8 +873,7 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
 	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
-	inputMode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background, or foreground when background fails while connecting); env GOUI_REMOTE_INPUT")
-	technique := fs.String("technique", "auto", "background input delivery (with -input background or auto): auto (probe lines pick focus, attach or sendtimeout when the helper echoes them; otherwise the last that worked, or focus), focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout, post or char (WM_CHAR, known negative)")
+	inputOptions := addInputFlags(fs)
 	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
@@ -895,11 +894,7 @@ func cmdRemote(args []string) error {
 		return err
 	}
 	rdpbridge.SetStrict(*strict)
-	mode, err := rdpbridge.ParseInputMode(*inputMode)
-	if err != nil {
-		return fmt.Errorf("-input: %w", err)
-	}
-	tech, err := rdpbridge.ParseInputTechnique(*technique)
+	input, err := inputOptions()
 	if err != nil {
 		return err
 	}
@@ -909,8 +904,28 @@ func cmdRemote(args []string) error {
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
 		module: module, quiet: quiet, resistance: codeResistance,
 		timeout: timeout, typeDelay: typeDelay,
-		input: rdpbridge.HostOptions{Input: mode, Technique: tech},
+		input: input,
 	})
+}
+
+// addInputFlags registers -input and -technique, which every remote command
+// shares (the shell commands too, so the MCP tools on them follow
+// GOUI_REMOTE_INPUT), and returns a function that reads them once the flags
+// are parsed.
+func addInputFlags(fs *flag.FlagSet) func() (rdpbridge.HostOptions, error) {
+	mode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background, or foreground when background fails while connecting); env GOUI_REMOTE_INPUT")
+	technique := fs.String("technique", "auto", "background input delivery (with -input background or auto): auto (probe lines pick focus, attach or sendtimeout when the helper echoes them; otherwise the last that worked, or focus), focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout, post or char (WM_CHAR, known negative)")
+	return func() (rdpbridge.HostOptions, error) {
+		m, err := rdpbridge.ParseInputMode(*mode)
+		if err != nil {
+			return rdpbridge.HostOptions{}, fmt.Errorf("-input: %w", err)
+		}
+		t, err := rdpbridge.ParseInputTechnique(*technique)
+		if err != nil {
+			return rdpbridge.HostOptions{}, fmt.Errorf("-technique: %w", err)
+		}
+		return rdpbridge.HostOptions{Input: m, Technique: t}, nil
+	}
 }
 
 // remoteConn is how a host command reaches the helper: through the hub (the usual

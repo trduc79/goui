@@ -477,6 +477,7 @@ func cmdRemoteShell(sub string, args []string) error {
 	fs.DurationVar(&c.timeout, "timeout", 3*time.Minute, "how long to wait for the helper (it stops a command at its own -task-timeout, 2m by default)")
 	fs.IntVar(&c.module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&c.quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
+	inputOptions := addInputFlags(fs)
 	fs.BoolVar(&cli.asJSON, "json", false, "print the helper's reply as JSON")
 	if sub != "ctx" {
 		fs.StringVar(&cli.maxBytes, "max-bytes", "", "size budget of the reply, e.g. 6k (helper default 6k, at most 256k); rows are added while they fit")
@@ -566,6 +567,9 @@ func cmdRemoteShell(sub string, args []string) error {
 		return err
 	}
 	c.stopVK = stopVK
+	if c.input, err = inputOptions(); err != nil {
+		return err
+	}
 	// goui remote job wait <id>: follow the job, then its transfer, then say
 	// where the result is. It is a loop of ordinary calls, not one request.
 	if sub == "job" && len(fs.Args()) > 0 && fs.Args()[0] == "wait" {

@@ -570,9 +570,14 @@ is typed. Each step passes or decides the outcome:
 - A foreground session posts its goodbye with `focus`, whatever technique
   was requested (`sessionTechnique`): the live check found the fallback
   session's goodbye going out as plain posts.
-- Not covered: the shell commands (`sql`, `ps`, `az`, `adf`, `job`, ...)
-  have no `-input` and ignore `GOUI_REMOTE_INPUT`, so they, and the MCP
-  tools on them, always run in the foreground. See the checklist.
+- Not covered in #90: the shell commands (`sql`, `ps`, `az`, `adf`, `job`,
+  ...) had no `-input` and ignored `GOUI_REMOTE_INPUT`, so they, and the MCP
+  tools on them, always ran in the foreground. Fixed in #93: `addInputFlags`
+  registers `-input` and `-technique` for every remote command, and an
+  unknown value, from the flag or the environment, is refused before
+  anything connects. The shell commands still have no `-strict` or
+  `-code-resistance`, so `GOUI_STRICT` and `GOUI_CODE_RESISTANCE` do not
+  reach them (not part of this plan; noted for a separate fix).
 
 ### 13.3 Focus in background mode: wait, do not click
 
@@ -1016,7 +1021,7 @@ Hub and mode
 - [x] mode and technique in the hub's reuse key; an unknown or missing technique no longer keeps the previous request's (B4; #84)
 - [x] live check through the hub: `goui remote ping -input background` with the session behind (step 1). `pong` in 2.8 s, the session never in front (2026-12-22, section 11)
 - [x] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors". Merged in #90
-- [ ] shell commands (`sql`, `ps`, `az`, `adf`, `job`, ...): `-input` and `-technique`, `GOUI_REMOTE_INPUT` as the default, so the MCP tools on them can run in the background (13.2 as built)
+- [x] shell commands (`sql`, `ps`, `az`, `adf`, `job`, ...): `-input` and `-technique`, `GOUI_REMOTE_INPUT` as the default, so the MCP tools on them can run in the background (13.2 as built). Done in #93
 
 Typer
 
