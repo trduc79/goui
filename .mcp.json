@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "goui": {
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-NoLogo",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts\\Start-GouiMCP.ps1"
+      ]
+    }
+  }
+}
