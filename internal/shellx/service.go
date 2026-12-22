@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"goui/internal/shellreq"
@@ -134,6 +135,9 @@ type Service struct {
 	pbiBase string // tests point this at a local Power BI server
 	azLoc   azLocator
 	dbxExec dbxExec // tests replace the Databricks CLI
+
+	radarMu  sync.Mutex
+	radarCtl chan<- RadarControl // the running watch's control channel
 }
 
 // New validates cfg, fills in defaults and opens the state folder.

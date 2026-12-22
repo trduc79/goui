@@ -197,6 +197,8 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}}, run: blobLeased},
 		{Name: "blob.ls", Doc: "recent blobs under a prefix: blob.ls <account/container> [prefix] [since=24h]",
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}, sinceParam()}, run: blobLS},
+		{Name: "radar.control", Doc: "pause, resume or force the running Radar watch once: radar.control <pause|resume|now>",
+			Params: []recipeParam{{Name: "op", Kind: "enum", Values: []string{"pause", "resume", "now"}, Positional: true, Required: true}}, run: radarControl},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},

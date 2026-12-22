@@ -450,6 +450,7 @@ func cmdHelper(args []string) error {
 			rdpbridge.Logf("radar: -radar needs -shell (the watch runs the shell recipes)")
 		} else {
 			control := make(chan shellx.RadarControl)
+			shellSvc.SetRadarControl(control) // the host's pause/resume/now path
 			go func() {
 				events := filepath.Join(filepath.Dir(radarJSON), "events.jsonl")
 				if err := runRadarWatch(ctx, shellSvc, radarJSON, events, 30*time.Second, control); err != nil {
