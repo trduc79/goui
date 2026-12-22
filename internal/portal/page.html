@@ -271,7 +271,7 @@ async function sessionsView() {
   if (mounted.has("/api/disk")) {
     let dk = null, derr = "";
     try { dk = await api("/api/disk"); } catch (e) { derr = e.message; }
-    h += `<h2 style="font-size:15px;margin:18px 0 8px">Disk received <span class="sub">${esc(dk ? dk.dir || "" : "")}</span></h2>`;
+    h += `<h2 style="font-size:15px;margin:18px 0 8px">Disk received <span class="sub">${esc(tilde(dk ? dk.dir || "" : ""))}</span></h2>`;
     if (derr) {
       h += `<div class="hints">${esc(derr)}</div>`;
     } else {
@@ -342,7 +342,7 @@ function metricCard(s) {
 }
 async function metricsView() {
   const d = await api("/api/metrics");
-  if (!d.sources.length) return `<div class="empty">No records in ${esc(d.dir)} yet. Start the host or helper and refresh.</div>`;
+  if (!d.sources.length) return `<div class="empty">No records in ${esc(tilde(d.dir))} yet. Start the host or helper and refresh.</div>`;
   return `<div class="cards">` + d.sources.map(metricCard).join("") + `</div>`;
 }
 
@@ -372,6 +372,16 @@ async function alertBanner() {
   } catch (e) {
     return "";
   }
+}
+
+// tilde keeps a user's name out of the page: %LOCALAPPDATA% and %APPDATA% for
+// the app folders, ~ for the rest of the profile.
+function tilde(p) {
+  let s = String(p || "");
+  s = s.replace(/^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local/i, "%LOCALAPPDATA%");
+  s = s.replace(/^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Roaming/i, "%APPDATA%");
+  s = s.replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~");
+  return s;
 }
 
 async function refresh(auto) {

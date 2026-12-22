@@ -2,6 +2,13 @@
 
 Instructions for agents working in this repository.
 
+## Paths in output
+
+- Never print a full user profile path (`C:\Users\<name>\...`). Use `~` for the
+  home folder and the environment variable form (`%LOCALAPPDATA%`, `%APPDATA%`,
+  `%TEMP%`) for the rest - in logs, errors, docs, tests and the web UI alike.
+  It keeps a person's name out of everything we share.
+
 ## Branches and pull requests
 
 - Always use `origin/main` (the fetched remote ref) as the reference - for

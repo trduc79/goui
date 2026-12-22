@@ -485,7 +485,7 @@ func cmdDashboard(args []string) error {
 		defer c()
 		_ = srv.Shutdown(sctx)
 	}()
-	fmt.Fprintf(os.Stderr, "goui portal: http://%s  (jobs %s, records %s; Ctrl+C to stop)\n", addr, store.Dir(), dir)
+	fmt.Fprintf(os.Stderr, "goui portal: http://%s  (jobs %s, records %s; Ctrl+C to stop)\n", addr, shortPath(store.Dir()), shortPath(dir))
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
