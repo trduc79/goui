@@ -215,6 +215,11 @@ The named MCP triage tools (`adf_copy`, `dbx_run`, `dbx_runs`,
 adapters to the already checked remote recipes. They retain the helper's
 allowlists, query budgets and remote job behavior. They are not verified
 against live ADF, Databricks, SSIS, blob or SQL sources.
+`fix_break_lease` uses the existing opt-in helper recipe: no confirmation
+token previews the state and proposed action; a token from that preview must
+only be supplied after explicit human approval. The helper rechecks the
+lease state and allowlist and keeps its existing audit path. No production
+lease has been changed or tested here.
 
 An operator can also opt into `radar.json` `"heartbeat":true`. The helper
 emits a payload-free heartbeat every minute through the same durable event

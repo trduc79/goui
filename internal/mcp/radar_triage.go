@@ -53,5 +53,24 @@ func radarTriageTools() []tool {
 			},
 		})
 	}
+	tools = append(tools, tool{
+		Name:        "fix_break_lease",
+		Description: "Preview a stuck blob lease fix. Only supply the state-bound confirmation token from that preview after the user explicitly approves the write; the helper enforces its fix allowlist and audits it.",
+		InputSchema: schema(shellOptionProps(map[string]any{
+			"path":    desc(pStr, "Approved account/container/blob path."),
+			"confirm": desc(pStr, "Optional confirmation token from the preview, after explicit user approval."),
+		}), "path"),
+		run: func(a args) (any, error) {
+			path := strings.TrimSpace(a.str("path"))
+			if path == "" {
+				return nil, fmt.Errorf("fix_break_lease: give path")
+			}
+			argv := []string{"lease", path}
+			if token := a.str("confirm"); token != "" {
+				argv = append(argv, "confirm="+token)
+			}
+			return runRemoteShell("fix", shellOptionFlags(a), argv, shellSecs(a))
+		},
+	})
 	return tools
 }

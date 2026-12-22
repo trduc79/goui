@@ -70,8 +70,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   the helper-side cursor/sequence (see `radar-notes.md`).
 - [~] The named read-only MCP triage tools (`adf_copy`, `dbx_run/runs`,
   `ssis_errors`, `blob_show/leased`, `sql_dups`) now forward to the existing
-  checked remote recipes. Confirmed lease fix and real-session acceptance
-  remain. Gate
+  checked remote recipes. `fix_break_lease` exposes the helper's preview and
+  state-bound confirmation token, still requiring explicit human approval
+  before a write; real-session acceptance remains. Gate
   any SQL duplicate detail/raw mode by approved helper configuration.
 - [ ] Verify six real failure types against the plan's **one command, <30 s,
   <=1.5 KB link** criterion. Separately test a real stuck lease after
