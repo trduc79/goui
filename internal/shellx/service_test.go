@@ -94,7 +94,7 @@ func TestParseFamilies(t *testing.T) {
 	if err != nil || strings.Join(got, ",") != "az,ps" {
 		t.Errorf("families = %v, %v", got, err)
 	}
-	for _, bad := range []string{"adf", "bash", "az,cmd"} {
+	for _, bad := range []string{"adf", "bash", "az,zsh"} {
 		if _, err := ParseFamilies(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}

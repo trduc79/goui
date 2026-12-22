@@ -142,6 +142,18 @@ func psCall(a args, stream bool) ([]string, error) {
 	return append(fl, "-c", s), nil
 }
 
+// cmdCall builds the flags of a goui_remote_cmd call.
+func cmdCall(a args) ([]string, error) {
+	c := strings.TrimSpace(a.str("command"))
+	if c == "" {
+		return nil, fmt.Errorf("command: give the cmd.exe command line")
+	}
+	if strings.ContainsAny(c, "\x00\r\n") {
+		return nil, fmt.Errorf("command: one line only (no line breaks); join commands with &")
+	}
+	return append(shellOptionFlags(a), "-c", c), nil
+}
+
 func remoteShellTools() []tool {
 	return []tool{
 		{
@@ -288,6 +300,22 @@ func remoteShellTools() []tool {
 					return nil, err
 				}
 				return runRemoteShellStream("ps", fl, nil, shellSecs(a), in)
+			},
+		},
+		{
+			Name: "goui_remote_cmd",
+			Description: "Run one cmd.exe command line in the remote session through the goui helper, for a session where PowerShell is missing or blocked (e.g. \"ipconfig /all\", \"hostname\", \"whoami\"). HIGH RISK: it only works when the person running the helper started it with -shell cmd, it runs as their user, " +
+				"and it is time-limited and audited. Use goui_remote_az, goui_remote_sql or goui_remote_ps first when they can do the job; use this only when they cannot. Read-only intent only: never run a command that changes, deletes or sends anything, and never print secrets, tokens or customer data. " +
+				"One line only; join commands with &. The reply is the text the command printed (stderr after a [stderr] line).",
+			InputSchema: schema(shellOptionProps(map[string]any{
+				"command": desc(pStr, "The cmd.exe command line, one line."),
+			}), "command"),
+			run: func(a args) (any, error) {
+				fl, err := cmdCall(a)
+				if err != nil {
+					return nil, err
+				}
+				return runRemoteShell("cmd", fl, nil, shellSecs(a))
 			},
 		},
 		{
