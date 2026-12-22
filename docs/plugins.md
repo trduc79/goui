@@ -39,6 +39,26 @@ The manifest is enforced by the **helper**, never by the host's command line:
 | `-edgeai-profile <name>`, `-ep <name>` | default edgeai profile for calls that name none; env `GOUI_EDGEAI_PROFILE` (the flag wins) |
 | `-plugin-profile <plugin>=<profile>` | the same for any plugin whose manifest has a `profile_flag`; repeatable |
 | `-edgeai`, `-edge-eval`, `-edge-clone`, `-edge-start` | older names for the edge ones above |
+| `-debug` | show the last log lines under the billboard code, including the plugin metrics below |
+
+### Plugin metrics (`-debug`)
+Started with `-debug`, the helper also reports how its plugins behave, in its log and so
+in the billboard's debug area:
+```
+plugin edge: edgeai.exe found, hub up on port 9222        at start, one line per plugin
+plugin edge tabs: ok 412ms, out 1.2KB                       after each call ...
+plugin totals - edge: 5 calls, 0 failed, avg 380ms, max 900ms   ... and that plugin's totals
+plugin edge tabs: failed 3.1s (hub start 2.9s), out 0B
+plugin totals - edge: 6 calls, 1 failed, avg 700ms, max 3.1s, 1 hub starts
+plugin totals - edge: 6 calls, ...                              every minute, while calls happen
+```
+Each call line gives the plugin, the command, `ok`, `failed` or `timeout`, how long the call
+took (and how much of it was starting the hub) and the bytes returned (`cut` when the manifest's
+`max_output` truncated them). The totals line gives that plugin's calls, failures, average and
+slowest call, timeouts and hub starts. Lines are kept short because the billboard's debug area
+cuts them at about 95 characters. Only the plugin name and the command name the manifest allowed are
+logged: never arguments, output or error text, and only the program's file name, not its path.
+Without `-debug` the numbers are still counted but nothing is shown.
 
 ### Restart plugins button
 When a plugin's manifest has a hub `stop` command and its program is found, the

@@ -241,27 +241,59 @@ func (m *Manifest) withProfile(args []string, profile string) []string {
 	return append(append([]string(nil), args...), m.ProfileFlag, profile)
 }
 
+// callTrace collects what Run measured, for Stats.
+type callTrace struct {
+	checked   bool // the manifest accepted the call, so its command name is safe to record
+	hubWait   time.Duration
+	truncated bool
+}
+
 // Run checks args against the manifest, makes sure the hub is up, runs the
-// program and returns its output, cut to the manifest's MaxOutput.
+// program and returns its output, cut to the manifest's MaxOutput. Every call
+// that passes the check is recorded in Stats.
 func (m *Manifest) Run(ctx context.Context, exe string, args []string, o RunOptions) ([]byte, error) {
+	var tr callTrace
+	t0 := time.Now()
+	out, err := m.run(ctx, exe, args, o, &tr)
+	if tr.checked && len(args) > 0 {
+		Stats.Record(CallStat{
+			Plugin:    m.Name,
+			Command:   args[0],
+			Duration:  time.Since(t0),
+			HubWait:   tr.hubWait,
+			OutBytes:  len(out),
+			Truncated: tr.truncated,
+			Err:       err != nil,
+			Timeout:   err != nil && ctx.Err() != nil,
+		})
+	}
+	return out, err
+}
+
+func (m *Manifest) run(ctx context.Context, exe string, args []string, o RunOptions, tr *callTrace) ([]byte, error) {
 	if err := m.errDisabled(); err != nil {
 		return nil, err
 	}
 	if err := m.Check(args, o.Caps); err != nil {
 		return nil, err
 	}
+	tr.checked = true
 	if o.Profile != "" && !ValidProfile(o.Profile) {
 		return nil, fmt.Errorf("%s: %q is not a valid profile name (letters, digits, space, . _ -; at most 64)", m.Name, o.Profile)
 	}
 	args = m.withProfile(args, o.Profile)
 	if m.Hub != nil {
+		h0 := time.Now()
 		if o.AutoStart {
 			if _, err := m.Ensure(ctx, exe); err != nil {
+				tr.hubWait = time.Since(h0)
 				return nil, err
 			}
 		} else if _, ok := m.Alive(); !ok {
+			tr.hubWait = time.Since(h0)
 			return nil, fmt.Errorf("%s hub is not running and starting it is off", m.Name)
 		}
+		tr.hubWait = time.Since(h0)
 	}
 	limit := m.MaxOutput
 	if limit <= 0 {
@@ -275,6 +307,7 @@ func (m *Manifest) Run(ctx context.Context, exe string, args []string, o RunOpti
 	out := stdout.Bytes()
 	if len(out) > limit {
 		out = append(out[:limit:limit], []byte("\n[truncated]")...)
+		tr.truncated = true
 	}
 	if err != nil {
 		if ctx.Err() != nil {

@@ -447,7 +447,7 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&shellCfg.JobTimeout, "shell-job-timeout", 30*time.Minute, "a job running longer than this is stopped")
 	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
 	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
-	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard")
+	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard, and log plugin metrics (what each plugin is, a line per call, totals every minute)")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
 	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
 	if err := parseFlags(fs, args[1:]); err != nil {
@@ -513,6 +513,9 @@ func cmdHelper(args []string) error {
 	fmt.Fprintln(os.Stderr, "goui helper: billboard shown, waiting for the host (Ctrl+C to stop)")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if debug {
+		startPluginDebug(ctx)
+	}
 	// The Radar watch runs beside the helper. Its schedule comes only from
 	// radar.json; the control channel is where the host's pause, resume and
 	// now requests will arrive.
