@@ -1,7 +1,13 @@
 # Plan: stealth (background) control of a Remote Desktop session
 
-Status: draft, revised. Nothing is built yet; the probe (section 5) comes
-first. Goal: drive the remote session (keys, text and, if possible, clicks)
+Status: probe done for mstsc (section 11). Background typing works with
+`-direct -technique focus` while the session is behind another window. The
+normal path (the hub, and so every MCP remote tool) does not work yet, for the
+reasons in section 12. Sections 13-15 are the design and the order of work
+that unblock it; section 16 is the checklist. Sections 1-10 are the original
+plan, kept for the reasoning, with corrections marked.
+
+Goal: drive the remote session (keys, text and, if possible, clicks)
 without bringing the Remote Desktop window to the foreground, without moving
 the user's mouse, and without disturbing whatever the user is doing.
 
@@ -27,7 +33,7 @@ Background mode has two halves, and both must work:
 | Typed lines are uppercase Base32 (`A-Z`, `2-7`), and the knock is `"K " + base32`. The helper now decodes both case-insensitively (PR #65). | [optical.go](../internal/rdpbridge/optical.go) `decodeB32`, [knock.go](../internal/rdpbridge/knock.go) `parseKnock` | A posted letter key without Shift arrives as lowercase and is still decoded. See section 3.1. |
 | Capture is `PrintWindow(PW_RENDERFULLCONTENT)`. | `w32.CaptureWindow`, [screenshot.go](../internal/w32/screenshot.go) | Untested while the session is covered, minimized or on another virtual desktop. |
 | `Hello` has a `Caps` bitfield. | [codec.go](../internal/rdpbridge/codec.go) | A new helper can advertise background-friendly decoding without a protocol break. |
-| Remote jobs run as `jobs.Foreground`: they run alone and drain the queue. | [jobs.go](../internal/jobs/jobs.go) | Background mode is also a throughput gain. Remote jobs could run in the background lane, holding only `window:<session>` exclusively. |
+| Remote jobs run as `jobs.Foreground`: they run alone and drain the queue. **Correction:** nothing sets this. The lane is the caller's `mode` in `goui_queue_submit`, and the default is background for every tool (`submitArgs`, [queue.go](../internal/mcp/queue.go)). | [jobs.go](../internal/jobs/jobs.go) | Background mode is also a throughput gain. Remote jobs could run in the background lane, holding only `window:<session>` exclusively. See 13.9 for the lane rule. |
 
 ## 2. How AutoIt does background input (what we can borrow)
 
@@ -98,6 +104,14 @@ first. Options, in order:
 3. Neither works: background mode works only while the billboard keeps focus.
    A red code means `auto` falls back to foreground for that line and
    `background` refuses.
+
+> **Correction.** Option 2 already exists. The helper takes focus back by
+> itself (`-keep-focus`, on by default) once the remote has had no input for
+> `-focus-idle` (5 s), checking every `-focus-interval` (5 s):
+> `keepBillboardFocusedIdle` in [remote.go](../cmd/goui/remote.go). Background
+> mode relies on it today. The posted click (option 1) has not been shown to do
+> anything while the session is behind. The per-line fallback in option 3 is
+> withdrawn. See 13.3.
 
 ## 4. Read side: seeing the billboard in the background
 
@@ -225,9 +239,11 @@ to Word or Excel, then Ctrl+Z) disappears. The remaining risks are remote:
    var, `GOUI_REMOTE_INPUT` rather than `GOUI_INPUT_MODE`, because
    `internal/inputmode` covers every app, not only the remote host.
    `auto` knocks in the background. If no hello arrives within a short
-   timeout, it falls back to foreground for the whole connection. Later lines
-   fall back one at a time when the code is red, and the link's
-   retransmission and dedupe already absorb a line that arrives twice.
+   timeout, it falls back to foreground for the whole connection.
+   **Withdrawn:** "later lines fall back one at a time when the code is red".
+   A fallback in the middle of a command brings the session forward while a
+   local foreground job may be running, which breaks the lane rule (13.9).
+   The mode is decided once, at connect (13.2).
    Default: `foreground` until the owner approves (section 6).
 4. **Queue:** in background mode remote jobs leave `jobs.Foreground` and run
    in the background lane with `window:<session>` and `session:<sid>`
@@ -257,10 +273,15 @@ to Word or Excel, then Ctrl+Z) disappears. The remaining risks are remote:
 ## 10. Open questions
 
 - Was the session in front during the original Enter test? (Re-run #1.)
+  **Answered** (section 11): plain posts work only in front.
 - Which remote keyboard layouts must be supported on day one?
+  **Now measurable** on every connect with the key echo (13.4). The decision
+  left is in section 15.
 - Is it acceptable for the helper to take remote focus by itself when the
   remote user is idle (section 3.2 option 2)?
-- Should `auto` ever become the default, and who signs it off?
+  **Already the default** (`-keep-focus`, `-focus-idle 5s`).
+- Should `auto` ever become the default, and who signs it off? Still open
+  (section 15).
 
 ## 11. Probe results (live, mstsc session)
 
@@ -309,54 +330,466 @@ synchronous send that could hang). `attach` is kept as a fallback technique;
 | Row | Technique | Status | Reason |
 | --- | --- | --- | --- |
 | #2 | `WM_CHAR` per rune | **run, negative** (as expected) | `-technique char` while behind: no helper answer. Key messages stay the only text path. |
-| #8 | posted wheel | not run | needs the WinForms scroll-readback harness from section 5.1 (the billboard cannot observe a wheel) |
-| #10 | modifier bleed | not run | needs real Ctrl/Shift held down, which sends modifiers into whatever app is foreground; only safe with the user's go-ahead |
-| #11 | user interleave | not run | needs the user typing in the session at the same time |
+| #8 | posted wheel | not run, **not needed** | the link only types. Revisit only if a background `remote act` scroll is wanted |
+| #9 | clipboard paste | **dropped** | overwrites the user's clipboard on both ends; key messages work |
+| #10 | modifier bleed | not run, **redesigned** | runs without the user's hands, with a decoy window and Shift only (13.7) |
+| #11 | user interleave | not run, **redesigned** | same decoy approach (13.7) |
+| #12 | local capture (new) | not run | does the client take the user's local keys while it believes it has focus? (13.7) |
+| 7b | posted click while red (new) | not run | decides whether background mode ever clicks (13.3) |
 
-## 12. Implementation checklist
+## 12. Why we are stuck
 
-Legend: [x] merged and verified, [ ] still to do (bold = next), (!) needs the user.
+The probe proved the mechanism. What was built around it works only under the
+probe's conditions: `-direct`, an idle helper, a black code. In order of
+impact:
+
+**B1. The technique never reaches the hub.** `hubRequest`
+([hub.go](../cmd/goui/hub.go)) carries `Posted` and `Strict`, not the
+technique. The hub is its own process (`startHub` runs `goui remote hub`), and
+only the CLI process calls `SetInputTechnique` (`-technique` in
+[remote.go](../cmd/goui/remote.go)). The hub keeps the zero value,
+`InputPost`: the one technique that fails behind the session. So every command
+through the hub, and every MCP remote tool, posts plain messages and gets no
+answer while the session is behind. The old checklist item "hub carries
+posted/strict/technique" was wrong about the technique. Fix: 13.1.
+
+**B2. `auto` cannot fall back quickly or reliably.**
+
+- It has no hello timeout of its own. A knock that goes nowhere waits for the
+  whole command timeout (60 s in `auto`), and only then does the CLI run the
+  command again in the foreground: about two minutes in the worst case.
+- With `-direct` it never falls back. `Link.Receive` returns `ctx.Err()`,
+  `ConnectHost` wraps it (`connect to helper: %w`), and
+  `canFallBackToForeground` rejects `context.DeadlineExceeded` before
+  anything else.
+- Through the hub the error arrives as a plain string, so substring rules
+  decide. `"billboard"` also matches `ErrBillboardNotVisible` (remote locked
+  or signed out), where the foreground cannot help and only takes the user's
+  window.
+
+Fix: decide the mode inside `ConnectHost`, before any command exists (13.2).
+
+**B3. Background focus handling is the foreground one with the click
+swapped.**
+
+- `typeLine` posts a click on every line. `postClick` posts plain messages,
+  without the technique's `WM_SETFOCUS`, so behind the session it is most
+  likely dropped like a plain-posted key.
+- Nothing waits for black after that click. The first-piece gate
+  (`postedFirstPieceGate`) refuses the line on any red or yellow sighting
+  after the line starts. A yellow code (helper busy) is refused at once,
+  where the foreground waits up to `busyWait` (150 s). The link then retries
+  every 300 ms (`retryBackoff`) until the send deadline: 8 s on a reused hub
+  session (`SendTimeout`), after which the hub counts the command as not
+  delivered and reconnects, typing a new knock at a helper that is still
+  busy. A long helper task can fail a background command that the foreground
+  would have waited out.
+- It works today because the helper takes focus back by itself (3.2
+  correction), not because of the click.
+
+Fix: 13.3.
+
+**B4. The hub reuses a session across input modes.** The reuse key in
+`ensure` is window, module, quiet zone, resistance and key generation. A
+session opened in the foreground and reused for a background job skips the
+`HelperSupportsLowerLines` check, which runs only at connect. The typer reads
+the global `PostedInput()` per line, so one session changes mode between jobs
+without anything deciding it. Fix: 13.1 and 13.6.
+
+**B5. No signal tells the failures apart.** The knock is the only test.
+"Keys not delivered", "wrong layout" and "helper busy with another session"
+all look the same: no hello. Rows #10 and #11 were parked because they seemed
+to need the user's hands. Fix: 13.4 and 13.7.
+
+**B6. The `attach` technique is fragile.** `w32.FocusWindow` attaches the
+calling OS thread without `runtime.LockOSThread`, so the goroutine can move to
+another thread while attached. Its `SetFocus` is a synchronous cross-thread
+call that blocks if the client hangs: the risk `sendtimeout` exists to avoid.
+Fix it before it joins the ladder (13.5).
+
+**B7. Watcher and typer are one struct.** Sighting, focus waiting and line
+pacing all live in `ForegroundTyper`, with seven `PostedInput()` branches in
+`TypeLine`, `typeLine` and `typeChunks`. Each fix above would add more. Fix:
+13.6, first, because the others land on it.
+
+## 13. Design for the remaining work
+
+### 13.1 Input settings travel with each request
+
+- `hubRequest` gets `Input` (`foreground`, `background`, `auto`) and
+  `Technique` (empty for the ladder, or `post`, `focus`, `attach`,
+  `sendtimeout`). The hub keeps reading `Posted` for one release, so an older
+  CLI still works with a newer hub.
+- The hub hands both to `ConnectHost` as options (13.2), not through package
+  globals. `SetPostedInput` and `SetInputTechnique` go away. `SetStrict` can
+  stay: the hub runs one job at a time.
+- The session reuse key adds the requested input mode and technique.
+  Changing mode costs one reconnect (about 3 s), which is rare.
+- The package default technique becomes `focus`, so a process that forgets to
+  set it gets the measured-good path, not the failing one.
+- A small pure function, `hostOptionsFromRequest(req)`, with a JSON
+  round-trip test: the "hub propagation test" of the old checklist.
+
+### 13.2 Decide the mode once, at connect
+
+```go
+type InputMode int // InputForeground, InputBackground, InputAuto
+
+type HostOptions struct {
+    Input     InputMode
+    Technique InputTechnique // TechniqueAuto: run the ladder (13.5)
+    HelloWait time.Duration  // background knock: how long to wait for the hello
+}
+
+func ConnectHost(ctx context.Context, session, input uintptr, key []byte,
+    p visualcode.Params, o HostOptions) (*HostSession, error)
+```
+
+For `background` and `auto`, `ConnectHost` runs these steps before the knock
+is typed. Each step passes or decides the outcome:
+
+| Step | Check | `background` if it fails | `auto` if it fails |
+| --- | --- | --- | --- |
+| 1 | Preflight: session not minimized (R3), local workstation not locked (R5), `validInputTarget` | error | foreground |
+| 2 | Code seen within 8 s (`waitCode`, read only) | `ErrBillboardNotVisible` | `ErrBillboardNotVisible`. No fallback: the foreground cannot fix a locked or signed-out remote |
+| 3 | Code black within 12 s (13.3); yellow waits up to `busyWait` | `ErrBillboardNotFocused` or `ErrBillboardBusy` | foreground |
+| 4 | Echo check, when the idle code offers it (13.4): the layout matches and a technique delivers (13.5) | error naming the layout, or "no technique delivered" | foreground |
+| 5 | Knock with the chosen technique; hello within `HelloWait` | `connect to helper: no hello (background)` | foreground: new connection ID, new knock |
+| 6 | Hello has `HelloCapLowerLines` (reachable only when Caps Lock made the knock upper case) | error: deploy the helper | foreground |
+
+- `HelloWait` defaults to 8 s when step 2 saw the idle code (connect measured
+  3.4 s), and to 15 s when the helper was showing another session's frames:
+  it holds a knock until that session has been quiet for `knockIdleAfter`
+  (10 s).
+- Falling back at step 5 is safe because no command exists yet. If the
+  background knock did arrive late, the foreground knock replaces it (the
+  helper takes the latest knock). The cost is time, never a second execution.
+- The session records the outcome, `sess.InputMode()` and `sess.Technique()`,
+  for the hub key, the dashboard and the audit log.
+- The table is a pure function, `connectStepAction(mode, step, ok)`, tested
+  like `strictEnterAction`.
+- Delete the CLI's re-run (`mode == "auto"` in `remote.go`) and
+  `canFallBackToForeground`. Count fallbacks in `ConnectHost` per step
+  (`type.mode.fallback.hello`, `.focus`, ...).
+
+### 13.3 Focus in background mode: wait, do not click
+
+- No click on every line. In the foreground the click also gives the input
+  window local keyboard focus for `SendInput`. Posted keys go straight to the
+  window and do not need it.
+- Before a line: black, type. Red: wait up to 12 s for black. The helper
+  takes focus back once the remote has been idle for `-focus-idle` (5 s),
+  checking every `-focus-interval` (5 s), so 12 s covers one cycle plus a
+  capture. Posted keys count as remote input and restart that idle clock: one
+  more reason never to type into a red code. Yellow: wait up to `busyWait`,
+  as the foreground does.
+- Still red after 12 s: someone is using the remote. The line is refused
+  (retryable). If it stays red, the command fails with
+  `ErrBillboardNotFocused`. There is no fallback in the middle of a command.
+- `postedFirstPieceGate` stays: no blind leading Enter. It no longer runs
+  right after a click, so a red sighting there means focus really moved.
+- The posted click survives only if probe 7b passes. In 7b, a probe-only
+  helper op suspends the helper's focus retake for 15 s and focuses a
+  disposable window (red code). The host posts the click wrapped in the
+  technique (`WM_SETFOCUS` ... `WM_KILLFOCUS`). Pass: the code turns black
+  within 2 s, and the wait above then clicks once after 1.5 s of red. Fail:
+  delete `postClickCode`.
+
+### 13.4 Key echo on the helper's idle code
+
+The host needs a signal faster and more specific than "hello or no hello".
+The helper can give one without a protocol change:
+
+- While it waits for a knock, an old helper shows the idle code with payload
+  `idle`. A new helper shows `idle\x01<echo>`. `<echo>` is the partial line
+  typed so far, but **only** when it starts with the probe prefix `xj` (any
+  case), and at most 48 bytes; otherwise it is empty. `idle\x01` alone tells
+  the host "this helper echoes" before anything is typed.
+- `x` and `j` sit on the same keys in the US, UK, AZERTY, QWERTZ and Nordic
+  layouts. The prefix arrives intact even on a layout we do not support, so
+  the host can tell "wrong layout" from "nothing arrived".
+- Only probe lines are echoed. Anything else typed into the billboard (a
+  password typed into the wrong window, say) never appears in the code.
+- The idle code is redrawn at most every 50 ms, and only while idle. During a
+  session the billboard shows link frames, as today.
+- Billboard: `Partial()` (a copy under the lock: `linebuf` is UI-thread only
+  today) and a change notification. `ServeHelper` starts the echo before
+  `waitKnock` and stops it when the knock arrives.
+- Host: `look()` already decodes the payload (`DecodeNear` returns it). The
+  watcher records `idle`, `echoes` and `echo` when the header is `Seq 0,
+  Total 1` and the payload starts with `idle`.
+- The host sends a probe line with `postTextKeys` directly, after a fresh
+  black sighting and with the gates of 13.8, and never with an Enter. The
+  knock's leading Enter ends it, and the helper skips it as a garbled line
+  (`helperOptical.ReadFrame`).
+
+The probe line is `xj`, a 4-letter nonce from layout-invariant letters, a
+space, and `abcdefghijklmnopqrstuvwxyz234567`: every symbol the link types.
+
+| Echo within 1.5 s | Meaning |
+| --- | --- |
+| equal, ignoring case | delivered; the layout covers every Base32 symbol, `k` and space |
+| prefix and nonce right, alphabet differs | delivered; layout not supported. Log the keys that differ |
+| equal, all upper case | Caps Lock is on. Fine: the helper decodes either case |
+| nothing | not delivered with this technique |
+
+### 13.5 Technique ladder
+
+- Order: the technique remembered for this client, then `focus`, `attach`,
+  `sendtimeout`. `post` and `char` are never tried: `post` fails behind, and
+  `char` never reaches RDP.
+- Each rung is one probe line and up to 1.5 s for the echo. Worst case 4.5 s,
+  once per client; usually under 1 s.
+- Remember the first rung that echoes, keyed by client executable and file
+  version (for example `mstsc.exe 10.0.26100.1`), in the hub's memory. Add a
+  file cache (`%LOCALAPPDATA%\goui\remote-input.json`) only if the stats show
+  the ladder costs real time.
+- An explicit `-technique` skips the ladder but still sends one probe line,
+  for the layout check.
+- A helper without echo: no ladder. Use the remembered technique or `focus`,
+  and let the knock (step 5) decide.
+- While the session is the foreground window, the technique is bypassed.
+  Plain posts work in front (section 11), and a posted `WM_KILLFOCUS` would
+  take focus from under a user typing into the session.
+- `attach` fixes (B6), before it joins the ladder: `runtime.LockOSThread` for
+  the attached span, and first a `SendMessageTimeout(WM_NULL)` ping with 1 s.
+  A client that does not answer is not attached to.
+
+### 13.6 Code watcher and line delivery (lands first)
+
+Split `ForegroundTyper` along the line section 8.1 already drew. The watcher
+makes no Win32 calls, so it moves to a file without a build tag, and its tests
+run anywhere:
+
+```go
+// watcher.go: pure Go over ScreenReader and visualcode
+type codeWatcher struct {
+    capture ScreenReader
+    params  visualcode.Params
+
+    mu    sync.Mutex
+    code  image.Rectangle
+    seen  time.Time
+    tint  visualcode.Tint
+    badAt time.Time
+    idle  idleCode // idle?, echoes?, echo text (13.4)
+}
+
+func (w *codeWatcher) SetCode(box image.Rectangle)
+func (w *codeWatcher) SetTint(t visualcode.Tint)
+func (w *codeWatcher) look()
+func (w *codeWatcher) watch(ctx context.Context) (stop func()) // the 10 ms loop now inside typeChunks
+func (w *codeWatcher) waitCode(ctx context.Context, timeout time.Duration) bool
+func (w *codeWatcher) codeVisible(ctx context.Context, timeout time.Duration) error
+func (w *codeWatcher) clearSince(ctx context.Context, since, lineStart time.Time, timeout time.Duration) (bool, error)
+func (w *codeWatcher) waitBlack(ctx context.Context, after time.Time, timeout time.Duration, onRed func() error) error // was waitFocused; the click is onRed
+func (w *codeWatcher) waitEcho(ctx context.Context, want string, timeout time.Duration) (got string, ok bool)
+```
+
+```go
+// delivery_windows.go
+type lineDelivery interface {
+    mode() InputMode
+    prelude(ctx context.Context, w *codeWatcher) error  // fg: Bring, click, waitBlack(click on red); bg: waitBlack(nil), 13.3
+    beforePiece(ctx context.Context) error              // bg: the gates of 13.8
+    send(piece string) error                            // fg: SendTextDelay; bg: postTextKeys with the technique
+    enterGate(strict, visible bool) (send, revert bool) // strictEnterActionFor
+    retypeOnFocusLoss() bool                            // retryWaitsForFocus
+    restore()                                           // fg: give the user's window back; bg: nothing
+}
+
+type foregroundDelivery struct{ /* session, input, timeout, prev, lastClick */ }
+type postedDelivery struct{ /* session, input, technique */ }
+
+// typer_windows.go: typeLine and typeChunks, logic unchanged
+type lineTyper struct {
+    w *codeWatcher
+    d lineDelivery
+}
+```
+
+Rules:
+
+- The first PR is a pure move: no behaviour change, `go test ./...` green,
+  the live tests pass, and a foreground `goui remote ping` still connects.
+- Every `PostedInput()` in the typer becomes a call on `d`. `ConnectHost`
+  chooses the delivery, and it is fixed for the session (B4).
+- `clickCode`, `checkClickTarget`, `Bring` and `Restore` move to
+  `foregroundDelivery`; `postClickCode` moves to `postedDelivery` (and goes
+  if 7b fails).
+- Delete `KeyTyper` and `NewWindowsHostTransport`
+  ([optical_windows.go](../internal/rdpbridge/optical_windows.go)), and fix
+  the billboard comment that still names `KeyTyper`.
+- Watcher tests use a fake `ScreenReader` that returns codes made with
+  `p.Encode`, with dark modules painted black, red or yellow, or a blank
+  image. Cases: `waitBlack` returns on black, waits through yellow, calls
+  `onRed` at most every 1.5 s, and fails with the right error for red, yellow
+  and unseen; `clearSince` catches a red sighting after `lineStart`;
+  `codeVisible` with stale and fresh sightings; idle payloads with and
+  without echo.
+
+### 13.7 Probes #10, #11, #12 without the user's hands
+
+With the echo, these become a step of `goui remote probe-input` that uses a
+**decoy**: a small local window that goui creates and owns (a local
+`Billboard`, as the live tests use). The decoy takes the local foreground for
+about 5 s, and every real key goes into goui's own windows. The user only
+keeps their hands off the keyboard for those seconds and gets their window
+back afterwards.
+
+| Row | How | Positive means | Then |
+| --- | --- | --- | --- |
+| #10 modifier bleed | decoy in front; `SendInput` Shift down; post a probe line; Shift up | echo upper case while Caps Lock is off | the client mixes in the real modifier state. Check modifiers per key, not per piece (13.8). Ctrl, Alt and Win are presumed to behave the same; Shift is the one tested because the worst a Shift bleed can do is change case |
+| #11 remote interleave | session in front; `SendInput` `decoy` into the session while posting a probe line | the echo mixes the two streams | never post while the session is in front and there was local input in the last 2 s (13.8) |
+| #12 local capture (new) | decoy in front; `SendInput` `abc123` into the decoy while posting a probe line | the decoy misses keys, or the echo contains them | the client takes local keys while it believes it has focus. Do not use `focus` while the user types: wait for 500 ms of keyboard idle per piece, or move `sendtimeout` up the ladder |
+
+Row #12 is new. The `focus` technique tells the client it has focus while
+another app really has it. A client that reads or hooks the keyboard while it
+believes it is focused could take the user's keys for the length of a piece
+(24 keys, about 200 ms). It is the one way background mode could misroute the
+user's own keystrokes, so it must be measured before `auto` is a default.
+
+A bleed into the billboard cannot run anything: lines are sealed frames
+(AES-GCM) or a knock, and a damaged line is skipped. A bleed matters only if
+keys reach another remote window between the last black sighting and the
+key, or (#12) if the user's own keys go astray.
+
+### 13.8 Gates on every posted piece
+
+In `postedDelivery.beforePiece` and inside `postTextKeys`:
+
+1. `validInputTarget` (exists).
+2. `w32.WaitModifiersReleased(ctx, 2*time.Second)` before the piece (exists,
+   [hotkey.go](../internal/w32/hotkey.go)). Then `w32.KeyHeld` on Shift,
+   Ctrl, Alt and both Win keys before every key. If one goes down mid-piece,
+   stop and refuse the line (retryable); the next line's leading Enter
+   discards the partial one. Cost: five `GetAsyncKeyState` calls per key.
+3. Session in front: post plain (no fake focus), and wait until local input
+   has been idle for 2 s (`w32.IdleTime`), up to 10 s, then refuse
+   (retryable).
+4. Local workstation locked (R5): pause as for Scroll Lock, do not fail.
+   R5 measured a blank capture while locked, so without a lock check a lock
+   looks like `ErrBillboardNotVisible`. There is no lock check in w32 yet. Add
+   one: `OpenInputDesktop` with `DESKTOP_SWITCHDESKTOP`, then `SwitchDesktop`,
+   fails while locked.
+5. If #12 is positive: wait for 500 ms of keyboard idle before every piece.
+
+### 13.9 Queue lane
+
+- Today the lane is whatever the caller passes to `goui_queue_submit`, and
+  the default is background for every tool (`submitArgs` in
+  [queue.go](../internal/mcp/queue.go)). A remote command submitted without a
+  mode already runs in the background lane while foreground input takes the
+  window. That is a bug today, independent of this plan.
+- The hub runs one command at a time, so remote commands never run in
+  parallel with each other, whatever their lane. The lane only decides
+  whether a remote command may run while a local foreground job does.
+- Rule: only `-input background` may use the background lane. `foreground`
+  and `auto` (which can still bring the session forward at connect, 13.2) use
+  the foreground lane. When the caller gives no mode, `submitArgs` picks the
+  lane from the tool's input mode.
+- Resources: `window:<session hwnd>` and `session:<session hwnd>`, exclusive,
+  so a `remotedesktop` tool cannot move or close the window mid-command.
+- `goui_input_modes` ([inputmode.go](../internal/inputmode/inputmode.go)) and
+  [input-modes.md](input-modes.md) get a "remote host,
+  `GOUI_REMOTE_INPUT=background`" row: background, measured.
+
+## 14. Order of work
+
+Each step is one PR that leaves `main` working. `foreground` stays the
+default throughout.
+
+| # | PR | Contents | Done when |
+| --- | --- | --- | --- |
+| 1 | Technique through the hub | 13.1 without the refactor: `Input` and `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key | JSON round-trip test passes, and `goui remote ping -input background` **without** `-direct`, session behind another window, answers `pong`. Smallest change, largest effect: background then works through the hub and MCP |
+| 2 | Watcher and delivery | 13.6, a pure move; delete `KeyTyper` | watcher tests pass on any OS; live tests pass; foreground ping connects |
+| 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | a background command waits through a yellow code instead of failing; holding Shift pauses it |
+| 4 | Mode at connect | 13.2; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
+| 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | payload tests pass; a live test posts a probe line to a local `Billboard` and reads the echo |
+| 6 | Ladder and layout | 13.5 with the `attach` fixes | pure test of rung order and memory; first run against the Windows App (msrdc) |
+| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps | results recorded in section 11 (needs decision 1 in section 15) |
+| 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | a locked workstation pauses a background command instead of failing it; R4 recorded |
+| 9 | Lane, docs, audit | 13.9; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | the input-modes table matches the measured behaviour |
+| 10 | Default | `auto` as the default | only after step 7 is clean and decision 4 in section 15 is made |
+
+## 15. Decisions needed from the owner
+
+1. **Decoy probes (13.7, 7b).** They take the local foreground for about
+   5 s and send synthetic keys only to goui's own windows and the billboard.
+   Recommended: yes, once on mstsc and once on the Windows App, with the user
+   told beforehand.
+2. **Lane (13.9).** May a `background` remote command run while a local
+   foreground job runs? Recommended: yes, for `background` only, once #12 is
+   clean.
+3. **Echo scope (13.4).** Echo only `xj` probe lines (recommended), or any
+   partial line while idle (simpler, but stray typing becomes visible in the
+   code).
+4. **Default mode.** `auto` needs #10 and #12 clean, the audit field, and a
+   named sign-off (section 6). Who signs off?
+5. **Layouts.** US-compatible only for the first version (the echo refuses
+   the rest by measurement), or AZERTY and QWERTZ too (a scan-code table per
+   layout, checked by the same echo)?
+
+## 16. Implementation checklist
+
+Legend: [x] merged and verified, [ ] to do, (!) needs a decision in section
+15. "Step" refers to section 14.
 
 Read side
+
 - [x] R1 capture while the session is behind another window
 - [x] R2 partly off-screen capture (window at left=-1507: the full 1936x1119 image was captured and the code decoded)
 - [x] R3 minimized is unusable: the capture is a 160x28 placeholder with no code; ConnectHost refuses in background mode (restore without activating first)
-- [ ] R4 other virtual desktop
+- [ ] R3 follow-up: restore with `SW_SHOWNOACTIVATE` at the bottom of the z-order instead of refusing, if wanted (step 8)
+- [ ] R4 other virtual desktop (step 8)
 - [x] R5 locked workstation: the capture comes back blank (no code decodable), so background mode must pause rather than fail
+- [ ] R5 follow-up: a w32 lock check, so a locked workstation pauses instead of failing as `ErrBillboardNotVisible` (13.8 item 4; step 8)
 
-Write side (probe rows)
-- [x] #1/#3/#7 combined: posted keys + posted click, works in front, fails behind with plain post
-- [x] #2 WM_CHAR negative
-- [x] #4 WM_SETFOCUS, #5 AttachThreadInput+SetFocus, #6 SendMessageTimeout: all work behind
-- [ ] #8 wheel (needs the WinForms scroll harness)
-- [ ] #9 clipboard paste (low priority)
-- (!) #10 modifier bleed (needs approval to press real modifiers)
-- (!) #11 user interleave (needs the user typing in the session)
-- [x] #3a uppercase/shift not needed (case-insensitive helper)
+Probe rows
 
-Techniques and typer
-- [x] InputTechnique post/focus/attach/sendtimeout, focus the background default
-- [ ] **auto ladder**: on connect try focus, then attach, then sendtimeout, and remember what worked
-- [ ] **shared codeWatcher**: move look/SetCode/SetTint/codeVisible/clearSince/waitFocused out of ForegroundTyper
-- [ ] remove the dead KeyTyper / NewWindowsHostTransport
-- [x] target validation (session root, IHWindowClass, mstsc/msrdc) and click bounds
-- [x] helper HelloCapLowerLines check and minimized-session refusal
+- [x] #1/#3/#7 combined: posted keys and click work in front, fail behind with plain post
+- [x] #2 `WM_CHAR` negative
+- [x] #4 `WM_SETFOCUS`, #5 `AttachThreadInput` + `SetFocus`, #6 `SendMessageTimeout`: all work behind, measured with `-direct`
+- [x] #3a upper case not needed (case-insensitive helper)
+- [ ] (!) #10, #11, #12 and 7b with the decoy (step 7)
+- won't do: #8 wheel (the link does not need it), #9 clipboard
 
-Mode selection and hub
-- [x] -input foreground|background|auto (GOUI_REMOTE_INPUT), hub carries posted/strict/technique
-- [x] auto falls back only for pre-delivery errors, background attempt capped
-- [ ] hub propagation test (posted/technique/strict through the JSON request)
+Hub and mode
 
-Queue
-- (!) move remote jobs from the foreground lane to the background lane with exclusive window:<session>/session:<sid> locks (needs a decision on remote parallelism)
+- [x] `-input foreground|background|auto` (`GOUI_REMOTE_INPUT`); the hub carries posted and strict
+- [ ] **the hub carries the technique; package default `focus`; mode and technique in the reuse key** (B1, B4; step 1)
+- [ ] hub propagation test (step 1)
+- [ ] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors"
 
-Metrics and docs
-- [x] type.lines.foreground/background, type.mode.fallback
-- [ ] dashboard rows for the input-mode counters
+Typer
+
+- [x] `InputTechnique` post, focus, attach, sendtimeout, char
+- [x] target validation (session root, `IHWindowClass`, mstsc/msrdc) and click bounds
+- [x] helper `HelloCapLowerLines` check and minimized-session refusal
+- [ ] **`codeWatcher` and `lineDelivery` split; delete `KeyTyper` and `NewWindowsHostTransport`** (B7; step 2)
+- [ ] background: no click per line, wait for black, yellow waits (B3; step 3)
+- [ ] gates: modifiers per key, session in front (13.8; step 3)
+- [ ] `attach`: `LockOSThread` and the hung-client ping (B6; step 6)
+- [ ] technique ladder with memory (step 6)
+
+Helper
+
+- [x] case-insensitive lines and knock, `HelloCapLowerLines`
+- [ ] idle-code echo of `xj` probe lines (step 5)
+- [ ] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7)
+
+Queue, metrics and docs
+
+- [ ] (!) background lane for `-input background` only; default lane from the tool's input mode (13.9; step 9)
+- [x] `type.lines.foreground`/`background`, `type.mode.fallback`
+- [ ] dashboard rows for the input-mode counters (step 9)
+- [ ] input-modes.md measured rows for the remote host (step 9)
+- [ ] input mode of every typed line in the audit log (step 9)
 - [x] plan probe results and .env.example
-- [ ] input-modes.md measured rows for the remote host
 
 Tests
-- [x] strictEnterAction(For), postedFirstPieceGate, retryWaitsForFocus, inputModeName, key encoding, target validation
-- [ ] watcher tests after the extraction
-- [ ] auto fallback policy (canFallBackToForeground)
+
+- [x] `strictEnterAction(For)`, `postedFirstPieceGate`, `retryWaitsForFocus`, `inputModeName`, key encoding, target validation
+- [ ] watcher tests (step 2)
+- [ ] connect step table (step 4)
+- [ ] echo payload and ladder order (steps 5 and 6)
