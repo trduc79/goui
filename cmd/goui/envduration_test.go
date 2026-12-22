@@ -14,3 +14,13 @@ func TestEnvDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvBool(t *testing.T) {
+	const n = "GOUI_TEST_BOOL"
+	for v, want := range map[string]bool{"": false, "1": true, "TRUE": true, " yes ": true, "on": true, "0": false, "no": false, "junk": false} {
+		t.Setenv(n, v)
+		if got := envBool(n); got != want {
+			t.Errorf("%q: got %v, want %v", v, got, want)
+		}
+	}
+}

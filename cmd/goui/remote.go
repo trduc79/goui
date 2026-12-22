@@ -455,7 +455,7 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&shellCfg.JobTimeout, "shell-job-timeout", 30*time.Minute, "a job running longer than this is stopped")
 	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
 	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
-	fs.BoolVar(&debug, "debug", false, "show the last few log lines in small text under the code on the billboard, and log plugin metrics (what each plugin is, a line per call, totals every minute)")
+	fs.BoolVar(&debug, "debug", envBool("GOUI_DEBUG"), "env GOUI_DEBUG=1; show the last few log lines in small text under the code on the billboard, and log plugin metrics (what each plugin is, a line per call, totals every minute)")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
 	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
 	if err := parseFlags(fs, args[1:]); err != nil {
@@ -587,6 +587,16 @@ func cmdHelper(args []string) error {
 	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
 		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1}, exec, params, sessionTimeout)
+}
+
+// envBool reports whether the environment variable is set to a true value
+// (1, true, yes or on); unset or anything else is false.
+func envBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 // envDuration reads a duration such as "45s" or "2m" from the environment (the
