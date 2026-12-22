@@ -355,7 +355,7 @@ func (f *ForegroundTyper) Bring() error {
 	return w32.EnsureForeground(f.Session, timeout)
 }
 
-// clickCode clicks the middle of the billboard's code, so the remote gives the
+// clickCode clicks beside the billboard's code (top right), so the remote gives the
 // billboard keyboard focus. It does nothing until the code has been found.
 func (f *ForegroundTyper) clickCode() error {
 	f.mu.Lock()
@@ -368,17 +368,27 @@ func (f *ForegroundTyper) clickCode() error {
 	if err != nil {
 		return err
 	}
-	// Click in the code's quiet margin, not on its modules: the pointer is part
-	// of the captured screen, and a pointer over the modules hides them. The
-	// margin is a quarter of the outline's size (4 of the 32 modules, per side,
-	// plus the outline itself), so the middle of the left margin is half of it.
-	margin := box.Dx() / 8
-	x := rect.Left + int32(box.Min.X-margin/2)
-	y := rect.Top + int32(box.Min.Y+box.Dy()/2)
+	cx, cy := clickOffset(box)
+	x, y := rect.Left+int32(cx), rect.Top+int32(cy)
 	if err := f.checkClickTarget(x, y); err != nil {
 		return err
 	}
 	return w32.MouseClick(x, y, "left", false)
+}
+
+// clickOffset is where, relative to the session window, the host clicks to give
+// the billboard focus: the top-right corner of the code's quiet margin, not on
+// its modules (the pointer is part of the captured screen, and a pointer over
+// the modules hides them). The mouse pointer can be set large, and a large
+// pointer hanging down and to the right of the click point would cover the code
+// if it were left of it, so the click is to the right of the code, near its top
+// edge, where the pointer's body falls on the margin and the empty screen
+// beyond it. The margin is a quarter of the outline's size (4 of the 32
+// modules, per side, plus the outline itself), so its middle is box.Dx()/16
+// from the outline.
+func clickOffset(box image.Rectangle) (x, y int) {
+	margin := box.Dx() / 8
+	return box.Max.X + margin/2, box.Min.Y + margin/2
 }
 
 // ErrClickOutsideSession is returned when the point the host would click is not
