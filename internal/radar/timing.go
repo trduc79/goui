@@ -17,6 +17,7 @@ type Run struct {
 	End    time.Time `json:"end"`
 	Status string    `json:"status"` // Succeeded, Failed, Cancelled, Running
 	Queue  int64     `json:"queue_s,omitempty"`
+	Rows   int64     `json:"rows,omitempty"`
 }
 
 // Dur is the run's duration in seconds (0 while it runs or if unknown).
