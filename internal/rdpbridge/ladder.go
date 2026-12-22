@@ -145,10 +145,18 @@ func guessLayout(differ []string) string {
 // ErrNoTechnique is returned when no rung's probe line echoed.
 var ErrNoTechnique = errors.New("rdpbridge: no background technique delivered a probe line")
 
+// errTookFront is a probe attempt's answer when the session was behind before
+// the probe line and in front after it: the technique brought it forward by
+// itself (attach does in mstsc: its SetFocus activates the session's window,
+// plan section 11). It is not a background technique. The attempt has given
+// the user's window back; the ladder goes on to the next rung.
+var errTookFront = errors.New("rdpbridge: the technique brought the session to the front")
+
 // probeAttempt posts one probe line with tech and returns what the helper's
 // idle code echoed. inFront reports that the session owned the foreground
 // while it was posted: then the keys went out plain (postedTechniqueFor), so
-// the echo says nothing about tech.
+// the echo says nothing about tech. It returns errTookFront when tech brought
+// the session forward itself.
 type probeAttempt func(ctx context.Context, tech InputTechnique, probe string) (echo string, inFront bool, err error)
 
 // ladderResult is the outcome of the ladder.
@@ -164,7 +172,8 @@ type ladderResult struct {
 // returns the first rung that delivers. A layout error ends it at once: the
 // layout does not change with the technique. So does a rung probed with the
 // session in front, which every technique sends the same way. An error from
-// attempt (a refusal, the code gone) ends it too, with that error.
+// attempt (a refusal, the code gone) ends it too, with that error, except
+// errTookFront: that rung is skipped, as one that did not deliver.
 func runLadder(ctx context.Context, rungs []InputTechnique, newProbe func() (string, error), attempt probeAttempt) (ladderResult, error) {
 	var tried []string
 	for _, tech := range rungs {
@@ -176,6 +185,12 @@ func runLadder(ctx context.Context, rungs []InputTechnique, newProbe func() (str
 			return ladderResult{}, err
 		}
 		echo, inFront, err := attempt(ctx, tech, probe)
+		if errors.Is(err, errTookFront) {
+			Logf("host: probe line with %s: it brought the session to the front; your window was given back, and %s is not used in the background", tech, tech)
+			Stats.Inc("type.probe.tookfront", 1)
+			tried = append(tried, tech.String()+": brought the session to the front")
+			continue
+		}
 		if err != nil {
 			return ladderResult{}, err
 		}

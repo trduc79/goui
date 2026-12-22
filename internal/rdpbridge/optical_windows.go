@@ -60,3 +60,18 @@ func restoreSessionBehind(session uintptr) bool {
 	Logf("host: the session window was minimized; restored it behind your windows, without focus")
 	return true
 }
+
+// giveForegroundBack puts the user's window back in front, without a key,
+// after something of goui's brought the session forward. user is the window
+// that was in front before; nothing happens when it is gone or already back.
+func giveForegroundBack(user uintptr) {
+	if user == 0 || !w32.IsWindow(user) || w32.IsForegroundWindow(user) {
+		return
+	}
+	if w32.ActivateWithoutKeys(user) {
+		Stats.Inc("session.gaveback", 1)
+		Logf("host: gave your window %#x the foreground back", user)
+		return
+	}
+	Logf("host: could not give your window %#x the foreground back", user)
+}

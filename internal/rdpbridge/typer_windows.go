@@ -157,10 +157,18 @@ func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
 // probe is the ladder's probeAttempt (plan 13.5): it posts one probe line with
 // tech, as typeProbe does, and returns what the helper's idle code echoed
 // within probeEchoWait. The technique stays set for the lines that follow.
+// When the session was behind and the line brought it forward, the user's
+// window is given back at once and the answer is errTookFront.
 func (t *lineTyper) probe(ctx context.Context, tech InputTechnique, line string) (echo string, inFront bool, err error) {
 	t.bg.setTechnique(tech)
 	inFront = t.bg.sessionForeground()
-	if err := t.typeProbe(ctx, line); err != nil {
+	user := w32.GetForegroundWindow() // the user's window, while the session is behind
+	err = t.typeProbe(ctx, line)
+	if !inFront && t.bg.sessionForeground() {
+		giveForegroundBack(user)
+		return "", false, errTookFront
+	}
+	if err != nil {
 		return "", inFront, err
 	}
 	inFront = inFront || t.bg.sessionForeground()
