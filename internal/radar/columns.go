@@ -623,6 +623,41 @@ func (g *ColumnGraph) DBTColumns(manifest, catalog []byte) (int, error) {
 	return n, nil
 }
 
+// ---- Unity Catalog lineage (src=uc) ----
+
+// UCLineageRow is one row of Unity Catalog column lineage
+// (system.access.column_lineage, or the lineage API's column rows).
+type UCLineageRow struct {
+	SourceTable  string `json:"source_table"`
+	SourceColumn string `json:"source_column"`
+	TargetTable  string `json:"target_table"`
+	TargetColumn string `json:"target_column"`
+	EntityType   string `json:"entity_type,omitempty"` // NOTEBOOK, VIEW, FUNCTION, ...
+}
+
+// UCColumns adds typed column edges from Unity Catalog lineage rows: the most
+// complete source when UC is on (docs/plan-radar.md 6.13). A same-name step is
+// a copy, anything else an expression.
+func (g *ColumnGraph) UCColumns(rows []UCLineageRow) int {
+	n := 0
+	for _, r := range rows {
+		st, tt := normTable(r.SourceTable), normTable(r.TargetTable)
+		sc, tc := normCol(r.SourceColumn), normCol(r.TargetColumn)
+		if st == "" || tt == "" || sc == "" || tc == "" {
+			continue
+		}
+		kind := ColExpr
+		if sc == tc {
+			kind = ColCopy
+		}
+		g.AddColumn(Column{ID: st + ":" + sc, DS: st, Name: sc, Kind: ColKindColumn})
+		g.AddColumn(Column{ID: tt + ":" + tc, DS: tt, Name: tc, Kind: ColKindColumn})
+		g.AddEdge(ColEdge{From: st + ":" + sc, To: tt + ":" + tc, Kind: kind, Src: "uc", Conf: "high"})
+		n++
+	}
+	return n
+}
+
 // copyOrExpr is copy when the expression is just the column (maybe qualified).
 func copyOrExpr(expr, col string) string {
 	e := strings.ToLower(strings.TrimSpace(expr))
