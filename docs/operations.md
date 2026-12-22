@@ -24,7 +24,7 @@
 | `-debug` | off | last 5 log lines in small text under the code |
 | `-dwell` | 150ms | least time per code of a burst |
 | `-task-timeout` | 2m | longest one task; the light is yellow meanwhile |
-| `-session-timeout` | 20s | end a session after this idle time |
+| `-session-timeout` (env `GOUI_SESSION_TIMEOUT`) | 30s | end a session after this idle time (0 = never) |
 | `-stop-key` | insert | press 5x quickly to stop the helper |
 | `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`); repeatable |
 | `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |

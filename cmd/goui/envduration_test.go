@@ -1,0 +1,16 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+func TestEnvDuration(t *testing.T) {
+	const n = "GOUI_TEST_DURATION"
+	for v, want := range map[string]time.Duration{"": 30 * time.Second, "45s": 45 * time.Second, "2m": 2 * time.Minute, "0": 0, "junk": 30 * time.Second, "-5s": 30 * time.Second} {
+		t.Setenv(n, v)
+		if got := envDuration(n, 30*time.Second); got != want {
+			t.Errorf("%q: got %v, want %v", v, got, want)
+		}
+	}
+}
