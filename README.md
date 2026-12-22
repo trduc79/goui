@@ -487,6 +487,8 @@ over the Chrome DevTools Protocol.
 ```powershell
 .\build.ps1                 # portable Go downloaded into .tools\ on first run
 .\build.ps1 -SystemGo       # use a Go (1.22+) already on PATH
+.\build.ps1 -SkipTests      # build without running go test (vet still runs)
+.\build.ps1 -SkipVet -SkipTests  # fastest local build
 ```
 
 Output: `bin\goui.exe`. `.tools\` and `bin\` are gitignored. To reuse an

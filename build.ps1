@@ -1,10 +1,13 @@
 # Build a small, static goui.exe (no runtime needed).
 # By default a portable Go is downloaded into .tools\ (once, checksum-verified)
 # and used for the build; nothing is installed system-wide. Pass -SystemGo to
-# build with a Go already on PATH instead (Go 1.22+).
+# build with a Go already on PATH instead (Go 1.22+). -SkipVet and -SkipTests
+# shorten the checks for a quick local build.
 param(
   [string]$Out = "bin\goui.exe",
   [switch]$SystemGo,
+  [switch]$SkipVet,
+  [switch]$SkipTests,
   [string]$GoVersion = 'latest'
 )
 $ErrorActionPreference = 'Stop'
@@ -24,10 +27,14 @@ try {
   # The raw COM/UIA wrapper intentionally uses uintptr-to-pointer conversions
   # for Windows vtables and SafeArray/BSTR payloads. Disable only vet's
   # unsafeptr analyzer; all other vet checks still run.
-  go vet -unsafeptr=false ./...
-  if ($LASTEXITCODE) { throw "go vet failed" }
-  go test ./...
-  if ($LASTEXITCODE) { throw "go test failed" }
+  if (-not $SkipVet) {
+    go vet -unsafeptr=false ./...
+    if ($LASTEXITCODE) { throw "go vet failed" }
+  }
+  if (-not $SkipTests) {
+    go test ./...
+    if ($LASTEXITCODE) { throw "go test failed" }
+  }
   # A running goui (MCP server holding pins/queue) locks the exe and Windows
   # refuses to overwrite it, but it does allow a rename. Move the old one aside,
   # build in its place; running processes keep the old file until they restart.
