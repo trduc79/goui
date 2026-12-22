@@ -443,6 +443,8 @@ func TestDiskCompactRoundTrip(t *testing.T) {
 		{shellreq.DiskReq{Op: shellreq.DiskResend, ID: 7, Chunks: "0"}, 0},
 		{shellreq.DiskReq{Op: shellreq.DiskAck, ID: 7}, 3},
 		{shellreq.DiskReq{Op: shellreq.DiskAck, ID: 7, Upto: 12}, 3},
+		{shellreq.DiskReq{Op: shellreq.DiskPull, UID: "0102030405060708", SHA: strings.Repeat("ab", 32), Name: "goui.exe"}, 0},
+		{shellreq.DiskReq{Op: shellreq.DiskInstall, UID: "0102030405060708", Target: "goui"}, 0},
 		{shellreq.DiskReq{Op: shellreq.DiskCancel, ID: 7}, 2},
 		{shellreq.DiskReq{Op: shellreq.DiskResume, ID: 7}, 0},
 	}
@@ -485,6 +487,9 @@ func TestDiskCompactFallsBack(t *testing.T) {
 		`{"op":"resend","id":7,"chunks":"18, 20"}`,
 		`{"op":"resend","id":7,"chunks":"22-20"}`,
 		`{"op":"cancel"}`,
+		`{"op":"pull","uid":"01","sha256":"` + strings.Repeat("ab", 32) + `","name":"x"}`,
+		`{"op":"pull","uid":"0102030405060708","sha256":"ab","name":"x"}`,
+		`{"op":"install","uid":"0102030405060708"}`,
 		`{"op":"status","surprise":1}`,
 	} {
 		if _, ok := compactArg(ExecDisk, arg); ok {
@@ -504,6 +509,7 @@ func TestDiskExpandRejectsGarbage(t *testing.T) {
 		{4, 7, 1, 5},                      // a range promises a length
 		{4, 7, 1, 5, 0},                   // a zero length range
 		{7, 7},                            // ack promises an upto
+		{8, 1, 2},                         // pull promises a uid
 		{2, 0},                            // probe has no fields
 		{1, 0x80, 0x80, 0x80, 0x80, 0x10}, // a job number that would wrap
 	} {

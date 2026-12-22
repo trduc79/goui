@@ -172,6 +172,8 @@ const (
 	DiskCancel = "cancel"
 	DiskResume = "resume"
 	DiskAck    = "ack"
+	DiskPull    = "pull"
+	DiskInstall = "install"
 )
 
 // DiskReq is one disk operation. ID is the job number.
@@ -181,4 +183,9 @@ type DiskReq struct {
 	Chunks string `json:"chunks,omitempty"` // resend: "18,20-22"
 	Fmt    string `json:"fmt,omitempty"`    // export: csv, jsonl or text
 	Upto   int    `json:"upto,omitempty"`   // ack: every chunk up to this index arrived
+	// The host-to-remote upload (Phase D4; needs -disk-update on the helper).
+	UID    string `json:"uid,omitempty"`    // upload id, 16 hex
+	SHA    string `json:"sha256,omitempty"` // pull: sha256 of the whole file, 64 hex
+	Name   string `json:"name,omitempty"`   // pull: the file name to keep
+	Target string `json:"target,omitempty"` // install: goui or plugin:<name>
 }

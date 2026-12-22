@@ -123,6 +123,72 @@ func TestJobWaitReplies(t *testing.T) {
 	}
 }
 
+// The namespace folder of an upload is found on the share, and more than one
+// needs a name.
+func TestFindNamespace(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := findNamespace(dir, ""); err == nil {
+		t.Error("no namespace accepted")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "aabbccdd", "out"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ns, err := findNamespace(dir, "")
+	if err != nil || ns != "aabbccdd" {
+		t.Errorf("%q %v", ns, err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "11223344", "out"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := findNamespace(dir, ""); err == nil {
+		t.Error("two namespaces without -ns accepted")
+	}
+	if ns, err := findNamespace(dir, "11223344"); err != nil || ns != "11223344" {
+		t.Errorf("%q %v", ns, err)
+	}
+	if _, err := findNamespace(dir, "ffffffff"); err == nil {
+		t.Error("an unknown namespace accepted")
+	}
+}
+
+// Installing a plugin keeps the old exe and only touches the configured path.
+func TestInstallUploadPlugin(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "edgeai.exe")
+	if err := os.WriteFile(exe, []byte("old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, had := pluginExe["edge"]
+	pluginExe["edge"] = exe
+	defer func() {
+		if had {
+			pluginExe["edge"] = old
+		} else {
+			delete(pluginExe, "edge")
+		}
+	}()
+	src := filepath.Join(dir, "new.exe")
+	if err := os.WriteFile(src, []byte("new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := installUpload("plugin:edge", src)
+	if err != nil || !strings.Contains(msg, "edge") {
+		t.Fatalf("%q %v", msg, err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "new" {
+		t.Errorf("exe = %q", b)
+	}
+	if b, _ := os.ReadFile(exe + ".old"); string(b) != "old" {
+		t.Errorf("the old exe is gone: %q", b)
+	}
+	if _, err := installUpload("plugin:nope", src); err == nil {
+		t.Error("an unknown plugin was accepted")
+	}
+	if _, err := installUpload("other", src); err == nil {
+		t.Error("an unknown target was accepted")
+	}
+}
+
 func TestSizeFlag(t *testing.T) {
 	for in, want := range map[string]int64{"256KB": 256 << 10, "16MB": 16 << 20, "2gb": 2 << 30, "32KB/s": 32 << 10, "100": 100} {
 		var s sizeFlag

@@ -62,8 +62,11 @@ type shellCLI struct {
 	file     string
 	as       string
 	params   []string
-	stream   bool   // ps: serve stdin lines to the script (ExecPSStream)
 	diskRecv string // job wait: the host's receive area
+	stream   bool   // ps: serve stdin lines to the script (ExecPSStream)
+	diskDir  string // disk put: the share on this machine
+	ns       string // disk put: the helper namespace folder
+	install  string // disk put: goui or plugin:<name>
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.
@@ -465,6 +468,11 @@ func cmdRemoteShell(sub string, args []string) error {
 	if sub == "job" {
 		fs.StringVar(&cli.diskRecv, "disk-recv", "", "where received results are kept, for job wait (default %LOCALAPPDATA%\\goui\\disk\\recv)")
 	}
+	if sub == "disk" {
+		fs.StringVar(&cli.diskDir, "disk-dir", os.Getenv("GOUI_DISK_DIR"), "the shared folder on this machine (disk put); env GOUI_DISK_DIR")
+		fs.StringVar(&cli.ns, "ns", "", "disk put: the helper namespace folder (8 hex) when the share holds more than one")
+		fs.StringVar(&cli.install, "install", "", "disk put: install the upload as goui or plugin:<name> (the helper needs -disk-update)")
+	}
 	if sub == "job" {
 		fs.Func("where", "keep rows where column=value, column!=value, column~text, column>n or column<n; repeatable", func(v string) error {
 			cli.where = append(cli.where, v)
@@ -528,6 +536,9 @@ func cmdRemoteShell(sub string, args []string) error {
 			return errors.New("usage: goui remote job [options] wait <id>  (options before wait)")
 		}
 		return waitJob(fs.Args()[1], cli, c)
+	}
+	if sub == "disk" && len(fs.Args()) > 0 && fs.Args()[0] == "put" {
+		return putUpload(fs.Args()[1:], cli, c)
 	}
 	call, err := planShellCall(sub, fs.Args(), cli)
 	if err != nil {

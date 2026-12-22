@@ -2,6 +2,7 @@ package disktalk
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"goui/internal/shellreq"
 )
 
 // Transfer states (plan 7.3).
@@ -95,6 +98,11 @@ type Config struct {
 	Keep        time.Duration // staging kept after done/failed/cancel (72 h)
 	GiveUp      time.Duration // no progress for this long: failed (6 h)
 	Raw         bool          // -disk-raw: exports are not redacted
+	Update      bool          // -disk-update: accept host uploads, and install them
+	UploadDir   string        // where a pulled upload is staged (state/disk/uploads)
+	// Install replaces a target (goui, plugin:<name>) with a verified upload and
+	// says what it did. Nil: installing is refused.
+	Install func(target, path string) (string, error)
 	Retry       []time.Duration
 	FlushEvery  int // see CutterConfig
 	Streams     int // chunks written at once (1; at most 8)
@@ -138,6 +146,9 @@ func (c *Config) fill() {
 	}
 	if c.Sizing.Target == 0 {
 		c.Sizing = DefaultSizing()
+	}
+	if c.UploadDir == "" {
+		c.UploadDir = join(c.StateDir, "disk", "uploads")
 	}
 	if c.Window <= 0 {
 		c.Window = 512 << 20
@@ -1137,6 +1148,145 @@ func (h *Helper) applyAck(a ackFile) {
 			h.save(t)
 		}
 	}
+}
+
+// ---- host uploads (Phase D4) ----
+
+// uploadName keeps a host-given file name plain: no path, no leading dot.
+func uploadName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		}
+	}
+	n := strings.Trim(b.String(), ".")
+	if n == "" {
+		return "upload.bin"
+	}
+	if len(n) > 100 {
+		n = n[len(n)-100:]
+	}
+	return n
+}
+
+// pull reads a host upload (sealed chunks in in\, read by known name) into a
+// local file and checks its sha256. It needs -disk-update: the disk path alone
+// must never mean that code arrives on this machine.
+func (h *Helper) pull(req shellreq.DiskReq) ([]byte, error) {
+	if !h.cfg.Update {
+		return nil, errors.New("disk pull: uploads are off; start the helper with -disk-update to allow them")
+	}
+	uid, err := ParseXID(req.UID)
+	if err != nil {
+		return nil, fmt.Errorf("disk pull: %w", err)
+	}
+	want, err := hex.DecodeString(req.SHA)
+	if err != nil || len(want) != sha256.Size {
+		return nil, errors.New("disk pull: sha256 must be 64 hex digits")
+	}
+	dir := join(h.cfg.UploadDir, XIDString(uid))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(dir, "part-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	sum := sha256.New()
+	var total int64
+	for idx := uint32(0); ; idx++ {
+		b, err := h.drive.ReadSmall(join(h.inDir, UploadName(uid, idx)), UploadChunk+1024)
+		if err != nil {
+			if IsPathNotFound(err) {
+				break // the host wrote 0..idx-1
+			}
+			tmp.Close()
+			return nil, err
+		}
+		hdr, pt, err := Open(h.cfg.Keys.Upload(uid), b)
+		if err != nil {
+			tmp.Close()
+			return nil, fmt.Errorf("upload chunk %d: %w", idx, err)
+		}
+		if hdr.Kind != KindUpload || hdr.Index != idx || len(pt) > UploadChunk {
+			tmp.Close()
+			return nil, fmt.Errorf("upload chunk %d: bad header", idx)
+		}
+		total += int64(len(pt))
+		if total > UploadMax {
+			tmp.Close()
+			return nil, fmt.Errorf("disk pull: the upload is larger than %d MB", UploadMax>>20)
+		}
+		if _, err := tmp.Write(pt); err != nil {
+			tmp.Close()
+			return nil, err
+		}
+		sum.Write(pt)
+	}
+	if total == 0 {
+		tmp.Close()
+		return nil, errors.New("disk pull: no upload chunks were found in the share")
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); got != hex.EncodeToString(want) {
+		return nil, fmt.Errorf("disk pull: the upload's sha256 is %s, not the one asked for", got)
+	}
+	final := join(dir, uploadName(req.Name))
+	if err := os.Rename(tmpName, final); err != nil {
+		return nil, err
+	}
+	tmpName = "" // renamed: the deferred remove must not touch it
+	h.cfg.Audit("disk.upload", map[string]any{"uid": XIDString(uid), "name": filepath.Base(final), "bytes": total, "sha256": req.SHA})
+	return marshalJSON(map[string]any{"uid": XIDString(uid), "path": final, "bytes": total, "sha256": req.SHA})
+}
+
+// install hands a staged upload to the helper's install function (goui itself
+// or a plugin executable). It needs -disk-update like pull.
+func (h *Helper) install(req shellreq.DiskReq) ([]byte, error) {
+	if !h.cfg.Update {
+		return nil, errors.New("disk install: uploads are off; start the helper with -disk-update to allow them")
+	}
+	uid, err := ParseXID(req.UID)
+	if err != nil {
+		return nil, fmt.Errorf("disk install: %w", err)
+	}
+	dir := join(h.cfg.UploadDir, XIDString(uid))
+	ents, err := os.ReadDir(dir) // the local disk, not the shared folder
+	if err != nil {
+		return nil, fmt.Errorf("disk install: nothing was uploaded as %s", req.UID)
+	}
+	path := ""
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		if path != "" {
+			return nil, fmt.Errorf("disk install: %s holds more than one file", req.UID)
+		}
+		path = join(dir, e.Name())
+	}
+	if path == "" {
+		return nil, fmt.Errorf("disk install: nothing was uploaded as %s", req.UID)
+	}
+	if h.cfg.Install == nil {
+		return nil, errors.New("disk install: this helper has no install target")
+	}
+	msg, err := h.cfg.Install(req.Target, path)
+	if err != nil {
+		return nil, err
+	}
+	h.cfg.Audit("disk.install", map[string]any{"uid": XIDString(uid), "target": req.Target, "msg": msg})
+	return marshalJSON(map[string]any{"target": req.Target, "msg": msg})
 }
 
 // gc removes the staging of finished transfers after Keep.

@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -44,6 +47,7 @@ type diskFlags struct {
 	raw                               bool
 	streams                           int
 	yield                             bool
+	update                            bool
 }
 
 // sizeFlag is an int64 that reads 256KB, 16MB, 2GB.
@@ -105,6 +109,7 @@ func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&d.raw, "disk-raw", false, "do not redact card numbers and e-mail addresses in disk exports (the host cannot ask for this; off is the safe default)")
 	fs.IntVar(&d.streams, "disk-streams", 1, "chunks written to the drive at once (1; more only if D0 shows a gain)")
 	fs.BoolVar(&d.yield, "disk-yield", false, "pause disk writes while a screen request runs, and for 2 s after (only if D0 shows the transfers slow the screen link)")
+	fs.BoolVar(&d.update, "disk-update", false, "allow the host to upload files over the disk path (and install them as goui or a plugin); off means the disk path never brings code here")
 }
 
 func goHome() string {
@@ -136,7 +141,7 @@ func setupDisk(d diskFlags, key []byte, busy func() bool) error {
 		Sizing: disktalk.Sizing{Target: d.chunkTarget, Min: int(d.chunkMin.or(256 << 10)), Max: int(d.chunkMax.or(16 << 20))},
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
 		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
-		Metrics: diskMetrics, Streams: d.streams,
+		Metrics: diskMetrics, Streams: d.streams, Update: d.update, Install: installUpload,
 	}
 	if d.yield && busy != nil {
 		cfg.Yield = busy
@@ -676,6 +681,196 @@ func printReceived(job int, col *disktalk.Collector) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// ---- host: uploading a file to the helper (Phase D4) ----
+
+// findNamespace is the helper's namespace folder on the share: the 8-hex
+// directory that has an out\ folder.
+func findNamespace(dir, want string) (string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var found []string
+	for _, e := range ents {
+		if !e.IsDir() || len(e.Name()) != 8 {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, e.Name(), "out")); err == nil {
+			found = append(found, e.Name())
+		}
+	}
+	if want != "" {
+		for _, n := range found {
+			if n == want {
+				return n, nil
+			}
+		}
+		return "", fmt.Errorf("%s has no namespace %q (it has %v)", dir, want, found)
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("no goui namespace in %s (start the helper once with -disk)", dir)
+	case 1:
+		return found[0], nil
+	}
+	return "", fmt.Errorf("%s holds %d namespaces (%v); name one with -ns", dir, len(found), found)
+}
+
+// putUpload seals a local file into the share's in\ folder and asks the helper
+// to pull it (and install it, with -install). The upload chunks are removed
+// here once the helper confirms.
+func putUpload(args []string, cli shellCLI, c remoteConn) error {
+	if len(args) != 1 {
+		return errors.New("usage: goui remote disk put <file> [-install goui|plugin:<name>] [-disk-dir DIR]")
+	}
+	src := args[0]
+	if cli.diskDir == "" {
+		return errors.New("disk put: give -disk-dir (the shared folder on this machine, e.g. G:\\goui-disk)")
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 || len(data) > disktalk.UploadMax {
+		return fmt.Errorf("disk put: the file must be 1 byte to %d MB", disktalk.UploadMax>>20)
+	}
+	ns, err := findNamespace(cli.diskDir, cli.ns)
+	if err != nil {
+		return err
+	}
+	var uid [8]byte
+	if _, err := rand.Read(uid[:]); err != nil {
+		return err
+	}
+	key, err := linkKey()
+	if err != nil {
+		return err
+	}
+	keys := disktalk.NewKeys(key)
+	in := filepath.Join(cli.diskDir, ns, "in")
+	if err := os.MkdirAll(in, 0o700); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	var written []string
+	cleanup := func() {
+		for _, p := range written {
+			_ = os.Remove(p)
+		}
+	}
+	for idx, off := 0, 0; off < len(data); idx, off = idx+1, off+disktalk.UploadChunk {
+		end := min(off+disktalk.UploadChunk, len(data))
+		file, err := disktalk.Seal(keys.Upload(uid), disktalk.Header{Kind: disktalk.KindUpload, XID: uid, Index: uint32(idx), Attempt: 1}, data[off:end])
+		if err != nil {
+			cleanup()
+			return err
+		}
+		p := filepath.Join(in, disktalk.UploadName(uid, uint32(idx)))
+		if err := os.WriteFile(p, file, 0o600); err != nil {
+			cleanup()
+			return err
+		}
+		written = append(written, p)
+	}
+	uidText := disktalk.XIDString(uid)
+	quiet := c
+	quiet.showStats = false
+	send := func(req shellreq.DiskReq) (map[string]any, error) {
+		arg, err := marshalArg(req)
+		if err != nil {
+			return nil, err
+		}
+		b, err := callRemoteData(remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: func([]byte, uintptr) error { return nil }}, quiet)
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+	m, err := send(shellreq.DiskReq{Op: shellreq.DiskPull, UID: uidText, SHA: hex.EncodeToString(sum[:]), Name: filepath.Base(src)})
+	if err != nil {
+		return fmt.Errorf("%w (the upload chunks are kept in %s)", err, in)
+	}
+	cleanup()
+	fmt.Printf("uploaded %s (%v bytes) to %v\n", filepath.Base(src), m["bytes"], m["path"])
+	if cli.install == "" {
+		return nil
+	}
+	m, err = send(shellreq.DiskReq{Op: shellreq.DiskInstall, UID: uidText, Target: cli.install})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%v: %v\n", m["target"], m["msg"])
+	return nil
+}
+
+// installUpload replaces the helper itself or a plugin executable with a
+// verified upload. A running exe can be renamed on Windows, not overwritten.
+func installUpload(target, path string) (string, error) {
+	switch {
+	case target == "goui" || target == "helper":
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		if err := replaceFile(exe, path); err != nil {
+			return "", err
+		}
+		go func() {
+			time.Sleep(time.Second)
+			if err := restartHelper(0); err != nil {
+				rdpbridge.Logf("disk: the new goui could not start: %v", err)
+			}
+		}()
+		return "goui replaced; the helper restarts", nil
+	case strings.HasPrefix(target, "plugin:"):
+		name := strings.TrimPrefix(target, "plugin:")
+		exe := pluginExe[name]
+		if exe == "" {
+			return "", fmt.Errorf("no plugin %q is configured by path (goui plugins)", name)
+		}
+		if err := replaceFile(exe, path); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s replaced at %s (restart it to use the new one)", name, exe), nil
+	}
+	return "", fmt.Errorf("unknown install target %q (goui or plugin:<name>)", target)
+}
+
+// replaceFile puts src over dst, keeping the old dst as dst.old.
+func replaceFile(dst, src string) error {
+	old := dst + ".old"
+	_ = os.Remove(old)
+	if err := os.Rename(dst, old); err != nil {
+		return err
+	}
+	if err := copyFile(src, dst); err != nil {
+		_ = os.Rename(old, dst)
+		return err
+	}
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func num0(v any) int64 {

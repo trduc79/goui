@@ -594,7 +594,8 @@ func decodeCtx(b []byte) (string, error) {
 //	3 export id fmt      4 resend id, ranges
 //	5 cancel id          6 resume id
 //	7 ack id upto
-var diskSubs = []string{"", shellreq.DiskStatus, shellreq.DiskProbe, shellreq.DiskExport, shellreq.DiskResend, shellreq.DiskCancel, shellreq.DiskResume, shellreq.DiskAck}
+//	8 pull uid sha256 name     9 install uid target
+var diskSubs = []string{"", shellreq.DiskStatus, shellreq.DiskProbe, shellreq.DiskExport, shellreq.DiskResend, shellreq.DiskCancel, shellreq.DiskResume, shellreq.DiskAck, shellreq.DiskPull, shellreq.DiskInstall}
 
 // chunkRange is one "a" or "a-b" item of a resend list.
 type chunkRange struct{ start, n int }
@@ -691,6 +692,23 @@ func encodeDisk(arg string) ([]byte, bool) {
 		}
 		b = binary.AppendUvarint(b, uint64(a.ID))
 		b = binary.AppendUvarint(b, uint64(a.Upto))
+	case shellreq.DiskPull:
+		uid, uerr := hex.DecodeString(a.UID)
+		sha, serr := hex.DecodeString(a.SHA)
+		if a.ID != 0 || a.Chunks != "" || a.Fmt != "" || a.Upto != 0 || a.Target != "" ||
+			uerr != nil || len(uid) != 8 || serr != nil || len(sha) != 32 {
+			return nil, false
+		}
+		b = append(append(b, uid...), sha...)
+		b = appendStr(b, a.Name)
+	case shellreq.DiskInstall:
+		uid, uerr := hex.DecodeString(a.UID)
+		if a.ID != 0 || a.Chunks != "" || a.Fmt != "" || a.Upto != 0 || a.SHA != "" || a.Name != "" ||
+			a.Target == "" || uerr != nil || len(uid) != 8 {
+			return nil, false
+		}
+		b = append(b, uid...)
+		b = appendStr(b, a.Target)
 	default: // cancel, resume
 		if a.ID == 0 || a.Chunks != "" || a.Fmt != "" {
 			return nil, false
@@ -747,6 +765,22 @@ func decodeDisk(b []byte) (string, error) {
 	case shellreq.DiskAck:
 		a.ID = r.boundedInt()
 		a.Upto = r.boundedInt()
+	case shellreq.DiskPull:
+		var uid [8]byte
+		var sha [32]byte
+		for i := range uid {
+			uid[i], _ = r.byte()
+		}
+		for i := range sha {
+			sha[i], _ = r.byte()
+		}
+		a.UID, a.SHA, a.Name = hex.EncodeToString(uid[:]), hex.EncodeToString(sha[:]), r.str()
+	case shellreq.DiskInstall:
+		var uid [8]byte
+		for i := range uid {
+			uid[i], _ = r.byte()
+		}
+		a.UID, a.Target = hex.EncodeToString(uid[:]), r.str()
 	default:
 		a.ID = r.boundedInt()
 	}

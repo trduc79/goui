@@ -79,6 +79,25 @@ number is the transfer's number for `disk status`, `disk ls` and `disk get`.
 - The limits are the disk path's: `-disk-job-max` (default 2 GB uncompressed), free space, and the
   call's job timeout (`-shell-job-timeout`, default 30 minutes).
 
+### Updating goui or a plugin (host -> remote)
+The share can also carry files the other way, but only when the helper allows it with
+`-disk-update` (off by default: the disk path alone never brings code to the remote).
+```
+goui remote disk put goui.exe -install goui            replace the helper itself, then restart it
+goui remote disk put edgeai.exe -install plugin:edge   replace a configured plugin exe
+goui remote disk put data.zip                          only stage the file on the remote
+```
+- `put` needs `-disk-dir` (the share on this machine); it finds the helper's namespace folder, or
+  takes `-ns <8 hex>`. It seals the file in 1 MB chunks into `in\u<uid>-<idx>.gdk` with a key from
+  the link key, then sends `disk pull <uid>` (about 50 bytes) with the file's sha256.
+- The helper reads the chunks by their known names (never a listing), checks the sha256, and keeps
+  the file under `%LOCALAPPDATA%\goui\uploads\<uid>\`. The host then removes the chunks from the
+  share.
+- `install` is a second request: `goui` renames the running exe to `.old`, puts the upload in its
+  place and restarts the helper; a plugin exe is replaced the same way (the old one kept as
+  `.old`) and takes effect when the plugin restarts.
+- Both steps are audited on the helper (`disk.upload`, `disk.install`).
+
 Results are gzip files (`.csv.gz`, `.jsonl.gz`, `.txt.gz`) in `%LOCALAPPDATA%\goui\disk\recv\<id>\`,
 checked against the SHA-256 in the manifest before they are called done. `-o file.csv` decompresses.
 A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-force`.
@@ -95,6 +114,9 @@ A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-forc
   touches the drive (a test greps for it).
 - **The remote only creates and writes.** It never lists, renames or deletes on the drive; it reads
   one small file, the host's `ack.gdk`. The host deletes what it consumed.
+- **Uploads are opt-in.** They need `-disk-update`; every upload is sealed with a key from the link
+  key and its sha256 is checked before the helper keeps it, and an install only replaces goui
+  itself or a plugin path the helper was configured with (never a path the host names).
 - **Resume everywhere.** Chunks are cut to the remote's local disk first, so a stalled drive never
   holds a database connection. Chunk content is fixed; retries use a new attempt number in the name.
   A helper restart, a host restart or an RDP reconnect continue where they stopped.
@@ -141,6 +163,7 @@ the middle of a stream (no process left behind).
 | `-disk-raw` | off | do not redact card numbers and e-mail addresses in disk exports (helper side only; the host cannot ask for it) |
 | `-disk-streams` | 1 | chunks written to the drive at once (more only if the bench shows a gain) |
 | `-disk-yield` | off | pause disk writes while a screen request runs, and 2 s after |
+| `-disk-update` | off | allow host uploads over the disk path, and installing them as goui or a plugin |
 
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
@@ -154,6 +177,6 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
 - **D0** measurements on the real drive: `goui disk bench` is built, but it has not run on the real
   remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
   the plan. Antivirus and disconnect behaviour still need a person.
-- **D3** the long run
-  test.
-- **D4** host to remote uploads and the request queue (needs its own review).
+- **D3** the long run test.
+- **D4** the request queue (host to remote commands without a screen session); it needs its own
+  review.

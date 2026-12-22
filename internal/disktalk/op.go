@@ -112,6 +112,10 @@ func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 		if err := h.AckUpto(req.ID, req.Upto); err != nil {
 			return nil, err
 		}
+	case shellreq.DiskPull:
+		return h.pull(req)
+	case shellreq.DiskInstall:
+		return h.install(req)
 	case shellreq.DiskCancel:
 		if err := h.Cancel(req.ID); err != nil {
 			return nil, err
