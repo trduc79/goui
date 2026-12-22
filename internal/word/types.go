@@ -15,14 +15,15 @@ type Status struct {
 	ReadOnly    bool   `json:"read_only,omitempty"`
 }
 
-// ReadResult is the text of the open document.
+// ReadResult is the text of the open document. Words, Paragraphs and Chars
+// describe the returned text, so they are lower bounds when Truncated is set.
 type ReadResult struct {
 	HWND       uint64   `json:"hwnd"`
 	Document   string   `json:"document,omitempty"`
 	Text       string   `json:"text"`
 	Paragraphs []string `json:"paragraphs,omitempty"`
 	Words      int      `json:"words"`
-	Chars      int      `json:"chars"`
+	Chars      int      `json:"chars"` // characters (runes), not bytes
 	Truncated  bool     `json:"truncated,omitempty"`
 }
 
@@ -33,5 +34,6 @@ type Node struct {
 	Name         string `json:"name,omitempty"`
 	ClassName    string `json:"class,omitempty"`
 	AutomationID string `json:"automation_id,omitempty"`
+	HelpText     string `json:"help_text,omitempty"`
 	Offscreen    bool   `json:"offscreen,omitempty"`
 }

@@ -39,7 +39,7 @@ Adapter probes also dump live UIA trees when enabled: `GOUITEAMS_PROBE=1`,
 go test -p 1 -timeout 40m -v ./cmd/goui/ -run TestLiveFullRounds
 ```
 Run one package at a time (`-p 1`). Per round the test opens a session and
-runs ping, apps, snapshots (teams, slack, onenote, excel, word, storageexplorer), Chat
+runs ping, apps, snapshots (teams, slack, onenote, storageexplorer), Chat
 click, teams status/chats/read/scroll/search/clear-search/snapshot, Activity,
 Calendar and Chat clicks, then a reconnect ping. It prints a per-step table of
 times and sizes (counts only, no message text). Other live tests:

@@ -505,7 +505,7 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_input_modes",
-			Description: "List, for every supported app (teams, slack, onenote, excel, storageexplorer, windowsapp, remotedesktop, act, edge, the remote host), which commands stay in the background, which only activate the app briefly (UI Automation on a Chromium window; the previous window is restored) and which need the app in the foreground with real input. Each entry says whether it was measured on a live app or read from the code. Read-only; takes no action.",
+			Description: "List, for every supported app (teams, slack, onenote, excel, word, storageexplorer, windowsapp, remotedesktop, act, edge, the remote host), which commands stay in the background, which only activate the app briefly (UI Automation on a Chromium window; the previous window is restored) and which need the app in the foreground with real input. Each entry says whether it was measured on a live app or read from the code. Read-only; takes no action.",
 			InputSchema: schema(map[string]any{"app": desc(pStr, "Optional app name filter, e.g. teams.")}),
 			run: func(a args) (any, error) {
 				entries := inputmode.ForApp(a.str("app"))

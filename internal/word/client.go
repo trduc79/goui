@@ -109,17 +109,30 @@ func (c *Client) keepMinimizedForAutomation() func() {
 	}
 }
 
-// documentIndex finds Word's document element (the TextPattern source). It is
-// the document control with the _WwG class, or the Body edit in some builds.
-func documentIndex(snap uia.Snapshot) (int, error) {
+// documentIndex finds Word's document element (the TextPattern source). It
+// prefers a visible document control with the _WwG class whose name matches the
+// window's document, then any visible _WwG document, then the Body edit.
+func documentIndex(snap uia.Snapshot, docName string) (int, error) {
+	first := -1
 	fallback := -1
 	for i, e := range snap.Elements {
 		if strings.EqualFold(e.Type, "document") && strings.EqualFold(e.ClassName, "_WwG") {
-			return i, nil
+			if e.Offscreen {
+				continue
+			}
+			if docName != "" && strings.EqualFold(strings.TrimSpace(e.Name), docName) {
+				return i, nil
+			}
+			if first < 0 {
+				first = i
+			}
 		}
 		if fallback < 0 && strings.EqualFold(e.AutomationID, "Body") && strings.EqualFold(e.Type, "edit") {
 			fallback = i
 		}
+	}
+	if first >= 0 {
+		return first, nil
 	}
 	if fallback >= 0 {
 		return fallback, nil
@@ -136,6 +149,7 @@ func (c *Client) nodes(snap uia.Snapshot) []Node {
 			Name:         e.Name,
 			ClassName:    e.ClassName,
 			AutomationID: e.AutomationID,
+			HelpText:     e.HelpText,
 			Offscreen:    e.Offscreen,
 		})
 	}
@@ -151,32 +165,48 @@ func (c *Client) statusLocked() (Status, error) {
 		HWND:        uint64(snap.HWND),
 		WindowTitle: strings.TrimSpace(w32.WindowCaption(c.HWND)),
 	}
-	st.Document = DocumentName(st.WindowTitle)
+	st.Document, st.ReadOnly = DocumentName(st.WindowTitle)
+	// Only the visible text carries the status bar; offscreen ribbon and
+	// dialog labels must not change the count or the read-only flag.
 	var names []string
 	for _, e := range snap.Elements {
-		if strings.EqualFold(e.Type, "text") && e.Name != "" {
+		if !e.Offscreen && strings.EqualFold(e.Type, "text") && e.Name != "" {
 			names = append(names, e.Name)
 		}
 	}
-	st.Words, st.ReadOnly = StatusInfo(names)
-	if st.Words == 0 {
-		if text, err := c.documentText(snap); err == nil {
-			st.Words = CountWords(text)
+	words, found := StatusInfo(names)
+	if !found {
+		// No count element: count a bounded prefix instead of the whole
+		// document.
+		if text, err := c.documentText(snap, maxFallbackChars); err == nil {
+			words = CountWords(text)
 		}
 	}
+	st.Words = words
 	return st, nil
 }
 
-// documentText reads the document's text through TextPattern.
-func (c *Client) documentText(snap uia.Snapshot) (string, error) {
-	i, err := documentIndex(snap)
+// maxFallbackChars bounds the text read when the status bar has no word count.
+const maxFallbackChars = 200000
+
+// documentText reads the document's text through TextPattern, at most max
+// characters (max <= 0 means all).
+func (c *Client) documentText(snap uia.Snapshot, max int) (string, error) {
+	i, err := documentIndex(snap, DocumentNameFromWindow(c.HWND))
 	if err != nil {
 		return "", err
 	}
 	if !c.UIA.HasPattern(snap.Token, i, uia.PatternText) {
 		return "", errors.New("Word document does not support the UI Automation TextPattern")
 	}
-	return c.UIA.Text(snap.Token, i)
+	return c.UIA.TextMax(snap.Token, i, max)
+}
+
+// DocumentNameFromWindow is the document name of a window's title ("" when no
+// document is open).
+func DocumentNameFromWindow(hwnd uintptr) string {
+	name, _ := DocumentName(w32.WindowCaption(hwnd))
+	return name
 }
 
 // Status returns the open document, its word count and whether it is
@@ -200,24 +230,24 @@ func (c *Client) Read(max int) (ReadResult, error) {
 	if err != nil {
 		return ReadResult{}, err
 	}
-	text, err := c.documentText(snap)
-	if err != nil {
-		return ReadResult{}, err
-	}
 	if max <= 0 {
 		max = 100000
 	}
 	if max > 1000000 {
 		max = 1000000
 	}
+	text, err := c.documentText(snap, max)
+	if err != nil {
+		return ReadResult{}, err
+	}
 	text, truncated := Truncate(text, max)
 	res := ReadResult{
 		HWND:       uint64(snap.HWND),
-		Document:   DocumentName(strings.TrimSpace(w32.WindowCaption(c.HWND))),
+		Document:   DocumentNameFromWindow(c.HWND),
 		Text:       text,
 		Paragraphs: Paragraphs(text),
 		Words:      CountWords(text),
-		Chars:      len(text),
+		Chars:      RuneCount(text),
 		Truncated:  truncated,
 	}
 	return res, nil

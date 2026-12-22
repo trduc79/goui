@@ -933,6 +933,13 @@ func (c *Client) Value(token int64, index int) (string, error) {
 
 // Text returns the full text exposed by a UI Automation TextPattern element.
 func (c *Client) Text(token int64, index int) (string, error) {
+	return c.TextMax(token, index, -1)
+}
+
+// TextMax is Text with a maximum number of characters (max <= 0 means all).
+// Passing a bound keeps a large document from being copied into memory when
+// only the start is needed.
+func (c *Client) TextMax(token int64, index int, max int) (string, error) {
 	var out string
 	var err error
 	c.run(func(w *worker) {
@@ -953,10 +960,13 @@ func (c *Client) Text(token int64, index int) (string, error) {
 			}
 			defer comRelease(rangePtr)
 
+			maxLength := uintptr(0xFFFFFFFF) // -1: the whole range
+			if max > 0 {
+				maxLength = uintptr(max)
+			}
 			var bstr uintptr
-			// IUIAutomationTextRange::GetText(int maxLength, BSTR *text): -1
-			// means the whole range.
-			hr = comCall(rangePtr, 12, uintptr(0xFFFFFFFF), uintptr(unsafe.Pointer(&bstr)))
+			// IUIAutomationTextRange::GetText(int maxLength, BSTR *text).
+			hr = comCall(rangePtr, 12, maxLength, uintptr(unsafe.Pointer(&bstr)))
 			runtime.KeepAlive(&bstr)
 			if hrFailed(hr) {
 				return fmt.Errorf("TextRange GetText failed: %#x", uint32(hr))
