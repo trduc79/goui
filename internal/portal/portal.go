@@ -181,7 +181,7 @@ func ShortPath(p string) string {
 		return p
 	}
 	rest := p[len(home):]
-	if rest == "" {
+	if strings.Trim(rest, `\/`) == "" {
 		return "~"
 	}
 	if rest[0] != '\\' && rest[0] != '/' {

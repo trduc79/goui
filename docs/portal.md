@@ -76,8 +76,12 @@ The plugin blocklist is per machine and user
 disable it on the machine that runs it.
 
 The page (`internal/portal/page.html`) has tabs: Overview, Jobs, History,
-Plugins, Metrics, Logs. Mutating endpoints require a JSON content type and
-refuse a foreign `Origin`.
+Plugins, Audit, Sessions, Radar, Metrics, Logs. Only Overview and Jobs refresh
+themselves (every 3 s), and never while a control in the page has focus, so an
+open dropdown or a half-typed form is safe; the other tabs refresh when opened
+or with the Refresh button. Paths in the API are shown with `~` for the home
+folder, so the account name is not exposed. Mutating endpoints require a JSON
+content type and refuse a foreign `Origin`.
 
 ## Feature map (what the hub can grow into)
 

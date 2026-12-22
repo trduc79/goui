@@ -158,7 +158,15 @@ func portalLogs(dir string) func(string, int) ([]string, error) {
 	return func(source string, n int) ([]string, error) {
 		switch source {
 		case "hub":
-			return hubLogLines(n)
+			lines, err := hubLogLines(n)
+			if err != nil {
+				var pe *os.PathError
+				if errors.As(err, &pe) {
+					return nil, fmt.Errorf("%s %s: %v", pe.Op, portal.ShortPath(pe.Path), pe.Err)
+				}
+				return nil, err
+			}
+			return lines, nil
 		case "host", "helper":
 			return metricLogLines(dir, source, n)
 		default:
@@ -209,7 +217,7 @@ func portalPluginChecks() []portal.PluginCheck {
 		if exe, err := m.FindExe(""); err != nil {
 			c.Error = err.Error()
 		} else {
-			c.Program = exe
+			c.Program = portal.ShortPath(exe)
 			if m.Hub != nil {
 				if port, ok := m.Alive(); ok {
 					c.HubRunning, c.HubPort = true, port

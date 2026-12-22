@@ -207,6 +207,9 @@ func TestShortPath(t *testing.T) {
 	if got := ShortPath(home); got != "~" {
 		t.Fatalf("ShortPath(home) = %q", got)
 	}
+	if got := ShortPath(home + `\`); got != "~" {
+		t.Fatalf("ShortPath(home+) = %q", got)
+	}
 	// A sibling whose name starts with the home name is not under home.
 	sibling := strings.TrimRight(home, `\/`) + "Other\\x"
 	if got := ShortPath(sibling); got != sibling {
