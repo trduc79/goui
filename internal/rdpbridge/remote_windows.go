@@ -132,6 +132,12 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 		sess.Close()
 		return nil, fmt.Errorf("the helper does not accept posted (lower-case) lines: deploy the current helper first")
 	}
+	if sess.HelperSupportsLowerLines() {
+		// The goodbye is typed while no command runs: through the hub, -reuse
+		// after the user got their window back. Post it while the session is
+		// behind instead of bringing the session forward for it.
+		sess.OnBeforeBye(func() { typer.closing.Store(true) })
+	}
 	// Closing the session must also stop its link: left running it keeps reading
 	// the screen and typing acknowledgements, which interleave with the next
 	// session's lines in the billboard and corrupt them.

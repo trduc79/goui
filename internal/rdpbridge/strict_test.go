@@ -40,6 +40,26 @@ func TestPostedPolicy(t *testing.T) {
 	}
 }
 
+func TestPostLine(t *testing.T) {
+	for _, c := range []struct {
+		background, closing, inFront bool
+		want                         bool
+	}{
+		{background: true, want: true},
+		{background: true, inFront: true, want: true},
+		{background: true, closing: true, want: true},
+		{want: false},                               // a foreground command
+		{inFront: true, want: false},                // a foreground command
+		{closing: true, want: true},                 // the goodbye, session behind: never bring it forward
+		{closing: true, inFront: true, want: false}, // the goodbye, session in front: as before
+	} {
+		if got := postLine(c.background, c.closing, c.inFront); got != c.want {
+			t.Errorf("postLine(background=%v, closing=%v, inFront=%v) = %v, want %v",
+				c.background, c.closing, c.inFront, got, c.want)
+		}
+	}
+}
+
 func TestInputModeName(t *testing.T) {
 	if got := inputModeName(true); got != "background" {
 		t.Fatalf("posted mode label = %q", got)

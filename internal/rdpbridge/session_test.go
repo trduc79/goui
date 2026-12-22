@@ -387,6 +387,63 @@ func TestHelperServePreservesArrivalOrder(t *testing.T) {
 	<-done
 }
 
+// Close runs the before-bye hooks while the helper is still in the session
+// (ConnectHost switches the typer there, before the goodbye is typed), and
+// before the close hooks.
+func TestHostCloseRunsBeforeByeHooksFirst(t *testing.T) {
+	a, b, stop := NewLoopback(FaultConfig{Seed: 7})
+	defer stop()
+	la := NewLink(a, LinkOptions{Retransmit: 5 * time.Millisecond})
+	lb := NewLink(b, LinkOptions{Retransmit: 5 * time.Millisecond})
+	defer la.Close()
+	defer lb.Close()
+	hostPipe := NewMessagePipe(la, 64)
+	helperPipe := NewMessagePipe(lb, 64)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	left := make(chan struct{})
+	var helperErr error
+	go func() {
+		defer close(left)
+		if _, err := HelperHandshake(ctx, helperPipe, Hello{Host: "RDP-01", Caps: HelloCapLowerLines, Ver: 1}); err != nil {
+			helperErr = err
+			return
+		}
+		helperErr = HelperServe(ctx, helperPipe, NewExecutor())
+	}()
+	hs, err := HostConnect(ctx, hostPipe, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	var order []string // Close runs every hook on this goroutine
+	hs.OnClose(func() { order = append(order, "close") })
+	hs.OnBeforeBye(func() {
+		select {
+		case <-left:
+			t.Error("the helper had already left when the before-bye hook ran")
+		default:
+		}
+		order = append(order, "before-bye")
+	})
+	if err := hs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	select {
+	case <-left:
+	case <-ctx.Done():
+		t.Fatal("the helper never heard the goodbye")
+	}
+	if !errors.Is(helperErr, ErrSessionBye) {
+		t.Fatalf("helper ended with %v, want ErrSessionBye", helperErr)
+	}
+	if got := strings.Join(order, ","); got != "before-bye,close" {
+		t.Fatalf("hooks ran as %q, want before-bye,close", got)
+	}
+}
+
 func TestHelperServeNoRunAfterBye(t *testing.T) {
 	prev := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
