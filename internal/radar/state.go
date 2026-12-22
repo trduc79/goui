@@ -39,7 +39,9 @@ type Event struct {
 	Rows   int64     `json:"rows,omitempty"` // volume, when the source gives it
 	How    string    `json:"how,omitempty"`  // the source of the observation
 	Prec   string    `json:"prec,omitempty"` // s, m or d
-	N      int64     `json:"n,omitempty"`    // source count, when approved
+	Probe  string    `json:"probe,omitempty"`
+	Proof  string    `json:"proof,omitempty"` // opaque observation fingerprint, not a path
+	N      int64     `json:"n,omitempty"`     // source count, when approved
 }
 
 // DatasetState is one dataset at one time.

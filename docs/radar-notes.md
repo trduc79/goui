@@ -163,8 +163,24 @@ ticks and restarts. A dataset with no update evidence does not produce a
 confirmed miss. Tests cover no-evidence behavior, deduplication, late arrival
 and local-zone due/grace boundaries. This does not establish that the source
 was actually observed on time: production probe configuration, evidence
-quality, watch integration, owner-approved routing and observed-day acceptance
-remain open.
+quality, owner-approved routing and observed-day acceptance remain open.
+
+An opt-in helper filesystem probe path is available when operator-installed
+`radar.json` names `"probes":"probes.json"` and an allowlisted `"targets"`
+object mapping aliases to `{ "alias": "...", "kind": "fs",
+"root": "<absolute approved folder>" }`. Only `fs.arrived` with
+`period: "name:yyyyMMdd"` is accepted by the watch; unsupported probe kinds,
+period rules and cross-checks fail startup rather than silently producing no
+evidence. The relative probe catalogue is loaded next to `radar.json`.
+Every five minutes (or `every.probes`), a complete matching file produces an
+`update` event with its filename-derived period, event and observation times,
+probe ID and opaque observation fingerprint. A missing marker or file not yet
+stable produces no update. The fingerprint suppresses repeat observations
+after a helper restart without sending the filename. A target path escaping
+its approved root is rejected. This is a narrow metadata-only filesystem
+path, not approval for unattended reads: non-filesystem sources, feed-first
+short-circuiting, per-period scheduling, volume semantics, source budgets,
+quality checks and real arrival-lag measurement remain open.
 
 ## MCP incident context (2026-12-22)
 

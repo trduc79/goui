@@ -2,12 +2,14 @@ package shellx
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	hubradar "goui/internal/radar"
 	"goui/internal/shellx/radar"
 )
 
@@ -150,6 +152,137 @@ func TestRadarWatchRejectsInvalidPersistedPacket(t *testing.T) {
 	s, _ := newTestService(t, "az", nil)
 	if _, err := StartRadarWatch(s, config, path, nil); err == nil || !strings.Contains(err.Error(), "invalid run or state") {
 		t.Fatalf("invalid packet accepted: %v", err)
+	}
+}
+
+func TestRadarWatchFileProbePersistsAndReplaysUpdate(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "drop")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Now().UTC().Add(-time.Minute)
+	name := "orders_" + when.Format("20060102") + ".csv"
+	path := filepath.Join(root, name)
+	if err := os.WriteFile(path, []byte("row"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	probes := radar.ProbeFile{Probes: []radar.Probe{{
+		ID: "orders", DS: "file:orders", Kind: "fs", Target: "drop",
+		Match: "orders_{yyyy}{MM}{dd}.csv", Time: "fs.arrived",
+		Period: "name:yyyyMMdd", Complete: radar.Complete{Marker: "{name}.done"},
+	}}}
+	b, err := json.Marshal(probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "probes.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := radar.Schedule{Probes: "probes.json", Targets: radar.Targets{
+		"drop": {Alias: "drop", Kind: "fs", Root: root},
+	}}
+	b, err = json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "radar.json")
+	if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newTestService(t, "az", nil)
+	logPath := filepath.Join(dir, "events.jsonl")
+	open := func() *RadarWatch {
+		t.Helper()
+		rw, err := StartRadarWatch(s, cfgPath, logPath, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rw
+	}
+	rw := open()
+	if next := rw.Runner.Watch.NextRun(radar.JobProbes); next.IsZero() {
+		t.Fatal("configured probe job was not scheduled")
+	}
+	jobs := rw.Runner.Jobs.(*RadarJobs)
+	if got, err := jobs.Run(context.Background(), radar.JobProbes); err != nil || len(got) != 0 {
+		t.Fatalf("missing marker produced update: %+v, %v", got, err)
+	}
+	if err := os.WriteFile(path+".done", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := jobs.Run(context.Background(), radar.JobProbes)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("complete file did not produce update: %+v, %v", got, err)
+	}
+	var update struct {
+		Period, Probe, Proof string
+	}
+	if err := json.Unmarshal([]byte(got[0].Line), &update); err != nil ||
+		update.Period != when.Format("2006-01-02") || update.Probe != "orders" || update.Proof == "" {
+		t.Fatalf("bad update: %+v, %v", update, err)
+	}
+	hub, err := hubradar.NewAPI(filepath.Join(dir, "hub"), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	receipt, err := hub.IngestBatch("helper-a", []hubradar.WatchEvent{{
+		Seq: 1, At: time.Now(), Kind: got[0].Kind, Ref: got[0].Ref, Line: got[0].Line,
+	}})
+	if err != nil || receipt.Accepted != 1 || receipt.Upto != 1 {
+		t.Fatalf("hub rejected file observation: %+v, %v", receipt, err)
+	}
+	event := rw.Runner.Watch.Event(time.Now(), got[0].Kind, got[0].Ref, got[0].Line)
+	if err := rw.Runner.Sink.Write(event); err != nil {
+		t.Fatal(err)
+	}
+	jobs.Delivered(event)
+	if got, err := jobs.Run(context.Background(), radar.JobProbes); err != nil || len(got) != 0 {
+		t.Fatalf("repeat produced update: %+v, %v", got, err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rw = open()
+	defer rw.Close()
+	if got, err := rw.Runner.Jobs.(*RadarJobs).Run(context.Background(), radar.JobProbes); err != nil || len(got) != 0 {
+		t.Fatalf("restart repeated update: %+v, %v", got, err)
+	}
+}
+
+func TestRadarWatchRejectsUnsupportedProbe(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "radar.json")
+	config := radar.Schedule{Probes: "probes.json", Targets: radar.Targets{
+		"drop": {Alias: "drop", Kind: "fs", Root: dir},
+	}}
+	b, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []radar.Probe{
+		{ID: "unsupported", DS: "file:orders", Kind: "blob", Target: "drop", Time: "blob.last_modified"},
+		{ID: "escape", DS: "file:orders", Kind: "fs", Target: "drop", Prefix: "../other", Time: "fs.arrived", Period: "name:yyyyMMdd"},
+	} {
+		b, err := json.Marshal(radar.ProbeFile{Probes: []radar.Probe{p}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "probes.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := newTestService(t, "az", nil)
+		if rw, err := StartRadarWatch(s, cfgPath, filepath.Join(dir, "events.jsonl"), nil); err == nil {
+			rw.Close()
+			t.Errorf("accepted unsupported probe %+v", p)
+		}
 	}
 }
 

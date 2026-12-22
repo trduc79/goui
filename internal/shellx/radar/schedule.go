@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ const (
 	JobDbx      = "dbx"
 	JobPbi      = "pbi"
 	JobMap      = "map"
+	JobProbes   = "probes"
 )
 
 var jobs = []string{JobFailures, JobRuns, JobDbx, JobPbi, JobMap}
@@ -45,6 +47,7 @@ type Every struct {
 	Dbx      string  `json:"dbx,omitempty"`
 	Pbi      string  `json:"pbi,omitempty"`
 	Map      string  `json:"map,omitempty"`
+	Probes   string  `json:"probes,omitempty"`
 }
 
 // Followups are the limits on what one failure may fetch.
@@ -61,6 +64,8 @@ type Schedule struct {
 	Pbi         any       `json:"pbi,omitempty"`
 	Every       Every     `json:"every,omitempty"`
 	Followups   Followups `json:"followups,omitempty"`
+	Probes      string    `json:"probes,omitempty"`       // operator-installed probes.json, relative to radar.json
+	Targets     Targets   `json:"targets,omitempty"`      // operator-approved target aliases
 	WhileLocked string    `json:"while_locked,omitempty"` // pause (default), run
 }
 
@@ -87,6 +92,7 @@ var defaultEvery = map[string]time.Duration{
 	JobDbx:      15 * time.Minute,
 	JobPbi:      30 * time.Minute,
 	JobMap:      24 * time.Hour,
+	JobProbes:   5 * time.Minute,
 }
 
 // Validate checks the whole file before the watch starts.
@@ -99,6 +105,7 @@ func (s *Schedule) Validate() error {
 	for _, d := range []struct{ name, v string }{
 		{"every.failures", s.Every.Failures}, {"every.runs", s.Every.Runs},
 		{"every.dbx", s.Every.Dbx}, {"every.pbi", s.Every.Pbi}, {"every.map", s.Every.Map},
+		{"every.probes", s.Every.Probes},
 	} {
 		if d.v != "" {
 			if _, err := time.ParseDuration(d.v); err != nil {
@@ -124,6 +131,16 @@ func (s *Schedule) Validate() error {
 	}
 	if s.Followups.PerFailure < 0 || s.Followups.PerHour < 0 {
 		return fmt.Errorf("followups are not negative")
+	}
+	if s.Probes != "" {
+		if !filepath.IsLocal(s.Probes) {
+			return fmt.Errorf("probes=%q must be a relative local file", s.Probes)
+		}
+		for alias, target := range s.Targets {
+			if target.Alias != alias || target.Kind != "fs" || !filepath.IsAbs(target.Root) {
+				return fmt.Errorf("target %q must have matching alias, fs kind and absolute root", alias)
+			}
+		}
 	}
 	return nil
 }
@@ -178,6 +195,8 @@ func (s *Schedule) Interval(job string, at time.Time, loc *time.Location) time.D
 		set = s.Every.Pbi
 	case JobMap:
 		set = s.Every.Map
+	case JobProbes:
+		set = s.Every.Probes
 	}
 	if set != "" {
 		if p, err := time.ParseDuration(set); err == nil && p > 0 {
@@ -214,6 +233,9 @@ func NewWatch(s *Schedule, at time.Time, loc *time.Location) *Watch {
 	w := &Watch{sched: s, loc: loc, next: map[string]time.Time{}}
 	for _, j := range jobs {
 		w.next[j] = at
+	}
+	if s.Probes != "" {
+		w.next[JobProbes] = at
 	}
 	return w
 }

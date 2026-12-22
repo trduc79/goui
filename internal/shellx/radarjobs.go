@@ -2,9 +2,12 @@ package shellx
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +22,11 @@ type RadarJobs struct {
 	S          *Service
 	PerFailure int
 	PerHour    int
+	Probes     *radar.ProbeFile
+	Targets    radar.Targets
+	Now        func() time.Time
 	seen       map[string]string
+	probeSeen  map[string]bool
 	hour       int64
 	used       int
 }
@@ -87,6 +94,8 @@ func (j *RadarJobs) run(ctx context.Context, name string, args ...string) (*Tabl
 // Run executes one watch job.
 func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, error) {
 	switch job {
+	case radar.JobProbes:
+		return j.runProbes(ctx)
 	case radar.JobFailures:
 		_, c, err := j.S.radarCall("adf.failures", nil)
 		if err != nil {
@@ -183,6 +192,61 @@ func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, err
 		return out, nil
 	}
 	return nil, fmt.Errorf("dbx: unknown watch job %q", job)
+}
+
+var probeDay = regexp.MustCompile(`(?:^|[^0-9])([0-9]{8})(?:[^0-9]|$)`)
+
+func (j *RadarJobs) runProbes(ctx context.Context) ([]radar.JobResult, error) {
+	if j.Probes == nil || j.Now == nil {
+		return nil, errors.New("radar: probe job has no approved catalogue or clock")
+	}
+	now := j.Now()
+	var out []radar.JobResult
+	for _, p := range j.Probes.Probes {
+		obs, err := radar.RunProbes(ctx, &radar.ProbeFile{Probes: []radar.Probe{p}},
+			p.DS, j.Targets, map[string]radar.Prober{"fs": radar.FsProbe{}}, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range obs {
+			if !o.Complete {
+				continue
+			}
+			matches := probeDay.FindAllStringSubmatch(filepath.Base(o.Key), -1)
+			if len(matches) != 1 {
+				return nil, fmt.Errorf("probe %q: filename does not have one unambiguous yyyyMMdd period", p.ID)
+			}
+			day, err := time.Parse("20060102", matches[0][1])
+			if err != nil {
+				return nil, fmt.Errorf("probe %q: invalid filename period: %w", p.ID, err)
+			}
+			if o.T.After(now) {
+				return nil, fmt.Errorf("probe %q: object time is ahead of observation clock", p.ID)
+			}
+			proof := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d",
+				p.ID, o.Key, o.T.UTC().Format(time.RFC3339Nano), o.Size))))
+			if j.probeSeen[proof] {
+				continue
+			}
+			u := struct {
+				DS     string    `json:"ds"`
+				T      time.Time `json:"t"`
+				Seen   time.Time `json:"seen"`
+				Period string    `json:"period"`
+				Kind   string    `json:"kind"`
+				How    string    `json:"how"`
+				Prec   string    `json:"prec"`
+				Probe  string    `json:"probe"`
+				Proof  string    `json:"proof"`
+			}{p.DS, o.T, now, day.Format("2006-01-02"), "update", o.How, string(o.Prec), p.ID, proof}
+			b, err := json.Marshal(u)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, radar.JobResult{Kind: "update", Ref: p.DS, Line: string(b)})
+		}
+	}
+	return out, nil
 }
 
 func dbxRunStatus(life, result string) string {
@@ -284,5 +348,15 @@ func (j *RadarJobs) Delivered(e radar.Event) {
 		}
 	case "recovered":
 		j.seen[e.Ref] = "recovered"
+	case "update":
+		var u struct {
+			Proof string `json:"proof"`
+		}
+		if json.Unmarshal([]byte(e.Line), &u) == nil && u.Proof != "" {
+			if j.probeSeen == nil {
+				j.probeSeen = map[string]bool{}
+			}
+			j.probeSeen[u.Proof] = true
+		}
 	}
 }

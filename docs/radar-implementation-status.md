@@ -106,14 +106,16 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 ### 4. Close the unattended monitoring loop (R4)
 
-- [ ] Integrate crawler/feed state machines and `probes.json` into the running
-  watch. The current watch schedules five fixed jobs, uses UTC, and writes
-  local events; `Crawler`, `Feeds` and `RunProbes` are not called from
-  `StartRadarWatch`. Wire ADF/DBX/blob-metrics/PBI cursors, feed-first
+- [~] The watch now optionally loads an operator-installed `probes.json`
+  and approved fs target aliases, and schedules complete `fs.arrived`
+  `name:yyyyMMdd` observations as deduplicated update events. It still uses UTC
+  for its fixed jobs and does not run `Crawler` or `Feeds`. Wire
+  ADF/DBX/blob-metrics/PBI cursors, feed-first
   short-circuit, per-period windows/settle checks, source budgets, jitter,
   throttling, restatements, heartbeats, bootstrap and uncertain-gap backfill.
-- [ ] Implement/validate configured allowlisted probe targets and `probe-test`
-  on the remote. fs/blob/SQL probers exist, while s3/sftp/sharepoint/delta/
+- [~] The watch validates configured fs aliases and rejects unsupported probe
+  types/period rules at startup. Add `probe-test` on the remote, expand
+  fs/blob/SQL integration; s3/sftp/sharepoint/delta/
   snowflake/feed execution, stability and completeness semantics need work;
   `RunProbes` now explicitly rejects an unavailable prober. Obtain approvals before
   network or production-count probes.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"goui/internal/shellx/radar"
@@ -24,6 +26,27 @@ func StartRadarWatch(s *Service, radarJSON, eventsPath string, now func() time.T
 	if err != nil {
 		return nil, err
 	}
+	var probes *radar.ProbeFile
+	if sched.Probes != "" {
+		aliases := make(map[string]bool, len(sched.Targets))
+		for alias := range sched.Targets {
+			aliases[alias] = true
+		}
+		probes, err = radar.LoadProbes(filepath.Join(filepath.Dir(radarJSON), sched.Probes), aliases)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range probes.Probes {
+			if p.Kind != "fs" || p.Time != "fs.arrived" || p.Period != "name:yyyyMMdd" ||
+				len(p.DS) > 128 || len(p.ID) > 128 ||
+				p.Fallback != "" || p.Cross != "" || strings.ContainsAny(p.Prefix, "{}") ||
+				(p.Prefix != "" && !filepath.IsLocal(filepath.FromSlash(p.Prefix))) ||
+				strings.ContainsAny(p.Complete.Marker, `/\`) ||
+				strings.ContainsAny(strings.ReplaceAll(p.Complete.Marker, "{name}", ""), "{}") {
+				return nil, fmt.Errorf("probe %q: watch supports fs.arrived, name:yyyyMMdd and local literal prefixes only", p.ID)
+			}
+		}
+	}
 	sink, err := radar.NewFileSink(eventsPath)
 	if err != nil {
 		return nil, err
@@ -33,7 +56,8 @@ func StartRadarWatch(s *Service, radarJSON, eventsPath string, now func() time.T
 	}
 	loc := time.UTC // the business zone of radar.json is the next step
 	w := radar.NewWatch(sched, now(), loc)
-	jobs := &RadarJobs{S: s, PerFailure: sched.Followups.PerFailure, PerHour: sched.Followups.PerHour}
+	jobs := &RadarJobs{S: s, PerFailure: sched.Followups.PerFailure, PerHour: sched.Followups.PerHour,
+		Probes: probes, Targets: sched.Targets, Now: now}
 	last, err := sink.Replay(func(e radar.Event) error {
 		if e.Kind == "packet" {
 			var p failurePacket
