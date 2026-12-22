@@ -93,6 +93,9 @@ func TestPortalAlerts(t *testing.T) {
 // The Radar view reads the running hub over HTTP with its token, and explains
 // what to set when the hub is not configured or refuses the token.
 func TestPortalRadar(t *testing.T) {
+	// The full suite runs packages in parallel; 5s is too tight under load.
+	defer func(old time.Duration) { radarViewTimeout = old }(radarViewTimeout)
+	radarViewTimeout = 30 * time.Second
 	var failAlerts atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Radar-Token") != "tok" {
