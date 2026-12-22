@@ -34,7 +34,8 @@ const (
 type CrawlItem struct {
 	Key      string
 	Cadence  Cadence
-	Priority int // higher is checked first
+	Priority int    // higher is checked first
+	Feed     string // a shared feed that covers it (adf, dbx, ...), if any
 }
 
 // CrawlState is what the crawler knows about one dataset.
@@ -42,6 +43,7 @@ type CrawlState struct {
 	Key      string
 	Cadence  Cadence
 	Priority int
+	Feed     string
 	Next     time.Time
 	Arrived  bool // the current period's first complete update was seen
 	Overdue  bool
@@ -72,7 +74,7 @@ func NewCrawler(items []CrawlItem, at time.Time, loc *time.Location, budget int)
 	}
 	c := &Crawler{states: map[string]*CrawlState{}, loc: loc, budget: budget}
 	for _, it := range items {
-		c.states[it.Key] = &CrawlState{Key: it.Key, Cadence: it.Cadence, Priority: it.Priority, Next: at}
+		c.states[it.Key] = &CrawlState{Key: it.Key, Cadence: it.Cadence, Priority: it.Priority, Feed: it.Feed, Next: at}
 	}
 	return c
 }
@@ -111,9 +113,9 @@ func (c *Crawler) interval(st *CrawlState) time.Duration {
 	return base
 }
 
-// Tick returns the checks due at at: the highest priority first, the overdue
-// ones before the rest at equal priority, cut to the budget.
-func (c *Crawler) Tick(at time.Time) []Check {
+// dueStates returns the states due at at, highest priority first (overdue
+// first at equal priority, then by key), before the budget is applied.
+func (c *Crawler) dueStates(at time.Time) []*CrawlState {
 	var due []*CrawlState
 	for _, st := range c.states {
 		if !st.Next.After(at) {
@@ -129,6 +131,13 @@ func (c *Crawler) Tick(at time.Time) []Check {
 		}
 		return due[i].Key < due[j].Key
 	})
+	return due
+}
+
+// Tick returns the checks due at at: the highest priority first, the overdue
+// ones before the rest at equal priority, cut to the budget.
+func (c *Crawler) Tick(at time.Time) []Check {
+	due := c.dueStates(at)
 	if len(due) > c.budget {
 		due = due[:c.budget]
 	}
@@ -139,6 +148,47 @@ func (c *Crawler) Tick(at time.Time) []Check {
 		st.Next = at.Add(c.interval(st))
 	}
 	return out
+}
+
+// TickWithFeeds decides one tick with the shared feeds: a feed is read when the
+// fastest interval of its due datasets says it is due, and the datasets it
+// covers are not probed one by one while it is read (a feed call answers all of
+// them). It returns the feeds to read and the individual probes to run.
+func (c *Crawler) TickWithFeeds(at time.Time, feeds *Feeds) (read []string, probes []Check) {
+	due := c.dueStates(at)
+	need := map[string]time.Duration{}
+	for _, st := range due {
+		if st.Feed == "" {
+			continue
+		}
+		d := c.interval(st)
+		if cur, ok := need[st.Feed]; !ok || d < cur {
+			need[st.Feed] = d
+		}
+	}
+	for name, every := range need {
+		if feeds.Due(name, every, at) {
+			read = append(read, name)
+		}
+	}
+	sort.Strings(read)
+	isRead := map[string]bool{}
+	for _, n := range read {
+		isRead[n] = true
+	}
+	for _, st := range due {
+		if st.Feed != "" && isRead[st.Feed] {
+			st.Next = at.Add(c.interval(st)) // checked by the feed
+			continue
+		}
+		if len(probes) >= c.budget {
+			break
+		}
+		probes = append(probes, Check{Key: st.Key, Overdue: st.Overdue})
+		st.Checks++
+		st.Next = at.Add(c.interval(st))
+	}
+	return read, probes
 }
 
 // Seen records the first complete update: the dataset short-circuits to the
