@@ -13,10 +13,45 @@ import (
 	"goui/internal/w32"
 )
 
+// uiaDriver is the UI Automation surface the Edge client uses. *uia.Client
+// implements it; tests provide a fake.
+type uiaDriver interface {
+	Snapshot(hwnd uintptr) (uia.Snapshot, error)
+	HasPattern(token int64, index int, patternID int32) bool
+	Value(token int64, index int) (string, error)
+	SetValue(token int64, index int, value string) error
+	Invoke(token int64, index int) error
+	Select(token int64, index int) error
+	IsSelected(token int64, index int) bool
+	SetFocus(token int64, index int) error
+	HasKeyboardFocus(token int64, index int) bool
+	Toggle(token int64, index int) error
+	ToggleState(token int64, index int) (int, error)
+}
+
 // Client drives one Edge window through UI Automation.
 type Client struct {
 	HWND uintptr
-	UIA  *uia.Client
+	UIA  uiaDriver
+
+	verify  time.Duration                       // overrides action verification bounds in tests
+	postKey func(hwnd uintptr, vk uint16) error // overrides posted keys in tests
+}
+
+// key posts a key to the window (real in production, recorded in tests).
+func (c *Client) key(vk uint16) error {
+	if c.postKey != nil {
+		return c.postKey(c.HWND, vk)
+	}
+	return w32.SendKeyBackground(c.HWND, vk, false)
+}
+
+// wait returns the verification bound: the test override or def.
+func (c *Client) wait(def time.Duration) time.Duration {
+	if c.verify > 0 {
+		return c.verify
+	}
+	return def
 }
 
 // New attaches to an Edge window (hwnd, or the best Edge window when zero).
@@ -30,8 +65,10 @@ func New(hwnd uintptr) (*Client, error) {
 
 // Close releases the UIA client.
 func (c *Client) Close() {
-	if c != nil && c.UIA != nil {
-		c.UIA.Close()
+	if c != nil {
+		if real, ok := c.UIA.(*uia.Client); ok {
+			real.Close()
+		}
 	}
 }
 
@@ -155,7 +192,7 @@ func (c *Client) ActivateTab(name string, index int) (Status, error) {
 		if err := c.UIA.Select(snap.Token, tab.index); err != nil {
 			return Status{}, fmt.Errorf("activate tab %q: %w", tab.Name, err)
 		}
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(c.wait(2 * time.Second))
 		for {
 			time.Sleep(200 * time.Millisecond)
 			fresh, err := c.snapshot()
@@ -208,12 +245,12 @@ func (c *Client) Navigate(url string) (Status, error) {
 		return Status{}, err
 	}
 	time.Sleep(120 * time.Millisecond)
-	if err := w32.SendKeyBackground(c.HWND, w32.VK_RETURN, false); err != nil {
+	if err := c.key(w32.VK_RETURN); err != nil {
 		return Status{}, err
 	}
 	target := strings.TrimSpace(url)
 	stableURL, stableCount := "", 0
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(c.wait(5 * time.Second))
 	var st Status
 	for time.Now().Before(deadline) {
 		time.Sleep(300 * time.Millisecond)
@@ -325,7 +362,7 @@ func (c *Client) AnswerDialog(values map[string]string, button string) (Status, 
 		}
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(c.wait(2 * time.Second))
 	for {
 		time.Sleep(200 * time.Millisecond)
 		st, err := c.Status()
