@@ -768,6 +768,9 @@ func cmdRemote(args []string) error {
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
 	}
+	if sub == "probe-input" {
+		return cmdRemoteProbeInput(args[1:])
+	}
 	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])
 	}

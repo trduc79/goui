@@ -170,6 +170,10 @@ AI / MCP:
                                file's) over the disk path, then wait until it answers
                                on that build; -check only compares the two builds
                                (the helper needs -disk and -disk-update; docs/disk.md)
+  remote probe-input [-rows 10,11,12] [-techniques focus,attach,sendtimeout]
+                               dev: the decoy probes of plan 13.7 against the
+                               helper's idle echo; takes the foreground for a few
+                               seconds (a goui window, then the session)
   remote paste [-hotkey Ctrl+Alt+Shift+V] [-limit 1000] [-delay 5ms]
                                local listener: the hotkey types the clipboard
                                text into the foreground remote session (for

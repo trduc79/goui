@@ -107,6 +107,14 @@ func KeyHeld(vk uint16) bool {
 	return r&0x8000 != 0
 }
 
+var procGetKeyState = user32.NewProc("GetKeyState")
+
+// CapsLockOn reports whether Caps Lock is toggled on.
+func CapsLockOn() bool {
+	r, _, _ := procGetKeyState.Call(uintptr(VK_CAPITAL))
+	return r&1 != 0
+}
+
 // modifierKeys are the keys that change what another key does.
 var modifierKeys = []uint16{VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}
 

@@ -742,7 +742,14 @@ func isModifierVK(vk uint16) bool {
 }
 
 // Activate attempts to bring hwnd's top-level window to the foreground once.
-func Activate(hwnd uintptr) bool {
+func Activate(hwnd uintptr) bool { return activate(hwnd, true) }
+
+// ActivateWithoutKeys is Activate without its last resorts, the Alt tap and
+// the title-bar click: both are input that reaches the window the user has in
+// front. It may fail where Activate would succeed.
+func ActivateWithoutKeys(hwnd uintptr) bool { return activate(hwnd, false) }
+
+func activate(hwnd uintptr, withInput bool) bool {
 	root := RootWindow(hwnd)
 	if root == 0 || !IsWindow(root) {
 		return false
@@ -803,6 +810,9 @@ func Activate(hwnd uintptr) bool {
 		if IsForegroundWindow(root) {
 			return true
 		}
+	}
+	if !withInput {
+		return false
 	}
 	// ALT tap makes Windows treat us as having received user input.
 	procKeybdEvent.Call(uintptr(VK_MENU), 0, 0, 0)
