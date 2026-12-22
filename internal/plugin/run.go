@@ -183,7 +183,10 @@ func (m *Manifest) RestartHub(ctx context.Context, exe string) error {
 			return fmt.Errorf("stop %s hub: %w: %s", m.Name, err, firstLine(out.String()))
 		}
 		gone := false
-		for i := 0; i < 20; i++ {
+		// The stop command may have to be scheduled behind the whole test
+		// suite on a slow machine, so wait generously, bounded by ctx.
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
 			if _, ok := m.Alive(); !ok {
 				gone = true
 				break
@@ -191,11 +194,11 @@ func (m *Manifest) RestartHub(ctx context.Context, exe string) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(250 * time.Millisecond):
 			}
 		}
 		if !gone {
-			return fmt.Errorf("%s hub still answers 10 s after stop", m.Name)
+			return fmt.Errorf("%s hub still answers 30 s after stop", m.Name)
 		}
 	}
 	_, err := m.Ensure(ctx, exe)

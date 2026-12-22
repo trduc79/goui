@@ -234,7 +234,10 @@ func TestAPI(t *testing.T) {
 	if code, body := req("POST", "/api/radar/triage", tri); code != 200 || !strings.Contains(body, `"id":"triage1-2026-12-21"`) || !strings.Contains(body, `"alerts":[{`) {
 		t.Errorf("triage = %d %s", code, body)
 	}
-	if len(fake.Got) != 1 || !strings.Contains(fake.Got[0].Text, "AT-RISK") {
+	// The tier word (AT-RISK vs MISSED) depends on the wall clock against the
+	// 06:30 due time; the tier logic is covered by the CheckWith tests. What
+	// matters here is that the packet produced one toast with its cause.
+	if len(fake.Got) != 1 || !strings.Contains(fake.Got[0].Text, "cause: lease failure") {
 		t.Errorf("the toast = %+v", fake.Got)
 	}
 	if _, body := req("POST", "/api/radar/triage", tri); strings.Contains(body, `"alerts":[{`) {
