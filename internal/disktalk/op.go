@@ -76,7 +76,7 @@ func (h *Helper) Do(req shellreq.DiskReq, jobs JobReader) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		src := Source{Job: req.ID, Family: d.Family, Verb: d.Verb, Cols: d.Cols, Rows: d.Rows, Text: d.Text, Redact: true}
+		src := Source{Job: req.ID, Family: d.Family, Verb: d.Verb, Cols: d.Cols, Rows: d.Rows, Text: d.Text, Redact: !h.cfg.Raw}
 		switch {
 		case d.IsText && (req.Fmt == "" || req.Fmt == FmtText):
 			src.Format = FmtText

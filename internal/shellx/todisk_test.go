@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"goui/internal/shellreq"
 )
@@ -122,5 +123,39 @@ func TestToDiskRedactsLikeAReply(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(fe2.rows), card) {
 		t.Errorf("redaction off but the value changed: %v", fe2.rows)
+	}
+	// -disk-raw: the operator allows unredacted disk exports.
+	s.cfg.Redact, s.cfg.DiskRaw = true, true
+	fe3 := &fakeExport{}
+	s.SetExporter(fe3.fn)
+	if _, err := s.SQL(context.Background(), sqlToDiskReq("SELECT 1", shellreq.Opts{})); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fmt.Sprint(fe3.rows), card) {
+		t.Errorf("-disk-raw did not turn redaction off: %v", fe3.rows)
+	}
+	if fe3.req.Redact {
+		t.Error("the export still says redacted while -disk-raw is on")
+	}
+}
+
+// -disk-raw also reaches a table export (az, ps, recipes), and only when the
+// operator set it.
+func TestDiskRawOnATableExport(t *testing.T) {
+	const card = "4111111111111111"
+	for _, raw := range []bool{false, true} {
+		s, _ := newTestService(t, "az", func(c *Config) { c.Redact, c.DiskRaw = true, raw })
+		fe := &fakeExport{}
+		s.SetExporter(fe.fn)
+		tbl := &Table{Cols: []string{"note"}, Rows: [][]any{{"card " + card}}}
+		if _, err := s.exportTable(context.Background(), tbl, "az", "", shellreq.Opts{To: shellreq.ToDisk}, s.diskRedact(s.cfg.Redact), &auditEntry{}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if hasCard := strings.Contains(fmt.Sprint(fe.rows), card); hasCard != raw {
+			t.Errorf("raw=%v: the card is present=%v in %v", raw, hasCard, fe.rows)
+		}
+		if fe.req.Redact != !raw {
+			t.Errorf("raw=%v: export says redact=%v", raw, fe.req.Redact)
+		}
 	}
 }

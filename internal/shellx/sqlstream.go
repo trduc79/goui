@@ -265,7 +265,7 @@ func (s *Service) sqlToDisk(ctx context.Context, req shellreq.SQLReq, ent *audit
 		}
 		started = true
 		rep, expErr = s.export(ExportRequest{
-			Job: jobIDOf(ctx), Family: "sql", Verb: alias, Format: format, Cols: cols, Redact: s.cfg.Redact,
+			Job: jobIDOf(ctx), Family: "sql", Verb: alias, Format: format, Cols: cols, Redact: s.diskRedact(s.cfg.Redact),
 			Feed: func(row func([]any) error, _ func(string) error) error {
 				for {
 					line, err := readLine(br)
@@ -285,7 +285,7 @@ func (s *Service) sqlToDisk(ctx context.Context, req shellreq.SQLReq, ent *audit
 					if err != nil {
 						return err
 					}
-					if s.cfg.Redact {
+					if s.diskRedact(s.cfg.Redact) {
 						for i, v := range cells {
 							cells[i] = redactCell(v)
 						}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -84,27 +85,52 @@ func (r *Recorder) write(e Event) {
 	_, _ = r.f.Write(append(b, '\n'))
 }
 
-func (r *Recorder) snapshot(force bool) {
-	s := Stats.Snapshot()
-	key := fmt.Sprint(s.Counts, len(s.Phases))
-	for k, v := range s.Phases {
-		key += fmt.Sprint(k, v.N)
+func (r *Recorder) snapshot(force bool) bool { return r.snapshotOf(Stats, force) }
+
+// snapshotOf writes m's state when it changed since the last write (or when
+// force is set) and reports whether it wrote. A caller gives its own Metrics
+// so a test does not depend on whatever else the process collected.
+func (r *Recorder) snapshotOf(m *Metrics, force bool) bool {
+	s := m.Snapshot()
+	key := fmt.Sprint(s.Counts, s.Disk)
+	names := make([]string, 0, len(s.Phases))
+	for k := range s.Phases {
+		names = append(names, k)
+	}
+	sort.Strings(names) // a map's order changes every run; the key must not
+	for _, k := range names {
+		key += fmt.Sprint(k, s.Phases[k].N)
 	}
 	if !force && key == r.last {
-		return
+		return false
 	}
 	r.last = key
 	r.write(Event{T: time.Now(), Kind: "metrics", Snap: &s})
+	return true
 }
+
+// recordTick is how often the loop looks at the metrics and heartbeatEvery is
+// how often an unchanged record is rewritten anyway, so a portal can tell a
+// running but idle side from one that stopped. Variables for tests.
+var (
+	recordTick     = time.Second
+	heartbeatEvery = time.Minute
+)
 
 func (r *Recorder) loop() {
 	defer close(r.done)
-	tk := time.NewTicker(time.Second)
+	tk := time.NewTicker(recordTick)
 	defer tk.Stop()
+	lastWrite := time.Now()
 	for {
 		select {
 		case <-tk.C:
-			r.snapshot(false)
+			if r.snapshot(false) {
+				lastWrite = time.Now()
+			} else if time.Since(lastWrite) >= heartbeatEvery {
+				r.snapshot(true)
+				lastWrite = time.Now()
+			}
 		case <-r.stop:
 			return
 		}

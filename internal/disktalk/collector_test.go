@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -83,6 +84,33 @@ func (e *colEnv) ack() ackXfer {
 	var a ackFile
 	json.Unmarshal(pt, &a)
 	return a.X[XIDString(e.xid)]
+}
+
+// The dashboard's host view: what the collector has received.
+func TestCollectorMetrics(t *testing.T) {
+	var mu sync.Mutex
+	var last Metrics
+	e := newColEnv(t, func(c *CollectorConfig) {
+		c.Metrics = func(m Metrics) { mu.Lock(); last = m; mu.Unlock() }
+	})
+	e.chunk(0, 1, gz("a,b\n1,2\n"))
+	e.chunk(1, 1, gz("3,4\n"))
+	e.c.Scan()
+	mu.Lock()
+	m := last
+	mu.Unlock()
+	if m.State != StateOK || m.Xfers != 1 || m.Chunks != 2 || m.Bytes == 0 {
+		t.Errorf("metrics %+v", m)
+	}
+	// A missing shared folder is a down drive, not a silent zero.
+	e.c.cfg.Dir = filepath.Join(e.share, "missing")
+	e.c.Scan()
+	mu.Lock()
+	m = last
+	mu.Unlock()
+	if m.State != StateDown {
+		t.Errorf("metrics of a missing folder: %+v", m)
+	}
 }
 
 func TestCollectorOutOfOrderDuplicatesAndAssembly(t *testing.T) {

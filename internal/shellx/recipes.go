@@ -179,6 +179,24 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "activity", Kind: "name", Positional: true}}, run: adfCopy},
 		{Name: "adf.deps", Doc: "why a dependency check stopped a pipeline: adf.deps <pipeline> [run id]", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "pipeline", Kind: "name", Positional: true, Required: true}, {Name: "run", Kind: "id", Positional: true}}, run: adfDeps},
+		{Name: "dbx.run", Doc: "the failed task(s) of a Databricks run, with error and trace: dbx.run <run id> [ws=alias]",
+			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}, {Name: "ws", Kind: "alias"}}, run: dbxRunRecipe},
+		{Name: "dbx.runs", Doc: "Databricks runs: since=24h state=FAILED ws=alias",
+			Params: []recipeParam{sinceParam(), {Name: "state", Kind: "name"}, {Name: "ws", Kind: "alias"}}, run: dbxRunsRecipe},
+		{Name: "dbx.jobs", Doc: "Databricks jobs: id, name, schedule, task count [ws=alias]",
+			Params: []recipeParam{{Name: "ws", Kind: "alias"}}, run: dbxJobsRecipe},
+		{Name: "dbx.job", Doc: "the tasks of one Databricks job: dbx.job <job id> [ws=alias]",
+			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}, {Name: "ws", Kind: "alias"}}, run: dbxJobRecipe},
+		{Name: "dbx.status", Doc: "each Databricks profile: ok or needs-login, CLI version [ws=alias]",
+			Params: []recipeParam{{Name: "ws", Kind: "alias"}}, run: dbxStatusRecipe},
+		{Name: "dbx.health", Doc: "per Databricks job: ok, failed, last failure: since=24h [ws=alias]",
+			Params: []recipeParam{sinceParam(), {Name: "ws", Kind: "alias"}}, run: dbxHealthRecipe},
+		{Name: "blob.show", Doc: "one blob's size, times, lease and type: blob.show <account/container/path>",
+			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}}, run: blobShow},
+		{Name: "blob.leased", Doc: "blobs under a prefix whose lease is locked: blob.leased <account/container> [prefix]",
+			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}}, run: blobLeased},
+		{Name: "blob.ls", Doc: "recent blobs under a prefix: blob.ls <account/container> [prefix] [since=24h]",
+			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}, sinceParam()}, run: blobLS},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},
@@ -215,6 +233,13 @@ func recipeList() []*recipe {
 			Params: []recipeParam{sinceParam()}, run: adfHealth},
 		{Name: "adf.failures", Doc: "the top-level failures of the window with their root cause and whether they recovered: adf.failures [since=24h]", Needs: factoryNeeds,
 			Params: []recipeParam{sinceParam()}, run: adfFailures},
+		{Name: "map.adf", Doc: "ADF objects as compact records with a hash (with -changed, only what changed): kind, name, node, hash, calls, datasets", Needs: factoryNeeds,
+			run: mapADF},
+		{Name: "map.observed", Doc: "resolved data edges from the window's activity runs, deduplicated: since=24h", Needs: factoryNeeds,
+			Params: []recipeParam{sinceParam()}, run: mapObserved},
+		{Name: "map.sql", Doc: "reads/writes edges of the procedures the pipelines call (sql.refs), one row per edge", Needs: factoryNeeds,
+			Params: sqlHostParams(), run: mapSQL},
+		{Name: "map.pbi", Doc: "Power BI workspaces, models, reports and their lineage rows (a datasource feeds a model, a model serves a report)", run: mapPBI},
 	}
 }
 
@@ -357,6 +382,10 @@ func checkParam(p recipeParam, v string) (string, error) {
 		if _, err := sqlColumn(v); err != nil {
 			return "", err
 		}
+	case "path":
+		if v == "" || !blobPathRe.MatchString(v) {
+			return "", fmt.Errorf("%s=%q: use letters, digits and . _ - / ~", p.Name, shorten(v, 40))
+		}
 	case "idnum":
 		if !numIDRe.MatchString(v) {
 			return "", fmt.Errorf("%s=%q is not a number", p.Name, shorten(v, 20))
@@ -409,6 +438,15 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 	if strings.HasPrefix(r.Name, "sql.") && !s.cfg.Has("sql") {
 		return nil, errors.New("the sql recipes need the sql family: start the helper with -shell sql")
 	}
+	if strings.HasPrefix(r.Name, "blob.") && !s.cfg.Has("az") {
+		return nil, errors.New("the blob recipes need the az family: start the helper with -shell az")
+	}
+	if strings.HasPrefix(r.Name, "map.") && !s.cfg.Has("az") {
+		return nil, errors.New("the map recipes need the az family: start the helper with -shell az")
+	}
+	if r.Name == "map.sql" && !s.cfg.Has("sql") {
+		return nil, errors.New("map.sql needs the sql family too: start the helper with -shell az,sql")
+	}
 	if r.Write {
 		if !s.cfg.ADFWrite {
 			return nil, errors.New(r.Name + " is a write action and is off: start the helper with -shell-adf-write")
@@ -455,7 +493,7 @@ func (s *Service) recipe(ctx context.Context, arg string, ent *auditEntry, t0 ti
 		if r.Write || req.Changed {
 			return nil, errors.New(r.Name + ": to=disk does not apply to a write action or to -changed")
 		}
-		return s.exportTable(ctx, t, "recipe", r.Name, req.Opts, strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact, ent, t0)
+		return s.exportTable(ctx, t, "recipe", r.Name, req.Opts, s.diskRedact(strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact), ent, t0)
 	}
 	cfg := s.shape(req.Opts, strings.HasPrefix(r.Name, "sql.") && s.cfg.Redact)
 	out, err := buildTableReply(t, cfg)

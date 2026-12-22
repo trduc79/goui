@@ -13,9 +13,11 @@ import (
 
 // fakeExport collects what the disk path would have cut.
 type fakeExport struct {
-	req  ExportRequest
-	rows [][]any
-	err  error
+	req     ExportRequest
+	rows    [][]any
+	lines   []string
+	feedErr error
+	err     error
 }
 
 func (f *fakeExport) fn(r ExportRequest) (ExportReply, error) {
@@ -23,8 +25,10 @@ func (f *fakeExport) fn(r ExportRequest) (ExportReply, error) {
 	if f.err != nil {
 		return ExportReply{}, f.err
 	}
-	err := r.Feed(func(c []any) error { f.rows = append(f.rows, c); return nil }, nil)
+	err := r.Feed(func(c []any) error { f.rows = append(f.rows, c); return nil },
+		func(l string) error { f.lines = append(f.lines, l); return nil })
 	if err != nil {
+		f.feedErr = err
 		return ExportReply{}, err
 	}
 	return ExportReply{Rows: int64(len(f.rows)), Chunks: 1, Bytes: 99, Format: r.Format, Disk: "ok"}, nil

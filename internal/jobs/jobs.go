@@ -221,22 +221,25 @@ type JobInfo struct {
 	Access    string   `json:"access"`
 	Resources []string `json:"resources,omitempty"`
 	Priority  int      `json:"priority,omitempty"`
+	InputSafe bool     `json:"input_safe,omitempty"`
 	State     State    `json:"state"`
 	Enqueued  string   `json:"enqueued,omitempty"`
 	Started   string   `json:"started,omitempty"`
 	Finished  string   `json:"finished,omitempty"`
+	Error     string   `json:"error,omitempty"`
 }
 
 func (j *Job) info() JobInfo {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	info := JobInfo{
-		ID:       j.id,
-		Name:     j.spec.Name,
-		Mode:     j.spec.Mode.String(),
-		Access:   effectiveAccess(j).String(),
-		Priority: j.spec.Priority,
-		State:    j.state,
+		ID:        j.id,
+		Name:      j.spec.Name,
+		Mode:      j.spec.Mode.String(),
+		Access:    effectiveAccess(j).String(),
+		Priority:  j.spec.Priority,
+		InputSafe: j.spec.InputSafe,
+		State:     j.state,
 	}
 	for _, r := range j.spec.Resources {
 		info.Resources = append(info.Resources, string(r))
@@ -249,6 +252,9 @@ func (j *Job) info() JobInfo {
 	}
 	if !j.finished.IsZero() {
 		info.Finished = j.finished.Format(time.RFC3339Nano)
+	}
+	if j.err != nil {
+		info.Error = j.err.Error()
 	}
 	return info
 }

@@ -246,6 +246,28 @@ func countRecords(t *testing.T, s *Store, kind string) int {
 	return n
 }
 
+func TestGraphSaveBackdatedCrossesAMonth(t *testing.T) {
+	s, _ := openTemp(t)
+	dec := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	jan := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	g := NewGraph()
+	g.UpsertNode(Node{Key: "a", Name: "A"}, jan)
+	if err := SaveGraph(s, g, jan); err != nil {
+		t.Fatal(err)
+	}
+	g.UpsertNode(Node{Key: "b", Name: "B"}, dec) // backdated across a month boundary
+	if err := SaveGraph(s, g, dec); err != nil {
+		t.Fatal(err)
+	}
+	back, err := LoadGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := back.Node("b"); !ok {
+		t.Error("the backdated record was lost (the older snapshot or position won)")
+	}
+}
+
 func TestGraphRemovalSurvivesRestart(t *testing.T) {
 	s, _ := openTemp(t)
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

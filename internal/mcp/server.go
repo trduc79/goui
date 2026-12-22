@@ -20,6 +20,8 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/jobs"
+	"goui/internal/jobstore"
+	"goui/internal/portal"
 )
 
 const protocolVersion = "2025-06-18"
@@ -143,9 +145,21 @@ type tool struct {
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	run         func(a args) (any, error)
-	// runInput, when set, runs the tool once with a live input mailbox, for
-	// long jobs whose extra input (goui_queue_input) streams into it.
+	// runInput, when set, also receives the job's input channel. Such a tool
+	// is submitted as input-safe, so goui_queue_input (and the portal) can feed
+	// it while it runs; run is still used for direct calls.
 	runInput func(a args, in <-chan jobs.Input) (any, error)
+}
+
+// call runs the tool once outside a job. An input-taking tool gets a closed
+// input channel, so it sees end of input instead of a nil function panic.
+func (t tool) call(a args) (any, error) {
+	if t.run != nil {
+		return t.run(a)
+	}
+	in := make(chan jobs.Input)
+	close(in)
+	return t.runInput(a, in)
 }
 
 // ImageResult is returned by screenshot-like tools: a text metadata block plus
@@ -368,19 +382,47 @@ func jsonText(v any) string {
 	return strings.TrimRight(buf.String(), "\n")
 }
 
+// ServeOptions configures ServeWith.
+type ServeOptions struct {
+	// PortalAddr, when set, serves the web portal on this address while the
+	// MCP server runs (for example "localhost:8788").
+	PortalAddr string
+	// Token, when set, is required as a bearer token for portal actions.
+	Token string
+	// PortalSources are extra portal data the caller provides (hub state,
+	// plugins, logs). The job endpoints always come from the live queue.
+	PortalSources portal.Sources
+}
+
 // Serve runs the MCP server until stdin closes.
 func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
+	return ServeWith(e, in, out, ServeOptions{})
+}
+
+// ServeWith runs the MCP server until stdin closes, optionally serving the web
+// portal beside it.
+func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOptions) error {
 	ts := tools(e)
 	byName := map[string]tool{}
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
-	q := newQueueState(byName, queueParallel())
+	q := newQueueStateWithStore(byName, 4, jobstore.New(jobstore.DefaultDir()))
 	qt := queueTools(q)
 	ts = append(ts, qt...)
 	for _, t := range qt {
 		byName[t.Name] = t
-		q.own[t.Name] = true
+	}
+	// Start the portal only after the registry is complete: its submit handler
+	// reads byName from HTTP goroutines.
+	stopPortal := func() {}
+	if opts.PortalAddr != "" {
+		stop, err := q.servePortal(opts)
+		if err != nil {
+			return err
+		}
+		stopPortal = stop
+		defer stopPortal()
 	}
 	var wmu sync.Mutex
 	send := func(id json.RawMessage, result any, rpcErr map[string]any) {
@@ -486,7 +528,7 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 						send(id, toResult(nil, fmt.Errorf("internal error in %s: %v", t.Name, r)), nil)
 					}
 				}()
-				res, err := t.run(a)
+				res, err := t.call(a)
 				send(id, toResult(res, err), nil)
 			}(m.ID, t, p.Arguments)
 		default:
@@ -494,9 +536,9 @@ func Serve(e *automation.Engine, in io.Reader, out io.Writer) error {
 		}
 	}
 	wg.Wait()
-	if err := q.shutdown(); err != nil {
-		fmt.Fprintf(os.Stderr, "goui: queue shutdown: %v\n", err)
-	}
+	stopPortal() // stop taking requests before the queue drains
+	q.shutdown()
+	q.store.RemoveActive() // the snapshot is for live agents only
 	return sc.Err()
 }
 

@@ -16,16 +16,17 @@ import (
 
 // Node is one data asset (or container) of the map.
 type Node struct {
-	Key   string    `json:"key"`
-	Name  string    `json:"name,omitempty"`
-	Kind  string    `json:"kind,omitempty"`  // sql, blob, delta, api, file, pbi.model, pbi.report, ...
-	Layer string    `json:"layer,omitempty"` // source, raw, staging, curated, semantic, report
-	Store string    `json:"store,omitempty"`
-	Owner string    `json:"owner,omitempty"`
-	Src   string    `json:"src,omitempty"`  // def, run, sqldep, uc, pbi, code, ai, manual
-	Conf  string    `json:"conf,omitempty"` // high, medium, low
-	First time.Time `json:"first_seen"`
-	Last  time.Time `json:"last_seen"`
+	Key   string            `json:"key"`
+	Name  string            `json:"name,omitempty"`
+	Kind  string            `json:"kind,omitempty"`  // sql, blob, delta, api, file, pbi.model, pbi.report, ...
+	Layer string            `json:"layer,omitempty"` // source, raw, staging, curated, semantic, report
+	Store string            `json:"store,omitempty"`
+	Owner string            `json:"owner,omitempty"`
+	Src   string            `json:"src,omitempty"`  // def, run, sqldep, uc, pbi, code, ai, manual
+	Conf  string            `json:"conf,omitempty"` // high, medium, low
+	Meta  map[string]string `json:"meta,omitempty"` // small facts: refresh time/status, schedule
+	First time.Time         `json:"first_seen"`
+	Last  time.Time         `json:"last_seen"`
 }
 
 // Edge kinds kept in the model.
@@ -134,6 +135,17 @@ func (g *Graph) UpsertNode(n Node, at time.Time) {
 		if n.Conf != "" {
 			old.Conf = n.Conf
 		}
+		for k, v := range n.Meta {
+			if n.Src == "pbi" {
+				// A refresh value must not go stale: replace the whole set.
+				old.Meta = n.Meta
+				break
+			}
+			if old.Meta == nil {
+				old.Meta = map[string]string{}
+			}
+			old.Meta[k] = v
+		}
 		if at.After(old.Last) {
 			old.Last = at // a replayed older record never moves last_seen back
 		}
@@ -235,6 +247,44 @@ func (g *Graph) Tombstones() []Edge {
 		return out[i].To < out[j].To
 	})
 	return out
+}
+
+// Keys lists every node key in the map, including endpoints of edges whose node
+// record has not been written yet.
+func (g *Graph) Keys() []string {
+	seen := map[string]bool{}
+	for k := range g.nodes {
+		seen[k] = true
+	}
+	for k := range g.out {
+		seen[k] = true
+	}
+	for k := range g.in {
+		seen[k] = true
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// HasEdge reports whether from -kind-> to is in the map. A removed edge is
+// not: its tombstone says a person decided it is wrong.
+func (g *Graph) HasEdge(from, kind, to string) bool {
+	id := edgeID(from, kind, to)
+	if _, removed := g.removed[id]; removed {
+		return false
+	}
+	_, ok := g.edges[id]
+	return ok
+}
+
+// WasRemoved reports whether a person removed this edge (a tombstone).
+func (g *Graph) WasRemoved(from, kind, to string) bool {
+	_, ok := g.removed[edgeID(from, kind, to)]
+	return ok
 }
 
 // Node returns a copy of one node.

@@ -2346,7 +2346,7 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 | `cmd/goui/remote.go` | helper flags `-radar`, `-fix`, `-dbx-exe`; register families `dbx`, `blob` |
 | `cmd/goui/remote_shell.go` | `goui remote adf why|failures|copy|deps`, `dbx`, `blob`, `fix` |
 | `cmd/goui/radar.go` (new) | `goui radar map|eta|find|pull|incidents` |
-| `cmd/goui/dashboard.go`, `dashboard.html` (+ `radar.js`, `radar.css`) | Radar pages and `/api/radar` |
+| `cmd/goui/dashboard.go`, `internal/portal/page.html` (+ `radar.js`, `radar.css`) | Radar pages and `/api/radar` |
 | `internal/mcp/radar.go` (new), `tools.go` | MCP tools (8.1) |
 | `.claude/skills/radar-triage/` (new) | the Claude workflows (8.2) |
 | `docs/` | `radar.md` (user guide, when R1 ships), `runbooks/`, updates to shell.md, protocol.md, operations.md, remote-link.md (security), testing.md |

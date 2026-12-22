@@ -38,6 +38,7 @@ var azAllow = map[string]string{
 	"sql server":                      "list show",
 	"sql db":                          "list show",
 	"storage account":                 "list show",
+	"storage blob":                    "show list",
 }
 
 // azDenyGroups are never allowed, whatever else is listed.
