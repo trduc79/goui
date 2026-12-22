@@ -31,6 +31,7 @@ import (
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
+	"goui/internal/w32"
 	"goui/internal/windowsapp"
 	"goui/internal/word"
 )
@@ -189,6 +190,11 @@ goui_pin MCP tool) only when a window must stay in front.
 `
 
 func main() {
+	// Physical-pixel coordinates everywhere (windows, captures, mouse): unless
+	// the process is per-monitor DPI aware, GetWindowRect/SetCursorPos are
+	// virtualized while screen captures stay physical, so clicks land in the
+	// wrong place on a scaled display.
+	w32.InitDPI()
 	// GOUI_LINK_KEY and friends may live in a .env next to goui.exe; variables
 	// already set in the environment win, and no value is ever printed.
 	dotenv.LoadNextToExecutable()
