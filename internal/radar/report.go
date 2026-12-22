@@ -1,6 +1,7 @@
 package radar
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -58,7 +59,7 @@ func ParseReportDef(data []byte) ([]ReportField, error) {
 				continue
 			}
 			visual := visualName(anyCfg, vi)
-			for _, ref := range queryRefs(anyCfg) {
+			for _, ref := range queryRefs(cfg) {
 				out = append(out, ReportField{Page: page, Visual: visual, Ref: ref})
 			}
 		}
@@ -81,26 +82,55 @@ func visualName(cfg any, i int) string {
 	return fmt.Sprintf("visual-%d", i)
 }
 
-// queryRefs is every queryRef in a config, in document order as far as a map
-// allows (they are deduplicated by the caller's graph anyway).
-func queryRefs(v any) []string {
+// queryRefs is every queryRef in a config, in document order. It streams the
+// JSON tokens rather than walking a decoded map, whose iteration order is
+// random and would make the field order differ from run to run.
+func queryRefs(cfg []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(cfg))
 	var out []string
-	switch x := v.(type) {
-	case map[string]any:
-		for k, e := range x {
-			if k == "queryRef" {
-				if s, ok := e.(string); ok && s != "" {
-					out = append(out, s)
-				}
-			}
-			out = append(out, queryRefs(e)...)
-		}
-	case []any:
-		for _, e := range x {
-			out = append(out, queryRefs(e)...)
-		}
-	}
+	walkRefs(dec, &out)
 	return out
+}
+
+// walkRefs consumes one JSON value from dec and appends its queryRefs.
+func walkRefs(dec *json.Decoder, out *[]string) {
+	tok, err := dec.Token()
+	if err != nil {
+		return
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return
+	}
+	switch d {
+	case '{':
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return
+			}
+			if kt == "queryRef" {
+				var raw json.RawMessage
+				if err := dec.Decode(&raw); err != nil {
+					return
+				}
+				var s string
+				if json.Unmarshal(raw, &s) == nil && s != "" {
+					*out = append(*out, s)
+				} else {
+					walkRefs(json.NewDecoder(bytes.NewReader(raw)), out)
+				}
+				continue
+			}
+			walkRefs(dec, out)
+		}
+		dec.Token() // closing }
+	case '[':
+		for dec.More() {
+			walkRefs(dec, out)
+		}
+		dec.Token() // closing ]
+	}
 }
 
 // PBIReportColumns adds the visual edges: from the model column or measure a
