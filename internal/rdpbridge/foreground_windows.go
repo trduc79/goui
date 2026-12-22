@@ -231,9 +231,14 @@ func (f *ForegroundTyper) typeChunks(ctx context.Context, s string) (bool, error
 			}
 		}
 		pieceStart = time.Now()
-		// SendInput, not PostMessage: the remote client only forwards keystrokes
-		// it receives as real input, and posted WM_CHAR never reached it.
-		if err := w32.SendTextDelay(piece, time.Duration(typeDelay.Load())); err != nil {
+		// SendInput normally: the remote client only forwards keystrokes it
+		// receives as real input. In background mode the same keys are posted
+		// as window messages instead.
+		if PostedInput() {
+			if err := postTextKeys(f.Input, piece, time.Duration(typeDelay.Load())); err != nil {
+				return false, err
+			}
+		} else if err := w32.SendTextDelay(piece, time.Duration(typeDelay.Load())); err != nil {
 			return false, err
 		}
 		pieceEnd = time.Now()
@@ -418,6 +423,32 @@ func (f *ForegroundTyper) clickCode() error {
 	return w32.MouseClick(x, y, "left", false)
 }
 
+// postClickCode posts a left click at the code's position to the session's
+// input window instead of moving the real mouse there (background mode). The
+// input window's handle is validated before anything is posted.
+func (f *ForegroundTyper) postClickCode() error {
+	// Refresh the code position right before clicking: a stale box is how a
+	// click ends up beside the board.
+	f.look()
+	f.mu.Lock()
+	box := f.code
+	f.mu.Unlock()
+	if box.Empty() {
+		return nil
+	}
+	rect, err := w32.GetWindowRect(f.Session)
+	if err != nil {
+		return err
+	}
+	cx, cy := clickOffset(box)
+	pt, err := w32.ScreenToClient(f.Input, w32.POINT{X: rect.Left + int32(cx), Y: rect.Top + int32(cy)})
+	if err != nil {
+		return err
+	}
+	Logf("host: posted click at %d,%d (input %#x) for code %v", pt.X, pt.Y, f.Input, box)
+	return postClick(f.Input, pt.X, pt.Y)
+}
+
 // clickOffset is where, relative to the session window, the host clicks to give
 // the billboard focus: the top-right corner of the code's quiet margin, not on
 // its modules (the pointer is part of the captured screen, and a pointer over
@@ -511,8 +542,10 @@ func (f *ForegroundTyper) typeLine(ctx context.Context, line string) error {
 			return err
 		}
 		pre := time.Now()
-		if err := f.Bring(); err != nil {
-			return err
+		if !PostedInput() {
+			if err := f.Bring(); err != nil {
+				return err
+			}
 		}
 		if err := f.codeVisible(ctx, 10*time.Second); err != nil {
 			Logf("host: %v", err)
@@ -524,15 +557,26 @@ func (f *ForegroundTyper) typeLine(ctx context.Context, line string) error {
 		// billboard alone does not prove the keystrokes get there. (Skipping the
 		// click made the remote helper never receive the host's knock.)
 		start := time.Now()
-		if err := f.clickCode(); err != nil {
-			return err
-		}
-		f.mu.Lock()
-		f.lastClick = time.Now()
-		f.mu.Unlock()
-		if err := f.waitFocused(ctx, start, 12*time.Second); err != nil {
-			Logf("host: %v", err)
-			return err
+		if PostedInput() {
+			// Background mode: post the click to the input window instead of
+			// moving the real mouse; local keyboard focus is not needed.
+			if err := f.postClickCode(); err != nil {
+				Logf("host: posted click: %v", err)
+			}
+			f.mu.Lock()
+			f.lastClick = time.Now()
+			f.mu.Unlock()
+		} else {
+			if err := f.clickCode(); err != nil {
+				return err
+			}
+			f.mu.Lock()
+			f.lastClick = time.Now()
+			f.mu.Unlock()
+			if err := f.waitFocused(ctx, start, 12*time.Second); err != nil {
+				Logf("host: %v", err)
+				return err
+			}
 		}
 		Stats.Since("type.prelude", pre)
 		ok, err := f.typeChunks(ctx, line)

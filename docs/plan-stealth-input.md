@@ -261,3 +261,26 @@ to Word or Excel, then Ctrl+Z) disappears. The remaining risks are remote:
 - Is it acceptable for the helper to take remote focus by itself when the
   remote user is idle (section 3.2 option 2)?
 - Should `auto` ever become the default, and who signs it off?
+
+## 11. Probe results (live, mstsc session)
+
+Recorded on 2026-12-22 against the mstsc session to 192.168.245.129 with the
+helper running inside, using `goui remote ping -input background` (the posted
+typer) and the hub log.
+
+| Row | Condition | Result | Evidence |
+| --- | --- | --- | --- |
+| R1 | session behind another window | **works**: the billboard code was captured and decoded while the session was not foreground | hub log: code box (1360,499)-(1744,883), focus checks passed |
+| #1/#3/#7 | posted click + posted keys (scan codes), session **behind** | **fails**: the knock was posted (28 chars) but no hello arrived | `connect to helper: context deadline exceeded` |
+| #1/#3/#7 | same, session **in front** (activated first) | **works**: the helper answered | `{"reply":"pong","session":1842648}`, connect 3.4 s |
+
+What this means:
+
+- The read half works in background mode (R1), as hoped.
+- Posted key messages and the posted click are accepted and forwarded by the
+  client when the session is the foreground window, so the mechanism is sound
+  and the helper's lower-case decoding works end to end.
+- The remaining problem is focus/routing while the session is behind. Next
+  rows: #4 (WM_SETFOCUS), #5 (AttachThreadInput + SetFocus), #6
+  (SendMessageTimeout), and checking whether IHWindowClass gets keyboard focus
+  while the session is inactive.

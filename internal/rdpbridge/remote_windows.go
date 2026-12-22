@@ -80,11 +80,14 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	// user's window is restored when the session closes.
 	typer := &ForegroundTyper{Session: sessionHWND, Input: inputHWND, Capture: WindowCapturer{HWND: sessionHWND}, Params: p}
 	// Bring the session forward before listening: the helper's billboard must be
-	// on screen to be read, and the knock is typed into it.
+	// on screen to be read, and the knock is typed into it. Background mode
+	// skips the activation: the capture also works while the session is behind.
 	bt := time.Now()
-	if err := typer.Bring(); err != nil {
-		typer.Restore()
-		return nil, fmt.Errorf("bring session to foreground: %w", err)
+	if !PostedInput() {
+		if err := typer.Bring(); err != nil {
+			typer.Restore()
+			return nil, fmt.Errorf("bring session to foreground: %w", err)
+		}
 	}
 	Stats.Since("connect.bring", bt)
 	transport := NewHostTransport(typer, WindowCapturer{HWND: sessionHWND}, OpticalOptions{Params: p, OnFound: typer.SetCode, OnTint: typer.SetTint})

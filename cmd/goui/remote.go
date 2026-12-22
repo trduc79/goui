@@ -873,6 +873,7 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
 	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
+	inputMode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background first, foreground when it fails); env GOUI_REMOTE_INPUT")
 	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
@@ -893,11 +894,30 @@ func cmdRemote(args []string) error {
 		return err
 	}
 	rdpbridge.SetStrict(*strict)
-	return executeRemote(call, remoteConn{
+	mode := strings.ToLower(strings.TrimSpace(*inputMode))
+	switch mode {
+	case "", "foreground":
+		mode = "foreground"
+		rdpbridge.SetPostedInput(false)
+	case "background", "auto":
+		rdpbridge.SetPostedInput(true)
+	default:
+		return fmt.Errorf("-input must be foreground, background or auto, not %q", *inputMode)
+	}
+	conn := remoteConn{
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
 		module: module, quiet: quiet, resistance: codeResistance,
 		timeout: timeout, typeDelay: typeDelay,
-	})
+	}
+	err = executeRemote(call, conn)
+	if err != nil && mode == "auto" {
+		// Background input did not get through: fall back for the whole
+		// connection, as the plan says.
+		rdpbridge.Logf("host: background input failed (%v); retrying in the foreground", err)
+		rdpbridge.SetPostedInput(false)
+		err = executeRemote(call, conn)
+	}
+	return err
 }
 
 // remoteConn is how a host command reaches the helper: through the hub (the usual
@@ -918,7 +938,7 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	if !c.direct {
 		return runViaHub(call, hubRequest{
 			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
-			Resistance: c.resistance, TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
+			Resistance: c.resistance, Posted: rdpbridge.PostedInput(), TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
 		}, c.showStats)
 	}
 	if rdpbridge.IsStreamOp(call.op) {

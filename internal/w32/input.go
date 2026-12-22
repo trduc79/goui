@@ -357,6 +357,12 @@ func SendTextDelay(text string, perChar time.Duration) error {
 	return nil
 }
 
+// ScanCode maps a virtual key to its scan code, for posted key messages.
+func ScanCode(vk uint16) uint16 {
+	r, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)
+	return uint16(r)
+}
+
 // KeyMessageLParam builds the lParam for WM_KEYDOWN / WM_KEYUP.
 func KeyMessageLParam(vk uint16) uintptr {
 	scan, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)
