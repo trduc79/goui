@@ -124,6 +124,9 @@ func goHome() string {
 // exists.
 func setupDisk(d diskFlags, key []byte, busy func() bool, queueExec func(context.Context, uint8, string) ([]byte, error)) error {
 	if d.path == "" {
+		if d.queue {
+			rdpbridge.Logf("disk: -disk-queue needs -disk (the shared folder); the queue is off")
+		}
 		return nil
 	}
 	host, _ := os.Hostname()
@@ -891,11 +894,14 @@ func shellOpCode(name string) (uint8, error) {
 func queueRequest(args []string, cli shellCLI, c remoteConn) error {
 	// Like put: the flags may follow the subcommand.
 	fs := flag.NewFlagSet("disk queue", flag.ContinueOnError)
-	opName, arg := cli.queueOp, cli.queueArg
-	fs.StringVar(&opName, "op", opName, "")
-	fs.StringVar(&arg, "arg", arg, "")
+	var opName, arg string
+	fs.StringVar(&opName, "op", "", "")
+	fs.StringVar(&arg, "arg", "", "")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: goui remote disk queue -op <family> -arg <request JSON>")
 	}
 	if cli.diskDir == "" {
 		return errors.New("disk queue: give -disk-dir (the shared folder on this machine, e.g. G:\\goui-disk)")

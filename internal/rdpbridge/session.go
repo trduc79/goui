@@ -60,6 +60,10 @@ type Executor struct {
 	workMu      sync.Mutex
 	taskTimeout time.Duration
 	maxParallel atomic.Int32
+	// sem bounds the commands that run at once (sized by MaxParallel). The
+	// screen link's workers and the disk request queue both take a slot, so the
+	// queue cannot run a family beside a screen request.
+	sem chan struct{}
 }
 
 // inputState owns stdin routing for one served session. The Executor is reused
@@ -173,6 +177,7 @@ func (e *Executor) SetMaxParallel(n int) {
 		n = 1
 	}
 	e.maxParallel.Store(int32(n))
+	e.sem = make(chan struct{}, n)
 }
 
 // MaxParallel returns the configured concurrency bound (at least 1).
@@ -209,6 +214,7 @@ func NewExecutor() *Executor {
 	return &Executor{
 		ops:     map[uint8]ExecFunc{},
 		streams: map[uint8]ExecStreamFunc{},
+		sem:     make(chan struct{}, 1),
 	}
 }
 
@@ -228,6 +234,14 @@ func (e *Executor) RegisterStream(op uint8, fn ExecStreamFunc) {
 }
 
 func (e *Executor) account(ctx context.Context, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	if e.sem != nil {
+		select {
+		case e.sem <- struct{}{}:
+			defer func() { <-e.sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	e.running.Add(1)
 	e.working.Add(1)
 	e.notifyWork()
@@ -250,8 +264,14 @@ func (e *Executor) account(ctx context.Context, fn func(context.Context) ([]byte
 
 // Call runs op through the allowlist exactly as a request from the host would.
 // The disk request queue uses it, so a queued request has the same families,
-// guards and audit as a screen request.
-func (e *Executor) Call(ctx context.Context, op uint8, arg string) ([]byte, error) {
+// guards and audit as a screen request. A panic in a family handler becomes an
+// error here instead of taking the helper down.
+func (e *Executor) Call(ctx context.Context, op uint8, arg string) (out []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the operation panicked: %v", r)
+		}
+	}()
 	return e.run(ctx, op, arg)
 }
 

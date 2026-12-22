@@ -67,8 +67,6 @@ type shellCLI struct {
 	diskDir  string // disk put: the share on this machine
 	ns       string // disk put: the helper namespace folder
 	install  string // disk put: goui or plugin:<name>
-	queueOp  string // disk queue: the family
-	queueArg string // disk queue: the request JSON
 }
 
 // parseSize reads 6144, 6k, 6K, 1m.

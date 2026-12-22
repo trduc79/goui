@@ -73,7 +73,7 @@ func TestNoncesDoNotRepeat(t *testing.T) {
 	for _, kind := range []byte{KindChunk, KindManifest} {
 		for idx := uint32(0); idx < 5; idx++ {
 			for att := uint16(0); att < 5; att++ {
-				n := string(nonce(kind, dirOf(kind), idx, att))
+				n := string(nonce(Header{Kind: kind, Index: idx, Attempt: att}))
 				if seen[n] {
 					t.Fatalf("nonce repeated for %d/%d/%d", kind, idx, att)
 				}
@@ -81,8 +81,15 @@ func TestNoncesDoNotRepeat(t *testing.T) {
 			}
 		}
 	}
-	if string(nonce(KindAck, 1, 0, 0)) == string(nonce(KindChunk, 0, 0, 0)) {
+	if string(nonce(Header{Kind: KindAck})) == string(nonce(Header{Kind: KindChunk})) {
 		t.Error("ack and chunk nonces equal")
+	}
+	// A queue file's nonce comes from its file id, so a rewritten head never
+	// reuses one.
+	a := nonce(Header{Kind: KindRequest, XID: [8]byte{1}})
+	c := nonce(Header{Kind: KindRequest, XID: [8]byte{2}})
+	if string(a) == string(c) {
+		t.Error("two queue files share a nonce")
 	}
 }
 

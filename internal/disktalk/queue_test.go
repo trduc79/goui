@@ -1,9 +1,11 @@
 package disktalk
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -20,11 +22,13 @@ func TestQueueRunsEachRequestOnce(t *testing.T) {
 		return nil, nil
 	}
 	e := newE2E(t, OSFS{}, func(c *Config) { c.Queue, c.QueueExec = true, run })
-	if seq, err := Enqueue(e.share, e.ns, e.keys, 44, `{"query":"SELECT 1"}`); err != nil || seq != 1 {
-		t.Fatalf("enqueue: %d %v", seq, err)
+	s1, err := Enqueue(e.share, e.ns, e.keys, 44, `{"query":"SELECT 1"}`)
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
 	}
-	if seq, err := Enqueue(e.share, e.ns, e.keys, 45, `{"op":"status"}`); err != nil || seq != 2 {
-		t.Fatalf("enqueue 2: %d %v", seq, err)
+	s2, err := Enqueue(e.share, e.ns, e.keys, 45, `{"op":"status"}`)
+	if err != nil || s2 != s1+1 {
+		t.Fatalf("enqueue 2: %d %d %v", s1, s2, err)
 	}
 	e.h.pollQueue()
 	mu.Lock()
@@ -34,8 +38,8 @@ func TestQueueRunsEachRequestOnce(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("ran %q, want %q", got, want)
 	}
-	if last, epoch := e.h.QueueState(); last != 2 || epoch == "" {
-		t.Errorf("queue state %d %q", last, epoch)
+	if last, epoch := e.h.QueueState(); last != s2 || epoch == "" {
+		t.Errorf("queue state %d %q, want %d", last, epoch, s2)
 	}
 	// The same files again: nothing runs twice.
 	e.h.pollQueue()
@@ -68,14 +72,19 @@ func TestQueueSkipsABadRequest(t *testing.T) {
 			return nil, nil
 		}
 	})
+	if _, err := Enqueue(e.share, e.ns, e.keys, 46, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the first request (as a torn write would) and queue another.
 	in := join(e.share, e.ns, "in")
-	if err := os.MkdirAll(in, 0o700); err != nil {
+	files, _ := filepath.Glob(join(in, "r*.gdk"))
+	if len(files) != 1 {
+		t.Fatalf("request files: %v", files)
+	}
+	if err := os.WriteFile(files[0], []byte("not a sealed file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(join(in, RequestName(1)), []byte("not a sealed file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Enqueue(e.share, e.ns, e.keys, 46, `{}`); err != nil { // becomes seq 2
+	if _, err := Enqueue(e.share, e.ns, e.keys, 47, `{}`); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 6; i++ {
@@ -83,7 +92,34 @@ func TestQueueSkipsABadRequest(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(ran) != 1 || ran[0] != 46 {
-		t.Errorf("ran %v, want only the good request (46)", ran)
+	if len(ran) != 1 || ran[0] != 47 {
+		t.Errorf("ran %v, want only the good request (47)", ran)
+	}
+}
+
+// The head is rewritten (and resealed) on every enqueue, and each rewrite has
+// its own nonce: two heads never share one.
+func TestQueueNoncesAreUnique(t *testing.T) {
+	e := newE2E(t, OSFS{}, nil)
+	var got [][]byte
+	for i := 0; i < 3; i++ {
+		if _, err := Enqueue(e.share, e.ns, e.keys, 44, `{}`); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(join(e.share, e.ns, "in", QueueHeadName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, _, err := Open(e.keys.Queue(e.ns), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, prev := range got {
+			if prev[6] == b[6] && bytes.Equal(prev[6:14], b[6:14]) {
+				t.Errorf("two heads share a file id: % x and % x", prev[6:14], b[6:14])
+			}
+		}
+		_ = h
+		got = append(got, b)
 	}
 }

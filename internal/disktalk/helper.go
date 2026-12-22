@@ -224,7 +224,9 @@ type Helper struct {
 
 	queueLast  uint64 // the last queued request that ran
 	queueEpoch string // the host's queue epoch
-	badRequest int    // rounds an unreadable request was retried
+	queueLost  bool   // queue.json was missing at start
+	badSeq     uint64 // the request being retried
+	badCount   int    // rounds it could not be read
 }
 
 // NewHelper opens the state folder, loads unfinished transfers and returns a

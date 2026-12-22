@@ -110,10 +110,16 @@ goui remote disk queue -op sql -arg '{"host":"rpt","query":"SELECT ...","to":"di
 - Each request is sealed with a key from the link key, so only the link key holder can queue one,
   and it runs through the same executor: the same families, allowlists, guards and audit as a
   screen request.
-- Requests run in sequence, at most once: the helper keeps the last sequence number in
-  `disk\queue.json`, so a copied request file cannot run twice. `q.gdk` on the share is the
-  queue's head - keep it; deleting it makes the helper ignore new requests until its state is
-  removed.
+- Requests run in sequence, at most once in normal use: the helper saves the position in
+  `disk\queue.json` **before** it runs a request, so a crash does not run it twice, and a copied
+  request file cannot run again. If that local file is lost, the current generation runs again (a
+  local mishap, not something the host can cause), and the helper audits it.
+- `q.gdk` on the share is the queue's head - keep it; it also carries the generation's base (the
+  host's clock when it started), so restoring an old head cannot replay old requests. Deleting it
+  starts a new generation at seq = the clock, which the helper jumps to.
+- A request that fails is not retried (the error is in the helper's audit): queue it again.
+- `-arg` is the request JSON as the family's helper handler expects it; only the helper's checks
+  apply to it (the host does not plan it like `goui remote` does).
 - The reply is not sent back: a request that should bring data out uses `-to disk` (or exports a
   finished job), and the result arrives as a normal transfer (`goui disk ls`).
 - The queue runs while the session is locked too (that is the point of unattended work).

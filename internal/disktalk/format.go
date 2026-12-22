@@ -143,11 +143,19 @@ func (k Keys) Namespace(hostUser string) string {
 	return hex.EncodeToString(k.derive([]byte("ns"), []byte(hostUser))[:4])
 }
 
-func nonce(kind byte, dir byte, index uint32, attempt uint16) []byte {
+// nonce is unique per sealed file under one key. Most files are sealed once
+// per (kind, index, attempt), but a queue file is rewritten and resealed (the
+// head on every enqueue), so those take their nonce from the random file id in
+// the header instead - the same key must never seal two files with one nonce.
+func nonce(h Header) []byte {
+	if h.Kind == KindRequest {
+		sum := sha256.Sum256(h.XID[:])
+		return sum[:12]
+	}
 	n := make([]byte, 12)
-	n[0], n[1] = kind, dir
-	binary.LittleEndian.PutUint32(n[4:], index)
-	binary.LittleEndian.PutUint16(n[8:], attempt)
+	n[0], n[1] = h.Kind, dirOf(h.Kind)
+	binary.LittleEndian.PutUint32(n[4:], h.Index)
+	binary.LittleEndian.PutUint16(n[8:], h.Attempt)
 	return n
 }
 
@@ -177,7 +185,7 @@ func Seal(key []byte, h Header, payload []byte) ([]byte, error) {
 	h.Sealed = uint32(len(payload) + tagLen)
 	hb := h.bytes()
 	out := append([]byte(nil), hb...)
-	return g.Seal(out, nonce(h.Kind, dirOf(h.Kind), h.Index, h.Attempt), payload, hb), nil
+	return g.Seal(out, nonce(h), payload, hb), nil
 }
 
 // Open checks and decrypts a whole file. It returns ErrShort for a file that is
@@ -197,7 +205,7 @@ func Open(key []byte, file []byte) (Header, []byte, error) {
 	if err != nil {
 		return h, nil, err
 	}
-	pt, err := g.Open(nil, nonce(h.Kind, dirOf(h.Kind), h.Index, h.Attempt), file[headerLen:], file[:headerLen])
+	pt, err := g.Open(nil, nonce(h), file[headerLen:], file[:headerLen])
 	if err != nil {
 		return h, nil, ErrBad
 	}
