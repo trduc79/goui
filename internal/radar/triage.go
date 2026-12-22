@@ -180,16 +180,21 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 		if c.Tier == "watch" {
 			continue
 		}
-		due, dueOK := c.DueOnWith(now, loc, t.Calendar)
-		if !dueOK {
-			continue // a holiday or a day this promise is not for: no check (7.5)
-		}
 		kind := "at-risk"
 		grace := time.Duration(0)
 		if c.Grace != "" {
 			grace, _ = time.ParseDuration(c.Grace)
 		}
-		if !now.Before(due.Add(grace)) {
+		due, dueOK := c.DueOnWith(now, loc, t.Calendar)
+		if !dueOK {
+			// Not due today, but the promise for the required period may
+			// already be missed (a holiday or a non-matching day).
+			d, ok := c.dueForPeriod(c.requiredPeriod(now, loc), loc, t.Calendar)
+			if !ok || now.Before(d.Add(grace)) {
+				continue
+			}
+			kind = "missed"
+		} else if !now.Before(due.Add(grace)) {
 			kind = "missed"
 		}
 		if kind == "at-risk" && c.Tier != "critical" {

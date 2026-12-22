@@ -100,6 +100,7 @@ func TestCommitHolidays(t *testing.T) {
 	}
 	c := Commit{ID: "m", DS: "d", Every: "1M", BDay: 3, By: "09:00"}
 	dec3 := time.Date(2026, 12, 3, 12, 0, 0, 0, loc)
+	dec2 := time.Date(2026, 12, 2, 12, 0, 0, 0, loc)
 	dec4 := time.Date(2026, 12, 4, 12, 0, 0, 0, loc)
 	// 3 Dec 2026 is the 3rd business day of the month; it is a holiday in cal.
 	if !c.AppliesOn(dec3, nil) {
@@ -124,6 +125,21 @@ func TestCommitHolidays(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, loc)
 	if _, alerts := tg.Apply(TriagePacket{Run: "#a", At: now, Sig: "h1", Dataset: "d"}, now, loc); len(alerts) != 0 {
 		t.Errorf("a holiday should not alert: %+v", alerts)
+	}
+	// The day itself must be a business day: a holiday after the Nth one must
+	// not count as that Nth one.
+	c2 := Commit{ID: "m2", DS: "d", Every: "1M", BDay: 2, By: "09:00"}
+	if c2.AppliesOn(dec3, cal) {
+		t.Error("the holiday counted as business day 2")
+	}
+	if !c2.AppliesOn(dec2, cal) {
+		t.Error("2 Dec should be business day 2")
+	}
+	// A miss is still raised on a later day that does not match the promise.
+	tg2 := NewTriage(&Incidents{}, []Commit{{ID: "m", DS: "d", Every: "1M", BDay: 3, By: "09:00", Tier: "critical"}}, nil)
+	inc, alerts := tg2.Apply(TriagePacket{Run: "#b", At: time.Date(2026, 12, 4, 10, 0, 0, 0, loc), Sig: "h2", Dataset: "d"}, time.Date(2026, 12, 4, 10, 0, 0, 0, loc), loc)
+	if len(alerts) != 1 || alerts[0].Kind != "missed" || inc.Impact == 0 {
+		t.Errorf("the miss on a later day: %+v %+v", alerts, inc)
 	}
 }
 

@@ -135,7 +135,13 @@ func (c Commit) AppliesOn(day time.Time, cal *Holidays) bool {
 	case Cad1M:
 		if c.BDay > 0 {
 			if cal != nil {
+				if !cal.IsBusinessDay(day) {
+					return false
+				}
 				return cal.BusinessDayOfMonth(day) == c.BDay
+			}
+			if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+				return false
 			}
 			return businessDayOfMonth(day) == c.BDay
 		}
