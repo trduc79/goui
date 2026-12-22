@@ -119,13 +119,19 @@ func (c *Client) Status() (Status, error) {
 	return c.statusFrom(snap), nil
 }
 
-// Tabs lists the tab strip.
+// Tabs lists the tab strip with the authoritative selected state.
 func (c *Client) Tabs() ([]Tab, error) {
 	snap, err := c.snapshot()
 	if err != nil {
 		return nil, err
 	}
-	return parseTabs(snap.Elements), nil
+	tabs := parseTabs(snap.Elements)
+	for i := range tabs {
+		if c.UIA.HasPattern(snap.Token, tabs[i].index, uia.PatternSelectionItem) {
+			tabs[i].Selected = c.UIA.IsSelected(snap.Token, tabs[i].index)
+		}
+	}
+	return tabs, nil
 }
 
 // ActivateTab selects a tab by name (index is 1-based when > 0) and verifies it
@@ -185,12 +191,11 @@ func (c *Client) Navigate(url string) (Status, error) {
 	if idx < 0 {
 		return Status{}, errors.New("Edge address bar not found")
 	}
-	beforeURL, beforeTitle := "", ""
-	hasValue := c.UIA.HasPattern(snap.Token, idx, uia.PatternValue)
-	if hasValue {
-		beforeURL, _ = c.UIA.Value(snap.Token, idx)
+	before := c.statusFrom(snap)
+	if strings.EqualFold(strings.TrimSpace(before.URL), strings.TrimSpace(url)) {
+		return before, fmt.Errorf("already at %q; nothing to navigate", url)
 	}
-	beforeTitle = pageTitle(snap.Elements)
+	hasValue := c.UIA.HasPattern(snap.Token, idx, uia.PatternValue)
 
 	if err := c.focusElement(snap, idx); err != nil {
 		return Status{}, err
@@ -207,6 +212,7 @@ func (c *Client) Navigate(url string) (Status, error) {
 		return Status{}, err
 	}
 	target := strings.TrimSpace(url)
+	stableURL, stableCount := "", 0
 	deadline := time.Now().Add(5 * time.Second)
 	var st Status
 	for time.Now().Before(deadline) {
@@ -214,9 +220,27 @@ func (c *Client) Navigate(url string) (Status, error) {
 		if st, err = c.Status(); err != nil {
 			continue
 		}
-		if (st.PageTitle != "" && !strings.EqualFold(st.PageTitle, beforeTitle)) ||
-			(st.URL != "" && !strings.EqualFold(st.URL, target) && !strings.EqualFold(st.URL, beforeURL)) {
+		// A real change: the page or window title moved, or the omnibox left
+		// both the typed text and its previous value (a commit or redirect).
+		if (st.PageTitle != "" && !strings.EqualFold(st.PageTitle, before.PageTitle)) ||
+			(st.WindowTitle != "" && !strings.EqualFold(st.WindowTitle, before.WindowTitle)) ||
+			(st.URL != "" && !strings.EqualFold(st.URL, target) && !strings.EqualFold(st.URL, before.URL)) {
 			return st, nil
+		}
+		// The committed URL may be exactly what was typed (or the title may not
+		// change for an SPA): accept the typed URL once it stayed stable for
+		// about 1.5s after Enter. Focus was verified, so Enter went to the
+		// omnibox; this trades a false success on a broken Enter for not failing
+		// real same-title navigations.
+		if st.URL != "" && strings.EqualFold(st.URL, target) {
+			if strings.EqualFold(stableURL, st.URL) {
+				stableCount++
+			} else {
+				stableURL, stableCount = st.URL, 1
+			}
+			if stableCount >= 5 {
+				return st, nil
+			}
 		}
 	}
 	return st, fmt.Errorf("navigation to %q was not verified", url)
@@ -301,15 +325,20 @@ func (c *Client) AnswerDialog(values map[string]string, button string) (Status, 
 		}
 	}
 
-	time.Sleep(400 * time.Millisecond)
-	st, err := c.Status()
-	if err != nil {
-		return Status{}, err
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		time.Sleep(200 * time.Millisecond)
+		st, err := c.Status()
+		if err != nil {
+			return Status{}, err
+		}
+		if button == "" || st.Dialog == nil {
+			return st, nil
+		}
+		if time.Now().After(deadline) {
+			return st, fmt.Errorf("a dialog is still open after pressing %q", button)
+		}
 	}
-	if button != "" && st.Dialog != nil {
-		return st, fmt.Errorf("a dialog is still open after pressing %q", button)
-	}
-	return st, nil
 }
 
 func securityError(d *Dialog) error {
@@ -337,7 +366,13 @@ func (c *Client) toggleCheckbox(snap uia.Snapshot, f Field, value string) error 
 	if err := c.UIA.Toggle(snap.Token, f.index); err != nil {
 		return fmt.Errorf("toggle checkbox %q: %w", f.Name, err)
 	}
-	return nil
+	for i := 0; i < 10; i++ {
+		time.Sleep(50 * time.Millisecond)
+		if state, err := c.UIA.ToggleState(snap.Token, f.index); err == nil && state == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("checkbox %q did not reach the requested state", f.Name)
 }
 
 func findField(d *Dialog, name string) (Field, error) {

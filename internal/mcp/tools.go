@@ -909,7 +909,7 @@ func tools(e *automation.Engine) []tool {
 				"Credential/certificate prompts are refused, never answered, and returned for the user. Field values are typed into the app but never logged.",
 			InputSchema: schema(map[string]any{
 				"hwnd":   desc(pAnyID, "Optional Edge window handle."),
-				"fields": map[string]any{"type": "object", "additionalProperties": pStr, "description": "Field name (substring) -> value."},
+				"fields": map[string]any{"type": "object", "additionalProperties": pStr, "description": "Field name (exact or unique substring) -> value."},
 				"button": desc(pStr, "Button name to press."),
 			}),
 			run: func(a args) (any, error) {

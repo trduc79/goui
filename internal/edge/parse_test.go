@@ -185,3 +185,51 @@ func TestFieldAndButtonMatching(t *testing.T) {
 		t.Fatal("empty button name accepted")
 	}
 }
+
+func TestParseDialogSecurityFromFieldsOnly(t *testing.T) {
+	// A credential prompt whose title/text give nothing away: the field names
+	// must still make it a security prompt.
+	d := parseDialog([]uia.Element{
+		{Type: "window", Name: "Edge"},
+		{Type: "group", Name: "example.com", ClassName: "dialog"},
+		{Type: "edit", Name: "User name"},
+		{Type: "edit", Name: "Password"},
+		{Type: "button", Name: "OK"},
+	})
+	if d == nil || !d.Security {
+		t.Fatalf("dialog = %+v", d)
+	}
+}
+
+func TestRectWithin(t *testing.T) {
+	outer := uia.Rect{X: 100, Y: 100, Width: 200, Height: 100}
+	tests := []struct {
+		inner uia.Rect
+		want  bool
+	}{
+		{uia.Rect{X: 110, Y: 110, Width: 20, Height: 20}, true},
+		{uia.Rect{X: 100, Y: 100, Width: 200, Height: 100}, true}, // exact edges
+		{uia.Rect{X: 90, Y: 110, Width: 20, Height: 20}, false},   // left
+		{uia.Rect{X: 310, Y: 110, Width: 20, Height: 20}, false},  // right beyond
+		{uia.Rect{X: 110, Y: 210, Width: 20, Height: 20}, false},  // bottom beyond
+		{uia.Rect{}, true}, // unknown geometry never proves outside
+	}
+	for _, tt := range tests {
+		if got := rectWithin(tt.inner, outer); got != tt.want {
+			t.Errorf("rectWithin(%+v, %+v) = %v, want %v", tt.inner, outer, got, tt.want)
+		}
+	}
+	if !rectWithin(uia.Rect{X: 1000, Y: 1000, Width: 10, Height: 10}, uia.Rect{}) {
+		t.Error("zero outer rect must not prove an element outside")
+	}
+}
+
+func TestFindTabAmbiguity(t *testing.T) {
+	tabs := []Tab{{Name: "Mail - Inbox"}, {Name: "Mail - Sent"}}
+	if _, err := findTab(tabs, "mail", 0); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("err = %v", err)
+	}
+	if tab, err := findTab(tabs, "Mail - Sent", 0); err != nil || tab.Name != "Mail - Sent" {
+		t.Fatalf("exact = %+v, %v", tab, err)
+	}
+}
