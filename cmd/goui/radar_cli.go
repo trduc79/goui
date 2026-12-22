@@ -30,9 +30,19 @@ func cmdRadarClient(args []string) error {
 			return errors.New("usage: goui radar config export|import <name> [-token <token>] -file <path> [-reason <reason>]")
 		}
 		action, name, rest = rest[0], rest[1], rest[2:]
+	case "incident":
+		if len(rest) == 0 {
+			return errors.New("usage: goui radar incident list|ack|note|resolve [-token <token>] [incident-id]")
+		}
+		action, rest = rest[0], rest[1:]
+		switch action {
+		case "list", "ack", "note", "resolve":
+		default:
+			return fmt.Errorf("radar incident: unknown action %q (list, ack, note, resolve)", action)
+		}
 	case "find", "eta":
 	default:
-		return fmt.Errorf("radar: unknown command %q (serve, find, eta, map, config)", cmd)
+		return fmt.Errorf("radar: unknown command %q (serve, find, eta, map, config, incident)", cmd)
 	}
 	fs := flag.NewFlagSet("radar "+cmd, flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8788", "localhost Radar hub address")
@@ -42,6 +52,9 @@ func cmdRadarClient(args []string) error {
 	due := fs.String("due", "", "ETA deadline (RFC3339)")
 	depth := fs.Int("depth", 3, "maximum lineage depth")
 	at := fs.String("at", "", "lineage time (RFC3339)")
+	day := fs.String("day", "", "incident list day (YYYY-MM-DD)")
+	text := fs.String("text", "", "incident note")
+	jira := fs.String("jira", "", "Jira key when resolving an incident")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -102,9 +115,37 @@ func cmdRadarClient(args []string) error {
 			return fmt.Errorf("radar config: unknown name %q", name)
 		}
 		path = "/api/radar/config/" + name
+	case "incident":
+		if action == "list" {
+			if len(pos) != 0 {
+				return errors.New("radar incident list: no incident id is accepted")
+			}
+			if *day != "" {
+				if _, err := time.Parse("2006-01-02", *day); err != nil {
+					return fmt.Errorf("radar incident list: invalid -day: %w", err)
+				}
+				query.Set("day", *day)
+			}
+			path = "/api/radar/incidents"
+		} else {
+			if len(pos) != 1 || pos[0] == "" {
+				return errors.New("radar incident: exactly one incident id is required")
+			}
+			if action == "note" && strings.TrimSpace(*text) == "" {
+				return errors.New("radar incident note: -text is required")
+			}
+			path = "/api/radar/incidents/" + url.PathEscape(pos[0]) + "/" + action
+		}
 	}
 	method := http.MethodGet
 	var body io.Reader
+	if cmd == "incident" && action != "list" {
+		payload, err := json.Marshal(map[string]string{"text": *text, "jira": *jira})
+		if err != nil {
+			return err
+		}
+		method, body = http.MethodPost, bytes.NewReader(payload)
+	}
 	if cmd == "config" && action == "import" {
 		if strings.TrimSpace(*reason) == "" {
 			return errors.New("radar config import: -reason is required")

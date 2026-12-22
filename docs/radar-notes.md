@@ -230,7 +230,10 @@ pending proposal, and token/address rejection. Read-only MCP tools still use
 
 `goui radar find|eta|map up|down` queries the localhost hub; `goui radar
 config export|import <name> -file <path>` reads or changes a named
-configuration there. These commands require `-token` (and accept `-addr`);
+configuration there. `goui radar incident list [-day YYYY-MM-DD]` lists
+incidents; `incident ack|note|resolve <id>` writes a transition through the
+hub (`note` requires `-text`; resolve accepts `-text` and `-jira`).
+These commands require `-token` (and accept `-addr`);
 config imports also require `-reason`. The hub, not the CLI, validates and
 audits the change. The client refuses non-loopback addresses, bounds responses
 to 1 MiB, and surfaces HTTP and audit errors. The top-level `goui radar`

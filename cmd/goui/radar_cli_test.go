@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"goui/internal/radar"
 )
@@ -91,5 +92,56 @@ func TestRadarCommandIsDispatched(t *testing.T) {
 	err := run()
 	if err == nil || !strings.Contains(err.Error(), "radar: unknown command") {
 		t.Fatalf("radar dispatch: %v", err)
+	}
+}
+
+func TestRadarCLIIncidentUsesHubWriter(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Now().UTC()
+	st, err := radar.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc := radar.Incident{ID: "cli-incident", Day: at.Format("2006-01-02"), State: radar.IncOpen, First: at, Last: at}
+	if _, err := radar.SaveIncident(st, at, inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	api, err := radar.NewAPI(dir, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	for _, args := range [][]string{
+		{"incident", "list", "-addr", addr, "-token", "tok", "-day", inc.Day},
+		{"incident", "ack", "-addr", addr, "-token", "tok", inc.ID},
+		{"incident", "note", "-addr", addr, "-token", "tok", "-text", "investigating", inc.ID},
+		{"incident", "resolve", "-addr", addr, "-token", "tok", "-text", "fixed", "-jira", "OPS-1", inc.ID},
+	} {
+		if err := cmdRadarClient(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	incidents, err := radar.LoadIncidents(api.Store())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := incidents.Get(inc.ID)
+	if !ok || got.State != radar.IncResolved || got.Jira != "OPS-1" || len(got.Notes) != 3 {
+		t.Fatalf("incident after CLI writes = %+v, exists = %v", got, ok)
+	}
+	for _, args := range [][]string{
+		{"incident", "note", "-addr", addr, "-token", "tok", inc.ID},
+		{"incident", "ack", "-addr", addr, "-token", "bad", inc.ID},
+		{"incident", "list", "-addr", addr, "-token", "tok", "-day", "2026-99-01"},
+	} {
+		if err := cmdRadarClient(args); err == nil {
+			t.Fatalf("invalid request accepted: %v", args)
+		}
 	}
 }

@@ -34,7 +34,7 @@ var radarJS []byte
 // the CLI and the MCP tools use.
 func cmdRadar(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui radar serve|find|eta|map|config ...")
+		return errors.New("usage: goui radar serve|find|eta|map|config|incident ...")
 	}
 	if args[0] != "serve" {
 		return cmdRadarClient(args)
