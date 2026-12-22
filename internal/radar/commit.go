@@ -115,9 +115,8 @@ func minuteOnlyOK(s string) bool {
 	return len(s) == 3 && s[0] == ':' && s[1] >= '0' && s[1] <= '5' && s[2] >= '0' && s[2] <= '9'
 }
 
-// Applies says whether the promise is for that day: its date range, its
-// weekdays, and its business or calendar day.
-func (c Commit) Applies(day time.Time) bool {
+// AppliesOn is Applies with a business calendar (nil: weekends only).
+func (c Commit) AppliesOn(day time.Time, cal *Holidays) bool {
 	d := day.Format("2006-01-02")
 	if c.From != "" && d < c.From {
 		return false
@@ -135,6 +134,9 @@ func (c Commit) Applies(day time.Time) bool {
 		}
 	case Cad1M:
 		if c.BDay > 0 {
+			if cal != nil {
+				return cal.BusinessDayOfMonth(day) == c.BDay
+			}
 			return businessDayOfMonth(day) == c.BDay
 		}
 		if c.Day > 0 {
@@ -145,12 +147,15 @@ func (c Commit) Applies(day time.Time) bool {
 	return true
 }
 
-// DueOn is the due time on a day, or false when the promise is not for it.
-func (c Commit) DueOn(day time.Time, loc *time.Location) (time.Time, bool) {
+// Applies says whether the promise is for that day.
+func (c Commit) Applies(day time.Time) bool { return c.AppliesOn(day, nil) }
+
+// DueOnWith is DueOn with a business calendar.
+func (c Commit) DueOnWith(day time.Time, loc *time.Location, cal *Holidays) (time.Time, bool) {
 	if loc == nil {
 		loc = time.UTC
 	}
-	if !c.Applies(day.In(loc)) {
+	if !c.AppliesOn(day.In(loc), cal) {
 		return time.Time{}, false
 	}
 	by := c.By
@@ -161,6 +166,11 @@ func (c Commit) DueOn(day time.Time, loc *time.Location) (time.Time, bool) {
 		by = "00" + by
 	}
 	return onClock(day.In(loc), by, loc), true
+}
+
+// DueOn is the due time on a day, or false when the promise is not for it.
+func (c Commit) DueOn(day time.Time, loc *time.Location) (time.Time, bool) {
+	return c.DueOnWith(day, loc, nil)
 }
 
 // minute is the minute past the hour a commitment is due at.
@@ -209,7 +219,7 @@ func (c Commit) requiredPeriod(now time.Time, loc *time.Location) string {
 
 // dueForPeriod is when the required period is promised: the first applicable
 // day at or after the period's day (for D-1, the day after the period).
-func (c Commit) dueForPeriod(req string, loc *time.Location) (time.Time, bool) {
+func (c Commit) dueForPeriod(req string, loc *time.Location, cal *Holidays) (time.Time, bool) {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -256,7 +266,7 @@ func (c Commit) dueForPeriod(req string, loc *time.Location) (time.Time, bool) {
 		}
 	}
 	for i := 0; i < 40; i++ { // the first applicable day (weekends, bday)
-		if due, ok := c.DueOn(day, loc); ok {
+		if due, ok := c.DueOnWith(day, loc, cal); ok {
 			return due, true
 		}
 		day = day.AddDate(0, 0, 1)
@@ -286,9 +296,8 @@ func arrivedAfter(st DatasetState, due time.Time, loc *time.Location) bool {
 	return ok && at.After(due)
 }
 
-// Check says how the promise stands at now, given the dataset's state:
-// "" (nothing to say yet), met, met-late, at-risk or missed.
-func (c Commit) Check(now time.Time, st DatasetState, loc *time.Location) string {
+// CheckWith is Check with a business calendar.
+func (c Commit) CheckWith(now time.Time, st DatasetState, loc *time.Location, cal *Holidays) string {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -316,12 +325,12 @@ func (c Commit) Check(now time.Time, st DatasetState, loc *time.Location) string
 
 	req := c.requiredPeriod(now, loc)
 	if st.State == "fresh" && st.Last != "" && st.Last >= req {
-		if due, ok := c.dueForPeriod(req, loc); ok && arrivedAfter(st, due, loc) {
+		if due, ok := c.dueForPeriod(req, loc, cal); ok && arrivedAfter(st, due, loc) {
 			return "met-late"
 		}
 		return "met"
 	}
-	due, hasDue := c.dueForPeriod(req, loc)
+	due, hasDue := c.dueForPeriod(req, loc, cal)
 	switch {
 	case hasDue && !now.Before(due.Add(grace)):
 		return "missed"
@@ -331,4 +340,10 @@ func (c Commit) Check(now time.Time, st DatasetState, loc *time.Location) string
 		return "" // waiting: nothing is wrong yet
 	}
 	return "at-risk"
+}
+
+// Check says how the promise stands at now, given the dataset's state:
+// "" (nothing to say yet), met, met-late, at-risk or missed.
+func (c Commit) Check(now time.Time, st DatasetState, loc *time.Location) string {
+	return c.CheckWith(now, st, loc, nil)
 }

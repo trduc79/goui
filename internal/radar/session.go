@@ -19,6 +19,7 @@ type Session struct {
 	Timing      *Timing
 	Overrides   *Overrides
 	Commitments []Commit
+	Holidays    *Holidays
 	store       *Store
 }
 
@@ -52,7 +53,14 @@ func OpenSession(dir string) (*Session, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return &Session{Graph: g, Timing: tm, Overrides: ov, Commitments: cf.Commitments, store: st}, nil
+	hol := &Holidays{}
+	if err := LoadConfig(filepath.Join(dir, "config", "holidays.json"), hol); err != nil {
+		return nil, err
+	}
+	if err := hol.Prepare(); err != nil {
+		return nil, err
+	}
+	return &Session{Graph: g, Timing: tm, Overrides: ov, Commitments: cf.Commitments, Holidays: hol, store: st}, nil
 }
 
 // Find searches the nodes by key or display name, case-insensitively.

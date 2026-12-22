@@ -440,6 +440,7 @@ func (a *API) triage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	tg.Calendar = sess.Holidays
 	now := time.Now()
 	inc, alerts := tg.Apply(p, now, time.UTC)
 	if _, err := SaveIncident(a.store, now, inc); err != nil {

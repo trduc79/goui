@@ -49,6 +49,7 @@ type Triage struct {
 	Incidents   *Incidents
 	Commitments []Commit
 	Graph       *Graph
+	Calendar    *Holidays
 	raised      map[string]bool
 	impacted    map[string]map[string]float64 // incident -> commitment id -> weight
 }
@@ -179,12 +180,16 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 		if c.Tier == "watch" {
 			continue
 		}
+		due, dueOK := c.DueOnWith(now, loc, t.Calendar)
+		if !dueOK {
+			continue // a holiday or a day this promise is not for: no check (7.5)
+		}
 		kind := "at-risk"
 		grace := time.Duration(0)
 		if c.Grace != "" {
 			grace, _ = time.ParseDuration(c.Grace)
 		}
-		if due, ok := c.DueOn(now, loc); ok && !now.Before(due.Add(grace)) {
+		if !now.Before(due.Add(grace)) {
 			kind = "missed"
 		}
 		if kind == "at-risk" && c.Tier != "critical" {

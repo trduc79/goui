@@ -92,6 +92,41 @@ func TestCommitPeriod(t *testing.T) {
 	}
 }
 
+func TestCommitHolidays(t *testing.T) {
+	loc := time.UTC
+	cal := &Holidays{Days: []string{"2026-12-03"}}
+	if err := cal.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	c := Commit{ID: "m", DS: "d", Every: "1M", BDay: 3, By: "09:00"}
+	dec3 := time.Date(2026, 12, 3, 12, 0, 0, 0, loc)
+	dec4 := time.Date(2026, 12, 4, 12, 0, 0, 0, loc)
+	// 3 Dec 2026 is the 3rd business day of the month; it is a holiday in cal.
+	if !c.AppliesOn(dec3, nil) {
+		t.Error("3 Dec should be business day 3 without a calendar")
+	}
+	if c.AppliesOn(dec3, cal) {
+		t.Error("3 Dec is a holiday")
+	}
+	if !c.AppliesOn(dec4, cal) {
+		t.Error("4 Dec should be business day 3 with the holiday")
+	}
+	// The due time shifts with the calendar.
+	if _, ok := c.DueOnWith(dec3, loc, cal); ok {
+		t.Error("a holiday is due")
+	}
+	if due, ok := c.DueOnWith(dec4, loc, cal); !ok || due.Hour() != 9 {
+		t.Errorf("4 Dec due = %v %v", due, ok)
+	}
+	// The triage loop uses its calendar for the at-risk/missed decision.
+	tg := NewTriage(&Incidents{}, []Commit{{ID: "m", DS: "d", Every: "1M", BDay: 3, By: "09:00", Tier: "critical"}}, nil)
+	tg.Calendar = cal
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, loc)
+	if _, alerts := tg.Apply(TriagePacket{Run: "#a", At: now, Sig: "h1", Dataset: "d"}, now, loc); len(alerts) != 0 {
+		t.Errorf("a holiday should not alert: %+v", alerts)
+	}
+}
+
 func TestCommitCheck(t *testing.T) {
 	loc := time.UTC
 	c := Commit{ID: "x", DS: "d", Every: "1d", By: "06:30", Grace: "10m"}
@@ -128,7 +163,7 @@ func TestCommitHourlyAndFiveMinutes(t *testing.T) {
 	loc := time.UTC
 	h := Commit{ID: "h", DS: "d", Every: "1h", By: ":20"}
 	now := time.Date(2026, 12, 21, 5, 25, 0, 0, loc)
-	due, ok := h.dueForPeriod(h.requiredPeriod(now, loc), loc)
+	due, ok := h.dueForPeriod(h.requiredPeriod(now, loc), loc, nil)
 	if !ok || due.Hour() != 5 || due.Minute() != 20 {
 		t.Errorf("hourly due = %v %v", due, ok)
 	}
