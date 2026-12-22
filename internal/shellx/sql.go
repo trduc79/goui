@@ -476,6 +476,11 @@ func CheckSQLRequest(req shellreq.SQLReq) error {
 	if req.To != "" && req.To != shellreq.ToDisk {
 		return fmt.Errorf("sql: to must be %q", shellreq.ToDisk)
 	}
+	if req.FileRef != "" {
+		// The query is on the remote: the helper resolves it and checks the
+		// text it gets, which knows the guard.
+		return nil
+	}
 	_, err := ValidateSelect(req.Query)
 	return err
 }

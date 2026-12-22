@@ -276,7 +276,7 @@ func TestResolveUploadRef(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "upload.json"), meta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"@0102","raw":false}`)
+	out, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"file_ref":"0102","raw":false}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,11 +284,42 @@ func TestResolveUploadRef(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &m); err != nil || m["script"] != "Get-Date" {
 		t.Errorf("script = %v (%v)", m["script"], err)
 	}
-	if out, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"1+1"}`); err != nil || !strings.Contains(out, "1+1") {
+	if _, still := m["file_ref"]; still {
+		t.Error("file_ref was not cleared")
+	}
+	// A script that looks like a reference but is not marked as one stays.
+	if out, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"@0102"}`); err != nil || !strings.Contains(out, "@0102") {
 		t.Errorf("a plain script changed: %s %v", out, err)
 	}
-	if _, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"@ffff"}`); err == nil {
+	if _, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"file_ref":"ffff"}`); err == nil {
 		t.Error("an unknown upload was accepted")
+	}
+	// The stream form resolves too.
+	if out, err := resolveUploadRef(root, rdpbridge.ExecPSStream, `{"file_ref":"0102"}`); err != nil || !strings.Contains(out, "Get-Date") {
+		t.Errorf("stream: %s %v", out, err)
+	}
+}
+
+// -f @<hex> goes as a reference (and the SQL guard does not refuse it first);
+// -f @name still reads the file here.
+func TestPlanUploadFile(t *testing.T) {
+	dir := t.TempDir()
+	local := filepath.Join(dir, "@myfile.ps1")
+	if err := os.WriteFile(local, []byte(`"hi from the file"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call, err := planShellCall("ps", nil, shellCLI{file: local})
+	if err != nil || !strings.Contains(call.arg, "hi from the file") {
+		t.Errorf("a host file named @myfile.ps1: %s %v", call.arg, err)
+	}
+	call, err = planShellCall("ps", nil, shellCLI{file: "@0102"})
+	if err != nil || !strings.Contains(call.arg, `"file_ref":"0102"`) {
+		t.Errorf("an upload reference: %s %v", call.arg, err)
+	}
+	// The SQL guard would refuse "@0102" as a query, but a reference skips it.
+	call, err = planShellCall("sql", nil, shellCLI{file: "@0102"})
+	if err != nil || !strings.Contains(call.arg, `"file_ref":"0102"`) {
+		t.Errorf("sql upload reference: %s %v", call.arg, err)
 	}
 }
 

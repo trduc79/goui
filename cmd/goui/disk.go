@@ -848,9 +848,20 @@ func uploadRoot() string {
 	return filepath.Join(dir, "disk", "uploads")
 }
 
-// resolveUploadRef replaces a "@<uid>" query (sql) or script (ps) with the
-// content of a verified upload on this machine. Only the upload area is read,
-// and only a file that still matches its recorded sha256.
+// isUploadRef reports whether -f names an upload on the remote ("@<hex>", at
+// least 4 digits) rather than a file here.
+func isUploadRef(s string) bool {
+	if !strings.HasPrefix(s, "@") {
+		return false
+	}
+	ref := strings.ToLower(strings.TrimPrefix(s, "@"))
+	return len(ref) >= 4 && strings.Trim(ref, "0123456789abcdef") == ""
+}
+
+// resolveUploadRef replaces a file_ref (sql or ps) with the content of a
+// verified upload on this machine. Only the upload area is read, and only bytes
+// that still match the recorded sha256. A script or query that merely starts
+// with "@" is not a reference: the host marks a real one in file_ref.
 func resolveUploadRef(root string, op uint8, arg string) (string, error) {
 	var req map[string]json.RawMessage
 	if json.Unmarshal([]byte(arg), &req) != nil {
@@ -860,24 +871,16 @@ func resolveUploadRef(root string, op uint8, arg string) (string, error) {
 	switch op {
 	case rdpbridge.ExecSQL:
 		field = "query"
-	case rdpbridge.ExecPS:
+	case rdpbridge.ExecPS, rdpbridge.ExecPSStream:
 		field = "script"
 	default:
 		return arg, nil
 	}
-	var text string
-	if json.Unmarshal(req[field], &text) != nil || !strings.HasPrefix(text, "@") {
+	var ref string
+	if json.Unmarshal(req["file_ref"], &ref) != nil || ref == "" {
 		return arg, nil
 	}
-	ref := strings.ToLower(strings.TrimPrefix(text, "@"))
-	if len(ref) < 4 || strings.Trim(ref, "0123456789abcdef") != "" {
-		return arg, nil // not an upload id: maybe a real file name
-	}
-	p, err := disktalk.StagedUpload(root, ref)
-	if err != nil {
-		return "", err
-	}
-	b, err := os.ReadFile(p)
+	b, err := disktalk.StagedUpload(root, ref)
 	if err != nil {
 		return "", err
 	}
@@ -885,6 +888,7 @@ func resolveUploadRef(root string, op uint8, arg string) (string, error) {
 		return "", fmt.Errorf("@%s is not UTF-8 text", ref)
 	}
 	req[field], _ = json.Marshal(string(b))
+	delete(req, "file_ref")
 	out, err := json.Marshal(req)
 	return string(out), err
 }

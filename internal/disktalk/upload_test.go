@@ -86,8 +86,8 @@ func TestStagedUpload(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "upload.json"), meta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := StagedUpload(root, uid); err != nil || p != filepath.Join(dir, "q.sql") {
-		t.Errorf("%q %v", p, err)
+	if b, err := StagedUpload(root, uid); err != nil || string(b) != "SELECT 1" {
+		t.Errorf("%q %v", b, err)
 	}
 	if _, err := StagedUpload(root, "0102"); err != nil {
 		t.Errorf("a prefix: %v", err)

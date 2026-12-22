@@ -74,6 +74,9 @@ type PSReq struct {
 	Hash   string            `json:"hash,omitempty"` // ScriptHash of a script the helper kept; with no Script
 	Keep   bool              `json:"keep,omitempty"` // keep Script in the helper's memory under its hash
 	Params map[string]string `json:"params,omitempty"`
+	// FileRef is an upload on the remote (its uid, or a prefix) instead of a
+	// Script: the helper reads the staged file. Only with -disk-update.
+	FileRef string `json:"file_ref,omitempty"`
 	Opts
 }
 
@@ -99,6 +102,9 @@ type SQLReq struct {
 	Query   string   `json:"query"`
 	Params  []string `json:"params,omitempty"`
 	Timeout int      `json:"timeout,omitempty"`
+	// FileRef is an upload on the remote (its uid, or a prefix) instead of a
+	// Query: the helper reads the staged file. Only with -disk-update.
+	FileRef string `json:"file_ref,omitempty"`
 	Opts
 }
 

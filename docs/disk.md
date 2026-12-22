@@ -103,8 +103,9 @@ goui remote disk put data.zip                          only stage the file on th
   place and restarts the helper; a plugin exe is replaced the same way (the old one kept as
   `.old`) and takes effect when the plugin restarts.
 - `sql -f @<uid>` and `ps -f @<uid>` use a staged upload as the query or script (a unique prefix
-  of its id is enough, at least 4 hex digits). The helper reads the file, so nothing of it crosses
-  the link; only a verified upload (its sha256 still matches) is accepted.
+  of its id is enough, at least 4 hex digits; `-f` is what marks it, so a script that merely starts
+  with `@deadbeef` still runs as written). The helper reads the file, so nothing of it crosses the
+  link; only a verified upload (its sha256 still matches) is accepted.
 - Both steps are audited on the helper (`disk.upload`, `disk.install`).
 
 ### Running requests with no session open (queue)

@@ -288,6 +288,11 @@ func registerShellOps(exec *rdpbridge.Executor) {
 		// above stays the default for every normal ps call.
 		exec.RegisterStream(rdpbridge.ExecPSStream, func(ctx context.Context, arg string, stdin <-chan string) ([]byte, error) {
 			rdpbridge.Logf("op ps-stream: started")
+			if a, err := resolveUploadRef(uploadRoot(), rdpbridge.ExecPSStream, arg); err != nil {
+				return nil, err
+			} else {
+				arg = a
+			}
 			res, err := shellSvc.PSStream(ctx, arg, stdin)
 			if err != nil {
 				rdpbridge.Logf("op ps-stream: failed")
