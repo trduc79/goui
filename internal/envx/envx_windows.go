@@ -4,6 +4,7 @@ package envx
 
 import (
 	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -14,6 +15,9 @@ const (
 	keyRead          = 0x20019
 	regSZ            = 1
 	regExpandSZ      = 2
+
+	userEnvKey    = `Environment`
+	machineEnvKey = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
 )
 
 var (
@@ -27,48 +31,102 @@ var (
 // the user environment first (it overrides the machine one), then the machine
 // environment. This is what a process started before setx does not see.
 func lookupPlatform(name string) (string, Source, bool) {
-	if v, ok := registryValue(hkeyCurrentUser, `Environment`, name); ok {
+	if v, expand, ok := registryValue(hkeyCurrentUser, userEnvKey, name); ok && v != "" {
+		if expand {
+			v = expandPercent(v, 0)
+		}
 		return v, SourceUser, true
 	}
-	if v, ok := registryValue(hkeyLocalMachine, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, name); ok {
+	if v, expand, ok := registryValue(hkeyLocalMachine, machineEnvKey, name); ok && v != "" {
+		if expand {
+			v = expandPercent(v, 0)
+		}
 		return v, SourceMachine, true
 	}
 	return "", SourceMissing, false
 }
 
-// registryValue reads one value read-only. ok is false when the key or value
-// does not exist (or cannot be read).
-func registryValue(root uintptr, subkey, name string) (string, bool) {
+// expandPercent expands %NAME% like Windows does, but resolves NAME through
+// the same layers (process, .env, user, machine) instead of the stale process
+// environment only. depth stops a self-referencing value.
+func expandPercent(v string, depth int) string {
+	if depth > 8 {
+		return v
+	}
+	for n := 0; n < 32; n++ { // a self-referencing value must terminate
+		i := strings.IndexByte(v, '%')
+		if i < 0 {
+			break
+		}
+		j := strings.IndexByte(v[i+1:], '%')
+		if j < 0 {
+			break
+		}
+		name := v[i+1 : i+1+j]
+		if name == "" {
+			break
+		}
+		val, ok := resolveRaw(name, depth)
+		if !ok {
+			break // leave an unknown %NAME% as Windows does
+		}
+		v = v[:i] + val + v[i+j+2:]
+	}
+	return v
+}
+
+// resolveRaw looks name up without expanding registry values.
+func resolveRaw(name string, depth int) (string, bool) {
+	if v, ok := os.LookupEnv(name); ok && v != "" {
+		return v, true
+	}
+	if v, ok := dotEnvValue(name); ok {
+		return v, true
+	}
+	if v, expand, ok := registryValue(hkeyCurrentUser, userEnvKey, name); ok && v != "" {
+		if expand {
+			v = expandPercent(v, depth+1)
+		}
+		return v, true
+	}
+	if v, expand, ok := registryValue(hkeyLocalMachine, machineEnvKey, name); ok && v != "" {
+		if expand {
+			v = expandPercent(v, depth+1)
+		}
+		return v, true
+	}
+	return "", false
+}
+
+// registryValue reads one value read-only. expand says it is REG_EXPAND_SZ.
+// ok is false when the key or value does not exist (or cannot be read).
+func registryValue(root uintptr, subkey, name string) (value string, expand, ok bool) {
 	sk, err := syscall.UTF16FromString(subkey)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	var h uintptr
 	if r, _, _ := procRegOpenKeyExW.Call(root, uintptr(unsafe.Pointer(&sk[0])), 0, keyRead, uintptr(unsafe.Pointer(&h))); r != 0 {
-		return "", false
+		return "", false, false
 	}
 	defer procRegCloseKey.Call(h)
 
 	vn, err := syscall.UTF16FromString(name)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	var typ, size uint32
 	if r, _, _ := procRegQueryValueExW.Call(h, uintptr(unsafe.Pointer(&vn[0])), 0,
 		uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&size))); r != 0 {
-		return "", false
+		return "", false, false
 	}
 	if size == 0 {
-		return "", true
+		return "", false, true
 	}
 	buf := make([]uint16, (size+1)/2)
 	if r, _, _ := procRegQueryValueExW.Call(h, uintptr(unsafe.Pointer(&vn[0])), 0,
 		uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); r != 0 {
-		return "", false
+		return "", false, false
 	}
-	v := syscall.UTF16ToString(buf)
-	if typ == regExpandSZ {
-		v = os.ExpandEnv(v)
-	}
-	return v, true
+	return syscall.UTF16ToString(buf), typ == regExpandSZ, true
 }

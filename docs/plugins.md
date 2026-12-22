@@ -56,9 +56,11 @@ its hub is running, and which opt-ins are on.
 Environment values (`GOUI_EDGEAI`, `EDGEAI_STATE_DIR`, `GOUI_PLUGIN_BLOCKLIST`,
 ...) are read again on every call, from the process environment, the `.env` next
 to `goui.exe`, and the Windows user/machine environment. A value set after the
-helper started is therefore picked up without a restart. Manifest files and
-helper flags (`-plugin-allow`, `-plugin-exe`, ...) are read at start: restart the
-helper (billboard **Restart**) after changing them.
+helper started is therefore picked up without a restart. Manifest files are
+re-read when they change (path, size or modification time), so a new or edited
+JSON file is picked up on the next plugin call. Helper flags (`-plugin-allow`,
+`-plugin-exe`, ...) are read at start: restart the helper (billboard
+**Restart**) after changing them.
 
 ## The built-in `edge` plugin
 Program `edgeai.exe`, found through `GOUI_EDGEAI`, `$EXEDIR`, `$EXEDIR/bin`,

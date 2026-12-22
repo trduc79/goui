@@ -64,8 +64,9 @@ var (
 	// or GOUI_EDGEAI_PROFILE); a call that names a profile overrides it.
 	pluginProfile = map[string]string{}
 
-	pluginMu  sync.Mutex
-	pluginReg *plugin.Registry
+	pluginMu    sync.Mutex
+	pluginReg   *plugin.Registry
+	pluginStamp string
 
 	// shellSvc serves the shell operations (PowerShell, Azure CLI, context) when the
 	// helper was started with -shell; nil leaves those operations unregistered.
@@ -73,13 +74,16 @@ var (
 )
 
 // registry returns the plugin manifests: the built-in ones and the *.json
-// files in plugins folders next to goui.exe and in ~/goui/plugins. It is loaded
-// once, and again after reloadRegistry.
+// files in plugins folders next to goui.exe and in ~/goui/plugins. A changed
+// set of files is re-read on the next call, so adding or editing a manifest
+// needs no restart.
 func registry() *plugin.Registry {
 	pluginMu.Lock()
 	defer pluginMu.Unlock()
-	if pluginReg == nil {
+	stamp := dirsStamp(plugin.DefaultDirs()...)
+	if pluginReg == nil || stamp != pluginStamp {
 		pluginReg = loadPluginRegistry()
+		pluginStamp = stamp
 	}
 	return pluginReg
 }
@@ -94,24 +98,20 @@ func loadPluginRegistry() *plugin.Registry {
 	return reg
 }
 
-// reloadRegistry re-reads the manifests so a new or edited JSON file in a
-// plugins folder is picked up without restarting the hub. It reports whether
-// the set of plugin names or their sources changed.
-func reloadRegistry() bool {
-	pluginMu.Lock()
-	defer pluginMu.Unlock()
-	before := registryFingerprint(pluginReg)
-	pluginReg = loadPluginRegistry()
-	return registryFingerprint(pluginReg) != before
-}
-
-func registryFingerprint(r *plugin.Registry) string {
-	if r == nil {
-		return ""
-	}
+// dirsStamp fingerprints the manifest files (path, size, modification time) so
+// an added, removed or edited JSON file is noticed.
+func dirsStamp(dirs ...string) string {
 	var parts []string
-	for _, n := range r.Names() {
-		parts = append(parts, n+"="+r.Sources[n])
+	for _, dir := range dirs {
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		sort.Strings(files)
+		for _, f := range files {
+			st, err := os.Stat(f)
+			if err != nil {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("%s:%d:%d", f, st.Size(), st.ModTime().UnixNano()))
+		}
 	}
 	return strings.Join(parts, ";")
 }

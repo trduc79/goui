@@ -24,7 +24,6 @@ func testHub(key []byte) *hubServer {
 	return &hubServer{
 		key: key, auth: rdpbridge.LinkAuth(key),
 		reuse: time.Second, jobs: make(chan *hubJob, 4), stats: newHubStats(time.Second),
-		reloadPlugins: func() bool { return false },
 	}
 }
 
@@ -77,30 +76,47 @@ func TestAuthorizeRefusesUnknownKey(t *testing.T) {
 
 func TestAuthorizeAcceptsCurrentKeyWithoutReload(t *testing.T) {
 	h := testHub(testKey(1))
-	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(testKey(2)), Source: envx.SourceUser})
+	consulted := 0
+	old := linkKeyCandidates
+	linkKeyCandidates = func() []envx.Found { consulted++; return nil }
+	t.Cleanup(func() { linkKeyCandidates = old })
+
 	if err := h.authorize(rdpbridge.LinkAuth(testKey(1))); err != nil {
 		t.Fatal(err)
+	}
+	if consulted != 0 {
+		t.Error("the environment was consulted for a matching key")
 	}
 }
 
 func TestReloadConfigReportsChangedNames(t *testing.T) {
 	h := testHub(testKey(1))
 	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(testKey(2)), Source: envx.SourceUser})
-	plugins := 0
-	h.reloadPlugins = func() bool { plugins++; return true }
-
 	changed, err := h.reloadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(changed, ",") != "GOUI_LINK_KEY,plugin manifests" {
+	if strings.Join(changed, ",") != "GOUI_LINK_KEY" {
 		t.Fatalf("changed = %v", changed)
-	}
-	if plugins != 1 {
-		t.Errorf("plugin reload called %d times", plugins)
 	}
 	if h.linkAuth() != rdpbridge.LinkAuth(testKey(2)) {
 		t.Error("the key was not updated")
+	}
+}
+
+func TestReloadConfigAdoptsPersistentKeyAfterStaleProcessValue(t *testing.T) {
+	stale, next := testKey(2), testKey(3)
+	h := testHub(stale) // the hub runs with the stale process value
+	stubKeyCandidates(t,
+		envx.Found{Value: hex.EncodeToString(stale), Source: envx.SourceProcess},
+		envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceUser},
+	)
+	changed, err := h.reloadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 1 || h.linkAuth() != rdpbridge.LinkAuth(next) {
+		t.Fatalf("changed = %v, auth = %s", changed, h.linkAuth())
 	}
 }
 
@@ -145,11 +161,36 @@ func TestCredentialsSummaryHidesValues(t *testing.T) {
 	}
 }
 
-func TestReloadJobReportsAndClosesTheSession(t *testing.T) {
+func TestReloadJobReportsAndKeepsTheSessionOnError(t *testing.T) {
+	h := testHub(testKey(1))
+	stubKeyCandidates(t, envx.Found{Value: "not-a-key", Source: envx.SourceProcess})
+	rep := h.reloadJob()
+	if rep.OK || rep.Err == "" {
+		t.Fatalf("reply = %+v", rep)
+	}
+}
+
+func TestReloadJobReportsTheAdoptedKey(t *testing.T) {
 	h := testHub(testKey(1))
 	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(testKey(2)), Source: envx.SourceUser})
 	rep := h.reloadJob()
 	if !rep.OK || !strings.Contains(rep.Status, "GOUI_LINK_KEY") {
 		t.Fatalf("reply = %+v", rep)
+	}
+}
+
+func TestKeyGenerationChangesOnAdoption(t *testing.T) {
+	h := testHub(testKey(1))
+	before := h.linkKeyGeneration()
+	h.setLinkKey(testKey(2))
+	if h.linkKeyGeneration() == before {
+		t.Error("the key generation did not change, so an old session could be reused")
+	}
+}
+
+func TestFoundStringRedactsTheValue(t *testing.T) {
+	f := envx.Found{Value: strings.Repeat("ab", 32), Source: envx.SourceUser}
+	if strings.Contains(f.String(), f.Value) {
+		t.Fatalf("Found.String leaked the value: %s", f)
 	}
 }

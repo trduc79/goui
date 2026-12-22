@@ -80,18 +80,19 @@ first `goui remote ...` call. Unix socket `~/goui/hub.sock`, log
 
 - `-credentials` lists which credential variables are set and where they come
   from (process, `.env`, user or machine environment), never their values.
-- `-reload` re-reads the credentials and the plugin manifests, then closes the
-  helper session so the next command reconnects with the new settings. It
-  reports only what changed.
+- `-reload` re-reads the link key from every configured source and adopts the
+  first value that differs from the one in use, then closes the helper session
+  so the next command reconnects. It reports only what changed.
 - If a hub was started with an old key and a caller presents the key that the
   environment now holds, the hub adopts it (and logs that it did) instead of
   refusing. A key that matches neither is still refused.
 
 Plugins re-read their environment (`GOUI_EDGEAI`, `EDGEAI_STATE_DIR`,
 `GOUI_PLUGIN_BLOCKLIST`, ...) on every call, so a value set in Windows after
-the helper started is picked up without restarting it. Plugin manifest files
-are cached per process: restart the helper (billboard **Restart**) after
-adding or editing a manifest JSON.
+the helper started is picked up without restarting it. Manifest files are
+re-read when they change (path, size or modification time), so a new or edited
+JSON file is picked up on the next plugin call. Helper flags (`-plugin-allow`,
+`-plugin-exe`, ...) still need a helper restart.
 
 ## Browsing results
 Dashboard: `goui dashboard [-addr localhost:8787] [-dir]` (see

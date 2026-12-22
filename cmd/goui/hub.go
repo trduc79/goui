@@ -21,6 +21,7 @@ import (
 
 	"goui/internal/envx"
 	"goui/internal/rdpbridge"
+	"goui/internal/w32"
 )
 
 // The hub is the one process that talks to the helper. It keeps a single session
@@ -32,7 +33,7 @@ import (
 // is not running.
 
 type hubRequest struct {
-	Cmd         string  `json:"cmd"` // call | status | stop | input
+	Cmd         string  `json:"cmd"` // call | status | stop | input | reload | credentials
 	Auth        string  `json:"auth"`
 	Call        string  `json:"call,omitempty"` // per-call token: routes input to its command
 	Op          uint8   `json:"op,omitempty"`
@@ -82,9 +83,10 @@ type hubJob struct {
 type hubServer struct {
 	// keyMu guards key/auth: the worker reads the key while connection
 	// handlers check the auth and reload may replace both.
-	keyMu sync.RWMutex
-	key   []byte
-	auth  string
+	keyMu  sync.RWMutex
+	key    []byte
+	auth   string
+	keyGen int // bumped when the key changes, so an old session is not reused
 
 	reuse time.Duration
 	idle  time.Duration
@@ -92,8 +94,6 @@ type hubServer struct {
 	stats *hubStats
 	// locate finds the remote session window for a request (tests replace it).
 	locate func(hwnd uintptr) (session, input uintptr, err error)
-	// reloadPlugins re-reads the plugin manifests (tests replace it).
-	reloadPlugins func() bool
 
 	// stdin routing for the running command, shared with the connection
 	// goroutines that carry input requests
@@ -126,6 +126,13 @@ func (h *hubServer) setLinkKey(key []byte) {
 	h.keyMu.Lock()
 	defer h.keyMu.Unlock()
 	h.key, h.auth = key, rdpbridge.LinkAuth(key)
+	h.keyGen++
+}
+
+func (h *hubServer) linkKeyGeneration() int {
+	h.keyMu.RLock()
+	defer h.keyMu.RUnlock()
+	return h.keyGen
 }
 
 // authMatches compares in constant time so a wrong key learns nothing.
@@ -147,7 +154,13 @@ func (h *hubServer) authorize(auth string) error {
 	if authMatches(auth, h.linkAuth()) {
 		return nil
 	}
+	elevated := w32.IsElevated()
 	for _, f := range linkKeyCandidates() {
+		// A medium-integrity process can write HKCU and .env. An elevated hub
+		// must not accept a key from there, or such a process could take it over.
+		if elevated && !f.Source.TrustedWhenElevated() {
+			continue
+		}
 		if key, err := rdpbridge.ParseLinkKey(f.Value); err == nil && authMatches(auth, rdpbridge.LinkAuth(key)) {
 			h.setLinkKey(key)
 			rdpbridge.Logf("hub: link key reloaded from the %s environment", f.Source)
@@ -160,7 +173,8 @@ func (h *hubServer) authorize(auth string) error {
 // credentialNames are the environment variables the hub and its services read.
 // Only their names and sources are ever reported, never their values.
 var credentialNames = []string{
-	linkKeyEnv, "GOUI_EDGEAI_PROFILE", "GOUI_DISK_DIR", "GOUI_PLUGIN_BLOCKLIST", "GOUI_SHELL",
+	linkKeyEnv, "GOUI_EDGEAI", "EDGEAI_STATE_DIR", "GOUI_EDGEAI_PROFILE",
+	"GOUI_DISK_DIR", "GOUI_PLUGIN_BLOCKLIST", "GOUI_SHELL",
 }
 
 // credentialsSummary says which credentials are set and where they come from.
@@ -176,30 +190,41 @@ func credentialsSummary() string {
 	return strings.Join(parts, " ")
 }
 
-// reloadConfig re-reads the credentials and the plugin manifests. It reports
-// only the names that changed, never values.
+// reloadConfig re-reads the link key from every configured source, in
+// precedence order, and adopts the first value that differs from the one in
+// use. Trying all of them matters because the process environment can hold an
+// older value than the Windows environment or .env. It reports only the names
+// that changed, never values.
 func (h *hubServer) reloadConfig() ([]string, error) {
-	var changed []string
 	cands := linkKeyCandidates()
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("%s is not set (process, .env next to goui.exe, Windows user or machine environment)", linkKeyEnv)
 	}
-	key, err := rdpbridge.ParseLinkKey(cands[0].Value)
-	if err != nil {
-		return nil, fmt.Errorf("%s from the %s environment: %w", linkKeyEnv, cands[0].Source, err)
-	}
-	if !authMatches(rdpbridge.LinkAuth(key), h.linkAuth()) {
+	var bad []envx.Source
+	for _, f := range cands {
+		key, err := rdpbridge.ParseLinkKey(f.Value)
+		if err != nil {
+			bad = append(bad, f.Source)
+			continue
+		}
+		if authMatches(rdpbridge.LinkAuth(key), h.linkAuth()) {
+			continue // this source already matches what the hub uses
+		}
 		h.setLinkKey(key)
-		changed = append(changed, linkKeyEnv)
+		return []string{linkKeyEnv}, nil
 	}
-	reload := h.reloadPlugins
-	if reload == nil {
-		reload = reloadRegistry
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("%s is malformed in the %s environment (want 64 hex characters)", linkKeyEnv, joinSources(bad))
 	}
-	if reload() {
-		changed = append(changed, "plugin manifests")
+	return nil, nil
+}
+
+func joinSources(sources []envx.Source) string {
+	parts := make([]string, len(sources))
+	for i, s := range sources {
+		parts[i] = string(s)
 	}
-	return changed, nil
+	return strings.Join(parts, ", ")
 }
 
 // inputQueueSize bounds stdin lines buffered for one command (and early ones).
@@ -431,7 +456,7 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
-	k := fmt.Sprintf("%x/%d/%d", session, module, quiet)
+	k := fmt.Sprintf("%x/%d/%d/%d", session, module, quiet, h.linkKeyGeneration())
 	if h.sess != nil && h.sess.Alive() && h.sessKey == k && time.Since(h.lastDone) < h.reuse {
 		h.sess.SendTimeout = 8 * time.Second
 		return h.sess, session, true, 0, nil
@@ -542,10 +567,10 @@ func (h *hubServer) run(job *hubJob) hubReply {
 // "reload" hub request.
 func (h *hubServer) reloadJob() hubReply {
 	changed, err := h.reloadConfig()
-	h.dropSession(true)
 	if err != nil {
 		return hubReply{Err: err.Error()}
 	}
+	h.dropSession(true)
 	if len(changed) == 0 {
 		return hubReply{OK: true, Status: "nothing changed; the session was closed so the next command reconnects"}
 	}
@@ -676,10 +701,15 @@ func cmdRemoteHub(args []string) error {
 	fs.BoolVar(&doCredentials, "credentials", false, "show which credential variables are set and where they come from (never their values)")
 	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the hub at once")
 	var diskDir, diskRecv string
-	fs.StringVar(&diskDir, "disk-dir", os.Getenv("GOUI_DISK_DIR"), "run the disk collector on this folder (the one the RDP client redirects, e.g. G:\\goui-disk); env GOUI_DISK_DIR")
+	fs.StringVar(&diskDir, "disk-dir", "", "run the disk collector on this folder (the one the RDP client redirects, e.g. G:\\goui-disk); env GOUI_DISK_DIR")
 	fs.StringVar(&diskRecv, "disk-recv", "", "where received results are kept (default %LOCALAPPDATA%\\goui\\disk\\recv)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
+	}
+	if diskDir == "" {
+		if v, _, ok := envx.Lookup("GOUI_DISK_DIR"); ok {
+			diskDir = v
+		}
 	}
 	key, err := linkKey()
 	if err != nil {
@@ -702,8 +732,12 @@ func cmdRemoteHub(args []string) error {
 		}
 		rep, err := hubExchange(hubRequest{Cmd: cmd, Auth: auth}, wait)
 		if err != nil {
-			fmt.Println("hub is not running")
-			return nil
+			var de *hubDialError
+			if errors.As(err, &de) {
+				fmt.Println("hub is not running")
+				return nil
+			}
+			return err // the hub is running but did not answer in time
 		}
 		if rep.Err != "" {
 			return errors.New(rep.Err)

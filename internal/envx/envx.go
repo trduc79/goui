@@ -54,10 +54,35 @@ var dotEnvPath = func() string {
 // platformLookup reads the persistent Windows environment. Tests replace it.
 var platformLookup = lookupPlatform
 
+// TrustedWhenElevated reports whether a source cannot be forged by a process of
+// the same user at medium integrity. HKCU and the .env file are writable by
+// that user; the hub's own process environment and the machine environment are
+// not.
+func (s Source) TrustedWhenElevated() bool {
+	return s == SourceProcess || s == SourceMachine
+}
+
 // Found is one configured value and where it came from.
 type Found struct {
 	Value  string
 	Source Source
+}
+
+// String redacts the value so a %v of a Found never prints a secret.
+func (f Found) String() string { return "Found{source:" + string(f.Source) + "}" }
+
+// dotEnvValue returns name from the .env next to the executable.
+func dotEnvValue(name string) (string, bool) {
+	path := dotEnvPath()
+	if path == "" {
+		return "", false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	v, ok := dotenv.Parse(string(b))[name]
+	return v, ok && v != ""
 }
 
 // Candidates returns every configured value of name in precedence order.
@@ -68,12 +93,8 @@ func Candidates(name string) []Found {
 	if v, ok := os.LookupEnv(name); ok && v != "" {
 		out = append(out, Found{Value: v, Source: SourceProcess})
 	}
-	if path := dotEnvPath(); path != "" {
-		if b, err := os.ReadFile(path); err == nil {
-			if v, ok := dotenv.Parse(string(b))[name]; ok && v != "" {
-				out = append(out, Found{Value: v, Source: SourceDotEnv})
-			}
-		}
+	if v, ok := dotEnvValue(name); ok {
+		out = append(out, Found{Value: v, Source: SourceDotEnv})
 	}
 	if v, src, ok := platformLookup(name); ok && v != "" {
 		out = append(out, Found{Value: v, Source: src})
@@ -84,8 +105,14 @@ func Candidates(name string) []Found {
 // Lookup returns name's effective value and where it came from. An empty value
 // counts as not set, so a blank entry does not hide a real one further down.
 func Lookup(name string) (string, Source, bool) {
-	if c := Candidates(name); len(c) > 0 {
-		return c[0].Value, c[0].Source, true
+	if v, ok := os.LookupEnv(name); ok && v != "" { // fast path: no file or registry read
+		return v, SourceProcess, true
+	}
+	for _, f := range Candidates(name) {
+		if f.Source == SourceProcess {
+			continue
+		}
+		return f.Value, f.Source, true
 	}
 	return "", SourceMissing, false
 }
