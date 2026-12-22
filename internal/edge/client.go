@@ -36,8 +36,10 @@ type Client struct {
 	HWND uintptr
 	UIA  UIADriver
 
-	verify  time.Duration                       // overrides action verification bounds in tests
-	postKey func(hwnd uintptr, vk uint16) error // overrides posted keys in tests
+	verify    time.Duration                       // overrides action verification bounds in tests
+	postKey   func(hwnd uintptr, vk uint16) error // overrides posted input in tests
+	postText  func(hwnd uintptr, text string) error
+	postClick func(hwnd uintptr, x, y int32) error
 }
 
 // key posts a key to the window (real in production, recorded in tests).
@@ -46,6 +48,14 @@ func (c *Client) key(vk uint16) error {
 		return c.postKey(c.HWND, vk)
 	}
 	return w32.SendKeyBackground(c.HWND, vk, false)
+}
+
+// text posts characters to the window.
+func (c *Client) text(s string) error {
+	if c.postText != nil {
+		return c.postText(c.HWND, s)
+	}
+	return w32.PostText(c.HWND, s, false)
 }
 
 // wait returns the verification bound: the test override or def.
@@ -111,12 +121,19 @@ func (c *Client) focusElement(snap uia.Snapshot, idx int) error {
 	if err := c.UIA.SetFocus(snap.Token, idx); err == nil && c.UIA.HasKeyboardFocus(snap.Token, idx) {
 		return nil
 	}
-	pos, err := w32.ScreenToClient(c.HWND, elementCenter(e.Rect))
-	if err != nil {
-		return err
-	}
-	if err := w32.PostMouseClick(c.HWND, pos.X, pos.Y, "left", false); err != nil {
-		return err
+	pt := elementCenter(e.Rect)
+	if c.postClick != nil { // tests receive screen coordinates
+		if err := c.postClick(c.HWND, pt.X, pt.Y); err != nil {
+			return err
+		}
+	} else {
+		pos, err := w32.ScreenToClient(c.HWND, pt)
+		if err != nil {
+			return err
+		}
+		if err := w32.PostMouseClick(c.HWND, pos.X, pos.Y, "left", false); err != nil {
+			return err
+		}
 	}
 	time.Sleep(120 * time.Millisecond)
 	if !c.UIA.HasKeyboardFocus(snap.Token, idx) {
@@ -243,7 +260,7 @@ func (c *Client) Navigate(url string) (Status, error) {
 		if err := c.UIA.SetValue(snap.Token, idx, url); err != nil {
 			return Status{}, fmt.Errorf("set address bar: %w", err)
 		}
-	} else if err := w32.PostText(c.HWND, url, false); err != nil {
+	} else if err := c.text(url); err != nil {
 		return Status{}, err
 	}
 	time.Sleep(120 * time.Millisecond)
@@ -336,7 +353,7 @@ func (c *Client) AnswerDialog(values map[string]string, button string) (Status, 
 			if err := c.focusElement(snap, f.index); err != nil {
 				return Status{}, err
 			}
-			if err := w32.PostText(c.HWND, values[name], false); err != nil {
+			if err := c.text(values[name]); err != nil {
 				return Status{}, err
 			}
 		}

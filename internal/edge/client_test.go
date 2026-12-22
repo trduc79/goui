@@ -4,6 +4,7 @@ package edge
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,21 +18,23 @@ type fakeUIA struct {
 	snaps []uia.Snapshot
 	n     int
 
-	patterns   map[int32]map[int]bool
-	values     map[int]string
-	valueSeq   map[int][]string // per-read sequences, the last value repeats
-	nval       map[int]int
-	selected   map[int]bool
-	focused    map[int]bool
-	toggles    map[int]int
-	toggleNoop bool
-	toggleLag  int
-	lagLeft    map[int]int
-	onSelect   func(int)
+	patterns    map[int32]map[int]bool
+	values      map[int]string
+	valueSeq    map[int][]string // per-read sequences, the last value repeats
+	nval        map[int]int
+	selected    map[int]bool
+	focused     map[int]bool
+	toggles     map[int]int
+	toggleNoop  bool
+	toggleLag   int
+	lagLeft     map[int]int
+	onSelect    func(int)
+	setFocusErr error
 
 	setValues []string
 	invoked   []int
 	toggled   []int
+	order     []string
 }
 
 func (f *fakeUIA) Snapshot(uintptr) (uia.Snapshot, error) {
@@ -66,8 +69,9 @@ func (f *fakeUIA) Value(_ int64, i int) (string, error) {
 	}
 	return v, nil
 }
-func (f *fakeUIA) SetValue(_ int64, _ int, v string) error {
+func (f *fakeUIA) SetValue(_ int64, i int, v string) error {
 	f.setValues = append(f.setValues, v)
+	f.order = append(f.order, fmt.Sprintf("setvalue:%d", i))
 	return nil
 }
 func (f *fakeUIA) Invoke(_ int64, i int) error { f.invoked = append(f.invoked, i); return nil }
@@ -78,7 +82,7 @@ func (f *fakeUIA) Select(_ int64, i int) error {
 	return nil
 }
 func (f *fakeUIA) IsSelected(_ int64, i int) bool { return f.selected[i] }
-func (f *fakeUIA) SetFocus(int64, int) error      { return nil }
+func (f *fakeUIA) SetFocus(int64, int) error      { return f.setFocusErr }
 func (f *fakeUIA) HasKeyboardFocus(_ int64, i int) bool {
 	return f.focused[i]
 }
@@ -95,6 +99,7 @@ func (f *fakeUIA) ToggleState(_ int64, i int) (int, error) {
 }
 func (f *fakeUIA) Toggle(_ int64, i int) error {
 	f.toggled = append(f.toggled, i)
+	f.order = append(f.order, fmt.Sprintf("toggle:%d", i))
 	if !f.toggleNoop {
 		f.toggles[i] = 1 - f.toggles[i]
 		if f.lagLeft == nil {
@@ -445,5 +450,59 @@ func TestClientStatusTabHintFallback(t *testing.T) {
 	}
 	if st.ActiveTab != "A" {
 		t.Fatalf("hint fallback = %q", st.ActiveTab)
+	}
+}
+
+func TestClientFocusPostedClick(t *testing.T) {
+	f := &fakeUIA{
+		snaps:       []uia.Snapshot{win(omnibox(), document("Page A")), win(omnibox(), document("Page B"))},
+		patterns:    map[int32]map[int]bool{uia.PatternValue: {1: true}},
+		values:      map[int]string{1: "old"},
+		focused:     map[int]bool{1: false},
+		setFocusErr: errors.New("cannot set focus"),
+	}
+	clicked := 0
+	c := &Client{HWND: 42, UIA: f, verify: 2 * time.Second, postKey: func(uintptr, uint16) error { return nil },
+		postClick: func(_ uintptr, _, _ int32) error { clicked++; f.focused[1] = true; return nil }}
+	if _, err := c.Navigate("https://example.com"); err != nil {
+		t.Fatalf("posted click should recover focus: %v", err)
+	}
+	if clicked != 1 {
+		t.Fatalf("clicked %d times", clicked)
+	}
+}
+
+func TestClientFocusFailure(t *testing.T) {
+	f := &fakeUIA{
+		snaps:    []uia.Snapshot{win(omnibox())},
+		patterns: map[int32]map[int]bool{uia.PatternValue: {1: true}},
+		values:   map[int]string{1: "old"},
+		focused:  map[int]bool{1: false},
+	}
+	c := &Client{HWND: 42, UIA: f, postClick: func(uintptr, int32, int32) error { return nil }}
+	if _, err := c.Navigate("https://x"); err == nil || !strings.Contains(err.Error(), "could not focus") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClientAnswerDialogTwoFields(t *testing.T) {
+	dialog := []uia.Element{
+		{Type: "window", Name: "Page - Microsoft Edge"},
+		{Type: "group", Name: "Permission", ClassName: "dialog", Rect: uia.Rect{Width: 500, Height: 300}},
+		{Type: "edit", Name: "Zeta", Rect: uia.Rect{X: 10, Y: 40, Width: 200, Height: 24}},
+		{Type: "checkbox", Name: "Alpha", Rect: uia.Rect{X: 10, Y: 70, Width: 200, Height: 24}},
+	}
+	f := &fakeUIA{
+		snaps:    []uia.Snapshot{snapOf(dialog...), snapOf(dialog...), win()},
+		patterns: map[int32]map[int]bool{uia.PatternValue: {2: true}, uia.PatternToggle: {3: true}},
+		toggles:  map[int]int{3: 0},
+	}
+	c := &Client{HWND: 42, UIA: f}
+	if _, err := c.AnswerDialog(map[string]string{"zeta": "v", "alpha": "true"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Field names are sorted, so Alpha (checkbox) is handled before Zeta (edit).
+	if len(f.order) != 2 || f.order[0] != "toggle:3" || f.order[1] != "setvalue:2" {
+		t.Fatalf("order = %v", f.order)
 	}
 }
