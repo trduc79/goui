@@ -284,3 +284,22 @@ What this means:
   rows: #4 (WM_SETFOCUS), #5 (AttachThreadInput + SetFocus), #6
   (SendMessageTimeout), and checking whether IHWindowClass gets keyboard focus
   while the session is inactive.
+
+### Follow-up probe: focus techniques while the session is behind
+
+Same mstsc session, session behind the terminal/VS Code (the foreground window
+was verified to stay on another app afterwards - none of these techniques
+stole it). Command: `goui remote ping -direct -hwnd <session> -input
+background -technique <t> -timeout 45s`.
+
+| Technique | Delivery | Result |
+| --- | --- | --- |
+| `post` | plain `PostMessage` | **fails** (no helper answer) |
+| `focus` | `WM_SETFOCUS` before / `WM_KILLFOCUS` after the posted keys | **works** (`pong`) |
+| `attach` | `AttachThreadInput` + `SetFocus`, then posted keys | **works** (`pong`) |
+| `sendtimeout` | synchronous `SendMessageTimeout` (1 s, abort if hung) | **works** (`pong`) |
+
+Conclusion: background delivery while the session is behind is possible. The
+default for background mode is `focus` (least invasive: no thread attach, no
+synchronous send that could hang). `attach` is kept as a fallback technique;
+`sendtimeout` is the last resort.

@@ -357,6 +357,36 @@ func SendTextDelay(text string, perChar time.Duration) error {
 	return nil
 }
 
+// Focus messages and a focus helper for background input probes.
+const (
+	WM_SETFOCUS  = 0x0007
+	WM_KILLFOCUS = 0x0008
+)
+
+// FocusWindow attaches to hwnd's input queue (when needed) and gives it
+// keyboard focus. It returns a restore function and whether it worked.
+func FocusWindow(hwnd uintptr) (func(), bool) {
+	tid, _, _ := procGetWindowThreadProcessID.Call(hwnd)
+	if tid == 0 {
+		return func() {}, false
+	}
+	cur, _, _ := procGetCurrentThreadID.Call()
+	attached := false
+	if cur != tid {
+		r, _, _ := procAttachThreadInput.Call(cur, tid, 1)
+		if r == 0 {
+			return func() {}, false
+		}
+		attached = true
+	}
+	procSetFocus.Call(hwnd)
+	return func() {
+		if attached {
+			procAttachThreadInput.Call(cur, tid, 0)
+		}
+	}, true
+}
+
 // ScanCode maps a virtual key to its scan code, for posted key messages.
 func ScanCode(vk uint16) uint16 {
 	r, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)

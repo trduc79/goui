@@ -5,6 +5,7 @@ package rdpbridge
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"goui/internal/w32"
@@ -29,6 +30,34 @@ func validInputTarget(session, hwnd uintptr) bool {
 		return false
 	}
 	return w32.RootWindow(hwnd) == w32.RootWindow(session)
+}
+
+// InputTechnique is how posted key messages are delivered (probe rows #4-#6).
+type InputTechnique int
+
+const (
+	InputPost          InputTechnique = iota // plain PostMessage (the default)
+	InputFocusMessages                       // WM_SETFOCUS before, WM_KILLFOCUS after
+	InputAttachFocus                         // AttachThreadInput + SetFocus around the post
+	InputSendTimeout                         // synchronous SendMessageTimeout
+)
+
+var inputTechnique atomic.Int32
+
+// SetInputTechnique selects how posted keys are delivered.
+func SetInputTechnique(t InputTechnique) { inputTechnique.Store(int32(t)) }
+
+// CurrentInputTechnique returns the selected technique.
+func CurrentInputTechnique() InputTechnique { return InputTechnique(inputTechnique.Load()) }
+
+// deliverKeyMessage sends one key message with the selected technique.
+func deliverKeyMessage(hwnd uintptr, msg uint32, vk uint16, lp uintptr) bool {
+	if CurrentInputTechnique() == InputSendTimeout {
+		// SMTO_ABORTIFHUNG|SMTO_BLOCK, 1s: a hung client must not hang goui.
+		_, ok := w32.SendMessageTimeout(hwnd, msg, uintptr(vk), lp, 0x0002|0x0001, 1000)
+		return ok
+	}
+	return w32.PostMessage(hwnd, msg, uintptr(vk), lp)
 }
 
 // keyFor maps a rune to the virtual key of an unshifted key press, or 0.
@@ -62,6 +91,19 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error
 	if !validInputTarget(session, hwnd) {
 		return fmt.Errorf("refusing to post keys: window %#x is not the input window of session %#x (stale handle?)", hwnd, session)
 	}
+	cleanup := func() {}
+	switch CurrentInputTechnique() {
+	case InputFocusMessages:
+		w32.PostMessage(hwnd, w32.WM_SETFOCUS, 0, 0)
+		cleanup = func() { w32.PostMessage(hwnd, w32.WM_KILLFOCUS, 0, 0) }
+	case InputAttachFocus:
+		restore, ok := w32.FocusWindow(hwnd)
+		if !ok {
+			return fmt.Errorf("could not attach to the input window's thread")
+		}
+		cleanup = restore
+	}
+	defer cleanup()
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	for _, r := range strings.ToLower(text) {
 		if r == '\r' {
@@ -72,10 +114,10 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error
 			return fmt.Errorf("cannot post rune %q: only letters, digits, space and Enter are supported", r)
 		}
 		down, up := keyMessages(vk)
-		if !w32.PostMessage(hwnd, w32.WM_KEYDOWN, uintptr(vk), down) {
+		if !deliverKeyMessage(hwnd, w32.WM_KEYDOWN, vk, down) {
 			return fmt.Errorf("PostMessage WM_KEYDOWN failed for window %#x", hwnd)
 		}
-		if !w32.PostMessage(hwnd, w32.WM_KEYUP, uintptr(vk), up) {
+		if !deliverKeyMessage(hwnd, w32.WM_KEYUP, vk, up) {
 			return fmt.Errorf("PostMessage WM_KEYUP failed for window %#x", hwnd)
 		}
 		if delay > 0 {
