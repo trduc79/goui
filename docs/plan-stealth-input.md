@@ -322,7 +322,7 @@ Read side
 - [x] R2 partly off-screen capture (window at left=-1507: the full 1936x1119 image was captured and the code decoded)
 - [x] R3 minimized is unusable: the capture is a 160x28 placeholder with no code; ConnectHost refuses in background mode (restore without activating first)
 - [ ] R4 other virtual desktop
-- [ ] R5 locked workstation: pause instead of failing
+- [x] R5 locked workstation: the capture comes back blank (no code decodable), so background mode must pause rather than fail
 
 Write side (probe rows)
 - [x] #1/#3/#7 combined: posted keys + posted click, works in front, fails behind with plain post
