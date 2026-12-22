@@ -173,6 +173,13 @@ full `adf.ssis-outputs` result before acting on a candidate; packet size
 truncation is indicated by `more`. A custom `-radar-rules` file replaces the
 defaults and must opt into this named follow-up separately.
 
+The ten runbook paths in the built-in rules now point to repository Markdown
+guides under `docs/runbooks/`. They distinguish read-only triage from
+operator-approved recovery and contain no environment-specific endpoints or
+credentials. These are starter guides, not owner-reviewed production
+procedures; validate them with the representative R0 failures before relying
+on their recovery steps.
+
 Focused tests cover packet shape/byte bound/redaction, repeat suppression,
 untrusted Databricks URLs and sink-write acknowledgement. The sealed disk
 transport is described below; live link latency and byte measurements remain.

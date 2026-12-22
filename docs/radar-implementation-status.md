@@ -190,7 +190,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   instead of taking the writer lock; a running hub and
   `GOUI_RADAR_TOKEN` are required (optional `GOUI_RADAR_ADDR`).
   Confirm drafts before sending, and keep AI proposals out of impact
-  until reviewed. Finish category runbooks and the discovery skill's
+  until reviewed. The ten built-in classifier runbook paths now have
+  repository Markdown triage guides; their recovery steps still need owner
+  review and live acceptance. Finish the discovery skill's
   proposal/test/tune workflow; measure >=80% unchanged probe acceptance on
   one approved real repository.
 
