@@ -13,8 +13,9 @@ function Say($k, $v) { '{0}={1}' -f $k, $(if ($null -eq $v -or "$v" -eq '') { '-
 # may come before it).
 function JsonOf($text) {
   $t = ($text | Out-String)
-  $i = $t.IndexOf('[')
-  if ($i -lt 0) { $i = $t.IndexOf('{') }
+  $i1 = $t.IndexOf('[')
+  $i2 = $t.IndexOf('{')
+  $i = if ($i1 -lt 0) { $i2 } elseif ($i2 -lt 0) { $i1 } else { [Math]::Min($i1, $i2) }
   if ($i -lt 0) { return $null }
   return ($t.Substring($i) | ConvertFrom-Json)
 }
