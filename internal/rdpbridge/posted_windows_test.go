@@ -3,8 +3,10 @@
 package rdpbridge
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"goui/internal/w32"
 )
@@ -69,5 +71,56 @@ func TestInputTechniqueNames(t *testing.T) {
 	}
 	if _, err := ParseInputTechnique("nope"); err == nil {
 		t.Error("unknown technique accepted")
+	}
+}
+
+func TestPostedTechniqueFor(t *testing.T) {
+	for _, c := range []struct {
+		tech    InputTechnique
+		inFront bool
+		want    InputTechnique
+	}{
+		{InputFocusMessages, false, InputFocusMessages},
+		{InputAttachFocus, false, InputAttachFocus},
+		{InputPost, false, InputPost},
+		// In front, the client has real focus: no fake focus around the keys.
+		{InputFocusMessages, true, InputPost},
+		{InputAttachFocus, true, InputPost},
+		{InputPost, true, InputPost},
+		{InputSendTimeout, true, InputSendTimeout},
+		{InputChar, true, InputChar},
+	} {
+		if got := postedTechniqueFor(c.tech, c.inFront); got != c.want {
+			t.Errorf("postedTechniqueFor(%v, inFront=%v) = %v, want %v", c.tech, c.inFront, got, c.want)
+		}
+	}
+}
+
+// Background focus no longer posts a click: with a black code it returns at
+// once. (The old focus posted a click first, which fails for session 0.)
+func TestPostedFocusDoesNotClick(t *testing.T) {
+	w, _, _ := newTestWatcher(t, ptr(darkBlack))
+	p := &postedDelivery{w: w}
+	if err := p.focus(context.Background(), time.Now()); err != nil {
+		t.Fatalf("focus on a black code: %v", err)
+	}
+}
+
+// A background line waits through a yellow code (a task is running) instead
+// of being refused at once.
+func TestPostedFocusWaitsThroughYellow(t *testing.T) {
+	w, scr, p := newTestWatcher(t, ptr(darkYellow))
+	d := &postedDelivery{w: w}
+	black := sessionWith(t, p, ptr(darkBlack))
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		scr.show(black)
+	}()
+	start := time.Now()
+	if err := d.focus(context.Background(), start); err != nil {
+		t.Fatalf("focus through yellow: %v", err)
+	}
+	if waited := time.Since(start); waited < 150*time.Millisecond {
+		t.Fatalf("returned after %v, while the code was still yellow", waited)
 	}
 }

@@ -4,6 +4,7 @@ package rdpbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -89,9 +90,21 @@ func ParseInputTechnique(s string) (InputTechnique, error) {
 	return InputFocusMessages, fmt.Errorf("unknown input technique %q (post, focus, attach, sendtimeout, char)", s)
 }
 
-// deliverKeyMessage sends one key message with the selected technique.
-func deliverKeyMessage(hwnd uintptr, msg uint32, vk uint16, lp uintptr) bool {
-	if CurrentInputTechnique() == InputSendTimeout {
+// postedTechniqueFor is the technique used for one posted piece. With the
+// session in front its client already has keyboard focus: the fake focus of
+// focus and attach is left out, because the WM_KILLFOCUS posted after the keys
+// would tell a client that really has focus that it lost it, and plain posting
+// works there (section 11 of the plan).
+func postedTechniqueFor(t InputTechnique, sessionInFront bool) InputTechnique {
+	if sessionInFront && (t == InputFocusMessages || t == InputAttachFocus) {
+		return InputPost
+	}
+	return t
+}
+
+// deliverKeyMessage sends one key message with the given technique.
+func deliverKeyMessage(tech InputTechnique, hwnd uintptr, msg uint32, vk uint16, lp uintptr) bool {
+	if tech == InputSendTimeout {
 		// SMTO_ABORTIFHUNG|SMTO_BLOCK, 1s: a hung client must not hang goui.
 		_, ok := w32.SendMessageTimeout(hwnd, msg, uintptr(vk), lp, 0x0002|0x0001, 1000)
 		return ok
@@ -126,12 +139,17 @@ func keyMessages(vk uint16) (down, up uintptr) {
 // which is how background input reaches a window. Only unshifted keys are
 // sent: lowercase letters, digits, space and Enter. The helper decodes lines
 // case-insensitively for exactly this reason (HelloCapLowerLines).
+//
+// Before every key it checks that no modifier is held on the local keyboard,
+// and stops with ErrModifierHeld if one is: the client could combine the
+// posted key with it.
 func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error {
 	if !validInputTarget(session, hwnd) {
 		return fmt.Errorf("refusing to post keys: window %#x is not the input window of session %#x (stale handle?)", hwnd, session)
 	}
+	tech := postedTechniqueFor(CurrentInputTechnique(), w32.IsForegroundWindow(session))
 	cleanup := func() {}
-	switch CurrentInputTechnique() {
+	switch tech {
 	case InputFocusMessages:
 		w32.PostMessage(hwnd, w32.WM_SETFOCUS, 0, 0)
 		cleanup = func() { w32.PostMessage(hwnd, w32.WM_KILLFOCUS, 0, 0) }
@@ -144,10 +162,13 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error
 	}
 	defer cleanup()
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	if CurrentInputTechnique() == InputChar {
+	if tech == InputChar {
 		for _, r := range text {
 			if r == '\r' {
 				continue
+			}
+			if w32.AnyModifierHeld() {
+				return ErrModifierHeld
 			}
 			if !w32.PostMessage(hwnd, 0x0102 /* WM_CHAR */, uintptr(r), 0) {
 				return fmt.Errorf("PostMessage WM_CHAR failed for window %#x", hwnd)
@@ -166,11 +187,14 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error
 		if vk == 0 {
 			return fmt.Errorf("cannot post rune %q: only letters, digits, space and Enter are supported", r)
 		}
+		if w32.AnyModifierHeld() {
+			return ErrModifierHeld
+		}
 		down, up := keyMessages(vk)
-		if !deliverKeyMessage(hwnd, w32.WM_KEYDOWN, vk, down) {
+		if !deliverKeyMessage(tech, hwnd, w32.WM_KEYDOWN, vk, down) {
 			return fmt.Errorf("PostMessage WM_KEYDOWN failed for window %#x", hwnd)
 		}
-		if !deliverKeyMessage(hwnd, w32.WM_KEYUP, vk, up) {
+		if !deliverKeyMessage(tech, hwnd, w32.WM_KEYUP, vk, up) {
 			return fmt.Errorf("PostMessage WM_KEYUP failed for window %#x", hwnd)
 		}
 		if delay > 0 {
@@ -234,12 +258,45 @@ func (p *postedDelivery) send(piece string, delay time.Duration) error {
 	return postTextKeys(p.session, p.input, piece, delay)
 }
 
-// focus posts a click on the code to the input window instead of moving the
-// real mouse there. Local keyboard focus is not needed, and nothing waits for
-// the code to turn black here: the first-piece gate requires a fresh black
-// sighting before anything is typed.
+// focus waits for the code to show the billboard focused and idle (black),
+// without clicking. Posted keys go straight to the input window, so they need
+// no local keyboard focus, and the helper takes the remote focus back by itself
+// once the remote has been idle for its -focus-idle (5 s, checked every
+// -focus-interval, 5 s): the 12 s wait covers one such cycle and a capture. A
+// yellow code (a task is running) is waited out up to busyWait, as in the
+// foreground. Keys are never posted into a red code: they would count as remote
+// input and put off the helper's retake.
 func (p *postedDelivery) focus(ctx context.Context, start time.Time) error {
-	return p.postClickCode()
+	if err := p.w.waitBlack(ctx, start, 12*time.Second, nil); err != nil {
+		Logf("host: %v", err)
+		return err
+	}
+	return nil
+}
+
+// beforePiece runs the gates of plan section 13.8 before every piece: it waits
+// for held modifiers to be released and, with the session in front, for the
+// local keyboard and mouse to be idle, so posted keys neither combine with a
+// held key nor interleave with what the user types into the session. Either
+// wait refuses the line (retryable) when it runs out. postTextKeys checks the
+// modifiers again before every key.
+func (p *postedDelivery) beforePiece(ctx context.Context) error {
+	if err := w32.WaitModifiersReleased(ctx, modifierWait); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		Logf("host: %v", ErrModifierHeld)
+		return ErrModifierHeld
+	}
+	if w32.IsForegroundWindow(p.session) {
+		if err := waitLocalQuiet(ctx, w32.IdleTime, inFrontQuiet, inFrontWait, 50*time.Millisecond); err != nil {
+			if errors.Is(err, ErrLocalInputActive) {
+				Logf("host: %v", err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // refocus is never used in background mode (retryWaitsForFocus): the line is
@@ -249,6 +306,10 @@ func (p *postedDelivery) refocus(ctx context.Context) error { return ErrBillboar
 // postClickCode posts a left click at the code's position to the session's
 // input window instead of moving the real mouse there (background mode). The
 // input window's handle is validated before anything is posted.
+//
+// Typing no longer uses it (focus waits instead). It is kept for probe 7b
+// (plan 13.3), which decides whether a posted click can give the billboard
+// focus while the session is behind; if it cannot, this goes.
 func (p *postedDelivery) postClickCode() error {
 	// Refresh the code position right before clicking: a stale box is how a
 	// click ends up beside the board.
