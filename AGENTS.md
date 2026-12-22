@@ -15,6 +15,16 @@ Instructions for agents working in this repository.
   git log --oneline origin/main..HEAD       # compare with it
   ```
 
+- Never commit to `main`. Every change goes on its own branch (made from
+  `origin/main`) and comes back as a pull request, opened with `gh`:
+
+  ```powershell
+  git switch -c <your-branch> origin/main
+  # ... edit, then commit ...
+  git push -u origin <your-branch>
+  gh pr create --fill          # or --title "..." --body "..."
+  ```
+
 - Before opening a PR, fetch and rebase your branch onto the latest
   `origin/main`, resolve conflicts, then run `go build ./...` and
   `go test ./...` again before pushing.
