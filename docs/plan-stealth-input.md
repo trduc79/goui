@@ -303,3 +303,12 @@ Conclusion: background delivery while the session is behind is possible. The
 default for background mode is `focus` (least invasive: no thread attach, no
 synchronous send that could hang). `attach` is kept as a fallback technique;
 `sendtimeout` is the last resort.
+
+### Remaining probe rows
+
+| Row | Technique | Status | Reason |
+| --- | --- | --- | --- |
+| #2 | `WM_CHAR` per rune | **run, negative** (as expected) | `-technique char` while behind: no helper answer. Key messages stay the only text path. |
+| #8 | posted wheel | not run | needs the WinForms scroll-readback harness from section 5.1 (the billboard cannot observe a wheel) |
+| #10 | modifier bleed | not run | needs real Ctrl/Shift held down, which sends modifiers into whatever app is foreground; only safe with the user's go-ahead |
+| #11 | user interleave | not run | needs the user typing in the session at the same time |
