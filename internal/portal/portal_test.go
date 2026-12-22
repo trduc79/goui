@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -189,6 +191,30 @@ func TestControl(t *testing.T) {
 	rr = postControl(mux, `{"action":"explode"}`, nil)
 	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "hub is not running") {
 		t.Fatalf("failed action = %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+func TestShortPath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home folder")
+	}
+	in := filepath.Join(home, "goui", "metrics")
+	want := "~" + in[len(strings.TrimRight(home, `\/`)):]
+	if got := ShortPath(in); got != want {
+		t.Fatalf("ShortPath(%q) = %q, want %q", in, got, want)
+	}
+	if got := ShortPath(home); got != "~" {
+		t.Fatalf("ShortPath(home) = %q", got)
+	}
+	// A sibling whose name starts with the home name is not under home.
+	sibling := strings.TrimRight(home, `\/`) + "Other\\x"
+	if got := ShortPath(sibling); got != sibling {
+		t.Fatalf("ShortPath(%q) = %q", sibling, got)
+	}
+	// Non-path text is left alone.
+	if got := ShortPath("built in"); got != "built in" {
+		t.Fatalf("ShortPath = %q", got)
 	}
 }
 

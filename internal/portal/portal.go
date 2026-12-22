@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -164,6 +165,30 @@ const (
 // ErrNotFound marks a source error for a missing resource: the handler answers
 // 404 instead of 400.
 var ErrNotFound = errors.New("not found")
+
+// ShortPath hides the account name in a path for display: the user's home
+// folder becomes "~". Anything not under home is returned unchanged.
+func ShortPath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || p == "" {
+		return p
+	}
+	home = strings.TrimRight(home, `\/`)
+	if len(p) < len(home) {
+		return p
+	}
+	if !strings.HasPrefix(p, home) && !strings.EqualFold(p[:len(home)], home) {
+		return p
+	}
+	rest := p[len(home):]
+	if rest == "" {
+		return "~"
+	}
+	if rest[0] != '\\' && rest[0] != '/' {
+		return p // e.g. C:\Users\AdminOther is not under C:\Users\Admin
+	}
+	return "~" + rest
+}
 
 // TokenAuth wraps h and requires "Authorization: Bearer <token>" for every
 // request that changes something (anything but GET and HEAD); reads stay open,

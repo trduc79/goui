@@ -149,7 +149,7 @@ func metricLogLines(dir, name string, n int) ([]string, error) {
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("no %q record in %s", name, dir)
+	return nil, fmt.Errorf("no %q record in %s", name, portal.ShortPath(dir))
 }
 
 // portalLogs resolves the portal's log sources: the hub's own log and the
@@ -178,7 +178,7 @@ func portalPlugins() []portal.Plugin {
 		if err != nil {
 			continue
 		}
-		p := portal.Plugin{Name: m.Name, Source: reg.Sources[name], Description: m.Description, Disabled: disabled[m.Name]}
+		p := portal.Plugin{Name: m.Name, Source: portal.ShortPath(reg.Sources[name]), Description: m.Description, Disabled: disabled[m.Name]}
 		for _, c := range m.Commands {
 			s := c.Name
 			if len(c.Subs) > 0 && !c.Positional {
@@ -233,7 +233,7 @@ func portalPluginSet(name string, enabled bool) error {
 
 // portalDisk lists the results the disk collector has received on this machine.
 func portalDisk() portal.Disk {
-	d := portal.Disk{Dir: filepath.Join(diskStateDir(), "recv"), Items: []portal.DiskItem{}}
+	d := portal.Disk{Dir: portal.ShortPath(filepath.Join(diskStateDir(), "recv")), Items: []portal.DiskItem{}}
 	key, err := linkKey()
 	if err != nil {
 		d.Error = err.Error()
@@ -412,7 +412,7 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 				Started:   started.Format(time.RFC3339),
 				UptimeSec: time.Since(started).Seconds(),
 				Hub:       hubState(),
-				Note:      "run records: " + dir,
+				Note:      "run records: " + portal.ShortPath(dir),
 			}
 		},
 		Plugins:     portalPlugins,
@@ -420,7 +420,7 @@ func portalSources(started time.Time, dir string, store *jobstore.Store) portal.
 		PluginSet:   portalPluginSet,
 		Logs:        portalLogs(dir),
 		Control:     portalControl,
-		Metrics:     func() any { return map[string]any{"dir": dir, "sources": dashState(dir)} },
+		Metrics:     func() any { return map[string]any{"dir": portal.ShortPath(dir), "sources": dashState(dir)} },
 		Sessions:    portalSessions,
 		Disk:        portalDisk,
 		Alerts:      func() []portal.Alert { return portalAlerts(store, dir, hubState()) },
@@ -470,7 +470,7 @@ func cmdDashboard(args []string) error {
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"dir": dir, "sources": dashState(dir)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"dir": portal.ShortPath(dir), "sources": dashState(dir)})
 	})
 	srv := &http.Server{Addr: addr, Handler: portal.TokenAuth(token, mux), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
