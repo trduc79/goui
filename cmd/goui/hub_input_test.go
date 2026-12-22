@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"goui/internal/rdpbridge"
 )
 
 type fakeSender struct {
@@ -396,5 +398,45 @@ func TestHubRequestCarriesInputMode(t *testing.T) {
 	}
 	if !got.Posted || !got.Strict || got.Technique != "attach" {
 		t.Fatalf("roundtrip = %+v", got)
+	}
+}
+
+// A session is reused only with the same input settings: foreground never
+// shares with background, and background sessions differ by technique. The
+// technique does not matter in the foreground.
+func TestHubInputKey(t *testing.T) {
+	fg := hubInputKey(false, rdpbridge.InputFocusMessages)
+	if fg != hubInputKey(false, rdpbridge.InputAttachFocus) {
+		t.Fatalf("foreground key depends on the technique: %q", fg)
+	}
+	bgFocus := hubInputKey(true, rdpbridge.InputFocusMessages)
+	bgAttach := hubInputKey(true, rdpbridge.InputAttachFocus)
+	if bgFocus == fg || bgAttach == fg {
+		t.Fatalf("background shares a key with foreground: %q %q %q", fg, bgFocus, bgAttach)
+	}
+	if bgFocus == bgAttach {
+		t.Fatalf("background techniques share a key: %q", bgFocus)
+	}
+	def, err := rdpbridge.ParseInputTechnique("")
+	if err != nil || hubInputKey(true, def) != bgFocus {
+		t.Fatalf("an empty technique (older CLI) is not the focus default: %v %q", err, hubInputKey(true, def))
+	}
+}
+
+// An unknown technique is refused before anything runs, instead of silently
+// keeping the previous request's technique (the setting is process-global).
+func TestHubRunRefusesUnknownTechnique(t *testing.T) {
+	rdpbridge.SetInputTechnique(rdpbridge.InputAttachFocus)
+	defer rdpbridge.SetInputTechnique(rdpbridge.InputFocusMessages)
+	h := &hubServer{stats: newHubStats(time.Second), locate: func(uintptr) (uintptr, uintptr, error) {
+		t.Fatal("located a session for a request that should have been refused")
+		return 0, 0, nil
+	}}
+	rep := h.run(&hubJob{req: hubRequest{Cmd: "call", Posted: true, Technique: "bogus"}, ctx: context.Background(), queued: time.Now()})
+	if rep.OK || !strings.Contains(rep.Err, "bogus") {
+		t.Fatalf("reply = %+v, want a refusal naming the technique", rep)
+	}
+	if got := rdpbridge.CurrentInputTechnique(); got != rdpbridge.InputAttachFocus {
+		t.Fatalf("technique changed to %v by a refused request", got)
 	}
 }
