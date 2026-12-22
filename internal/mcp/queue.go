@@ -51,17 +51,17 @@ func newQueueStateWithStore(reg map[string]tool, maxParallel int, store *jobstor
 	return q
 }
 
-// record persists one scheduler event: finished jobs go to the history, and
-// the active snapshot always mirrors the queued and running ones. It runs on
-// the scheduler's single event goroutine.
+// record persists one scheduler event: the active snapshot always mirrors the
+// queued and running ones, and finished jobs go to the history. It runs on the
+// scheduler's single event goroutine.
+//
+// Active is saved BEFORE the history entry is appended: a reader that sees a
+// finished job in the history must never still see it as active.
 func (q *queueState) record(i jobs.JobInfo) {
 	r := recordFromInfo(i)
 	r.Instance = q.store.Instance()
 	if i.State.Terminal() {
 		delete(q.active, i.ID)
-		if err := q.store.Append(r); err != nil {
-			fmt.Fprintf(os.Stderr, "goui: job history: %v\n", err)
-		}
 	} else {
 		q.active[i.ID] = r
 	}
@@ -72,6 +72,11 @@ func (q *queueState) record(i jobs.JobInfo) {
 	sort.Slice(rs, func(a, b int) bool { return rs[a].ID < rs[b].ID })
 	if err := q.store.SaveActive(rs); err != nil {
 		fmt.Fprintf(os.Stderr, "goui: active jobs: %v\n", err)
+	}
+	if i.State.Terminal() {
+		if err := q.store.Append(r); err != nil {
+			fmt.Fprintf(os.Stderr, "goui: job history: %v\n", err)
+		}
 	}
 }
 
