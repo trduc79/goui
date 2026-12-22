@@ -64,10 +64,11 @@ var Table = []Entry{
 	{"storageexplorer", "navigate, tree, filter, sort, break-lease", Background, "posted mouse clicks, characters and keys to the window", Code},
 
 	{"windowsapp", "status, devices", Background, "UI Automation reads", Code},
+	{"windowsapp", "open, connect", Brief, "UI Automation Invoke on buttons and menu items", Code},
+
 	{"edge", "windows", Background, "enumerates top-level windows; never restores or activates", Code},
 	{"edge", "status, tabs, dialog", Background, "UI Automation reads", Code},
-	{"edge", "navigate, activate-tab, answer-dialog", Background, "UI Automation patterns and posted input to the Edge window", Code},
-	{"windowsapp", "open, connect", Brief, "UI Automation Invoke on buttons and menu items", Code},
+	{"edge", "navigate, activate-tab, answer-dialog", Brief, "UI Automation patterns and posted input to the Edge window; Chromium may activate briefly", Code},
 
 	{"remotedesktop", "status, recent, open, connect", Background, "Win32 messages (CB_*, WM_SETTEXT, BM_CLICK); the window is restored without activation", Code},
 

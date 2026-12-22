@@ -143,9 +143,11 @@ func parseDialog(elems []uia.Element) *Dialog {
 	if len(d.Buttons) == 0 && len(d.Fields) == 0 {
 		return nil
 	}
-	low := strings.ToLower(d.Title + " " + d.Text)
+	// Classify from everything readable: a prompt that only says "example.com"
+	// but has "User name"/"Password" fields is still a credential prompt.
+	classify := strings.ToLower(d.Title + " " + d.Text + " " + fieldNames(d) + " " + strings.Join(d.Buttons, " "))
 	for _, hint := range securityHints {
-		if strings.Contains(low, hint) {
+		if strings.Contains(classify, hint) {
 			d.Security = true
 			break
 		}
