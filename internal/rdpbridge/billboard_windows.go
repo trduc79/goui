@@ -47,6 +47,7 @@ type Billboard struct {
 	busyMax   time.Duration
 	busyTimer *time.Timer
 
+	version    string // shown right-aligned in the button bar (SetVersion)
 	flip       bool   // alternates on each repaint tick: see wmTimer
 	menuLabel  string // optional third button that opens a menu (SetMenuButton)
 	menuItems  []MenuItem
@@ -110,6 +111,15 @@ func (bb *Billboard) SetFocused(focused bool) {
 	if changed {
 		bb.invalidate()
 	}
+}
+
+// SetVersion shows text (for example "0.1.0 d8846a0") at the right end of the
+// button bar, so a look at the VM's screen says which build the helper is.
+func (bb *Billboard) SetVersion(v string) {
+	bb.mu.Lock()
+	bb.version = v
+	bb.mu.Unlock()
+	bb.invalidate()
 }
 
 // ButtonBarHeight is the height in pixels of the Stop/Restart bar along the
@@ -245,6 +255,11 @@ func (bb *Billboard) paintButtons(hdc uintptr) {
 		procDeleteObject.Call(fill)
 		r := b.r
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(b.text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+	}
+	if bb.version != "" {
+		top := int32(bb.h - ButtonBarHeight + 6)
+		r := rectStruct{492, top, int32(bb.w) - 8, top + 32}
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(bb.version))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
 	}
 	if hasMenu && bb.menuOpen {
 		for i, it := range bb.menuItems {
@@ -787,6 +802,7 @@ const (
 	wmLButtonUp    = 0x0202
 
 	dtCenter      = 0x0001
+	dtRight       = 0x0002
 	dtVCenter     = 0x0004
 	dtSingleLine  = 0x0020
 	dtNoPrefix    = 0x0800
