@@ -249,8 +249,170 @@ func measureRef(model, ref string) string {
 	return model + "/" + table + ":" + strings.TrimSuffix(col, "]")
 }
 
-// AddMeasure adds a measure node and a measure edge from every column or
-// measure its DAX expression uses.
+// ---- SQL procedure bodies (src=code) ----
+
+var (
+	sqlLineComment  = regexp.MustCompile(`--[^\n]*`)
+	sqlBlockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	insertSelectRe  = regexp.MustCompile(`(?is)\binsert\s+into\s+([\[\]\w.$#@]+)\s*\(([^)]*)\)\s*select\s+(.*?)\s+from\s+([\[\]\w.$#@]+)`)
+	mergeHeadRe     = regexp.MustCompile(`(?is)\bmerge\s+into\s+([\[\]\w.$#@]+)(?:\s+as\s+\w+)?\s+using\s+([\[\]\w.$#@]+)(?:\s+as\s+\w+)?`)
+	mergeSetRe      = regexp.MustCompile(`(?is)\bupdate\s+set\s+(.*?)(?:\bwhen\b|;|$)`)
+	mergeInsRe      = regexp.MustCompile(`(?is)\binsert\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)`)
+	sqlIdentRe      = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_$#@]*`)
+	sqlLiteralRe    = regexp.MustCompile(`'[^']*'`)
+)
+
+// sqlKeywords are never taken as a source column.
+var sqlKeywords = map[string]bool{
+	"SELECT": true, "FROM": true, "WHERE": true, "AND": true, "OR": true, "NOT": true,
+	"NULL": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
+	"AS": true, "ON": true, "JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true,
+	"OUTER": true, "GROUP": true, "BY": true, "ORDER": true, "HAVING": true, "CAST": true,
+	"IS": true, "IN": true, "EXISTS": true, "DISTINCT": true, "TOP": true, "VALUES": true,
+	"SET": true, "INTO": true, "USING": true, "MERGE": true, "INSERT": true, "UPDATE": true,
+}
+
+// cleanSQL removes comments and collapses white space.
+func cleanSQL(s string) string {
+	s = sqlBlockComment.ReplaceAllString(s, " ")
+	s = sqlLineComment.ReplaceAllString(s, " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// normTable is a table name for a map key: no brackets or quotes, lower case.
+func normTable(s string) string {
+	s = strings.NewReplacer("[", "", "]", "", `"`, "", "'", "").Replace(strings.TrimSpace(s))
+	return strings.ToLower(s)
+}
+
+// normCol is a column name: the part after the last dot, no brackets, lower case.
+func normCol(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexByte(s, '.'); i >= 0 {
+		s = s[i+1:]
+	}
+	s = strings.NewReplacer("[", "", "]", "", `"`, "").Replace(s)
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// splitTop splits on commas that are not inside parentheses.
+func splitTop(s string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if rest := strings.TrimSpace(s[start:]); rest != "" {
+		out = append(out, rest)
+	}
+	return out
+}
+
+// sourceCol is the column an expression reads: the last identifier that is
+// neither a keyword nor a function name (literals are ignored).
+func sourceCol(expr string) string {
+	expr = sqlLiteralRe.ReplaceAllString(expr, " ")
+	ids := sqlIdentRe.FindAllString(expr, -1)
+	for i := len(ids) - 1; i >= 0; i-- {
+		id := ids[i]
+		if sqlKeywords[strings.ToUpper(id)] {
+			continue
+		}
+		if m, _ := regexp.MatchString(`(?i)\b`+regexp.QuoteMeta(id)+`\s*\(`, expr); m {
+			continue // a function name
+		}
+		return strings.ToLower(id)
+	}
+	return ""
+}
+
+func cutStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// SQLColumns parses a procedure body's INSERT ... SELECT and MERGE (update set
+// and insert values) into typed column edges with src=code, conf=medium. It
+// returns how many edges it added.
+func (g *ColumnGraph) SQLColumns(body, proc string) int {
+	clean := cleanSQL(body)
+	n := 0
+	for _, m := range insertSelectRe.FindAllStringSubmatch(clean, -1) {
+		target, source := normTable(m[1]), normTable(m[4])
+		tcols, exprs := splitTop(m[2]), splitTop(m[3])
+		for i, e := range exprs {
+			if i >= len(tcols) {
+				break
+			}
+			sc := sourceCol(e)
+			if sc == "" {
+				continue
+			}
+			g.AddEdge(ColEdge{From: source + ":" + sc, To: target + ":" + normCol(tcols[i]),
+				Kind: copyOrExpr(e, sc), Expr: cutStr(strings.TrimSpace(e), 120), Src: "code", Conf: "medium"})
+			n++
+		}
+	}
+	for _, loc := range mergeHeadRe.FindAllStringSubmatchIndex(clean, -1) {
+		target, source := normTable(clean[loc[2]:loc[3]]), normTable(clean[loc[4]:loc[5]])
+		rest := clean[loc[1]:]
+		if m := mergeSetRe.FindStringSubmatch(rest); m != nil {
+			for _, as := range splitTop(m[1]) {
+				lhs, rhs, ok := strings.Cut(as, "=")
+				if !ok {
+					continue
+				}
+				sc := sourceCol(rhs)
+				if sc == "" {
+					continue
+				}
+				g.AddEdge(ColEdge{From: source + ":" + sc, To: target + ":" + normCol(lhs),
+					Kind: ColExpr, Expr: cutStr(strings.TrimSpace(as), 120), Src: "code", Conf: "medium"})
+				n++
+			}
+		}
+		if m := mergeInsRe.FindStringSubmatch(rest); m != nil {
+			cols, vals := splitTop(m[1]), splitTop(m[2])
+			for i, v := range vals {
+				if i >= len(cols) {
+					break
+				}
+				sc := sourceCol(v)
+				if sc == "" {
+					continue
+				}
+				g.AddEdge(ColEdge{From: source + ":" + sc, To: target + ":" + normCol(cols[i]),
+					Kind: copyOrExpr(v, sc), Expr: cutStr(strings.TrimSpace(v), 120), Src: "code", Conf: "medium"})
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// copyOrExpr is copy when the expression is just the column (maybe qualified).
+func copyOrExpr(expr, col string) string {
+	e := strings.ToLower(strings.TrimSpace(expr))
+	e = strings.NewReplacer("[", "", "]", "", `"`, "").Replace(e)
+	if e == col || strings.HasSuffix(e, "."+col) {
+		return ColCopy
+	}
+	return ColExpr
+}
 func (g *ColumnGraph) AddMeasure(model, measure, expr string) int {
 	mid := model + "/[" + measure + "]"
 	g.AddColumn(Column{ID: mid, DS: model, Name: measure, Kind: ColKindMeasure})
