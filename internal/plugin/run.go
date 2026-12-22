@@ -106,10 +106,21 @@ func (m *Manifest) Alive() (port int, ok bool) {
 	return port, true
 }
 
+// errDisabled refuses work for a plugin the operator turned off.
+func (m *Manifest) errDisabled() error {
+	if !m.Disabled() {
+		return nil
+	}
+	return fmt.Errorf("%s is disabled (enable it in the portal: goui dashboard)", m.Name)
+}
+
 // Ensure makes sure the hub is up: used as it is when it answers, started with
 // the manifest's start arguments when it does not. It reports whether it started
 // it.
 func (m *Manifest) Ensure(ctx context.Context, exe string) (started bool, err error) {
+	if err := m.errDisabled(); err != nil {
+		return false, err
+	}
 	if m.Hub == nil {
 		return false, nil
 	}
@@ -147,6 +158,9 @@ func (m *Manifest) Ensure(ctx context.Context, exe string) (started bool, err er
 // button, so a hub left in a bad state can be replaced from inside the session.
 // A hub that was not running is just started.
 func (m *Manifest) RestartHub(ctx context.Context, exe string) error {
+	if err := m.errDisabled(); err != nil {
+		return err
+	}
 	if m.Hub == nil {
 		return fmt.Errorf("%s has no hub to restart", m.Name)
 	}
@@ -223,6 +237,9 @@ func (m *Manifest) withProfile(args []string, profile string) []string {
 // Run checks args against the manifest, makes sure the hub is up, runs the
 // program and returns its output, cut to the manifest's MaxOutput.
 func (m *Manifest) Run(ctx context.Context, exe string, args []string, o RunOptions) ([]byte, error) {
+	if err := m.errDisabled(); err != nil {
+		return nil, err
+	}
 	if err := m.Check(args, o.Caps); err != nil {
 		return nil, err
 	}
@@ -275,4 +292,3 @@ func firstLine(s string) string {
 	}
 	return s
 }
-

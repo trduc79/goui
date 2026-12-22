@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>goui portal</title>
+<style>
+  :root { --bg:#111418; --card:#1a1f26; --line:#2a313b; --fg:#e6e9ee; --dim:#8b95a3; --a:#4aa3ff; --ok:#3ecf8e; --warn:#f5b14a; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; gap:12px; align-items:baseline; padding:14px 20px; border-bottom:1px solid var(--line); }
+  h1 { font-size:17px; margin:0; font-weight:600; }
+  header small { color:var(--dim); }
+  nav { display:flex; gap:4px; padding:10px 20px 0; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  nav button { background:none; border:1px solid transparent; border-bottom:none; color:var(--dim); padding:7px 14px; border-radius:8px 8px 0 0; cursor:pointer; font:inherit; }
+  nav button:hover { color:var(--fg); }
+  nav button.on { color:var(--fg); background:var(--card); border-color:var(--line); }
+  main { padding:16px 20px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(460px,1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; min-width:0; }
+  .card h2 { font-size:15px; margin:0 0 2px; display:flex; gap:10px; align-items:center; text-transform:capitalize; }
+  .card h3 { font-size:12px; color:var(--dim); margin:12px 0 4px; text-transform:uppercase; letter-spacing:.05em; }
+  .card p { margin:6px 0; color:var(--fg); }
+  .pill { display:inline-block; font-size:11px; padding:1px 8px; border-radius:99px; border:1px solid var(--line); color:var(--dim); text-transform:none; }
+  .pill.live { color:var(--ok); border-color:var(--ok); }
+  .pill.off { color:var(--bad); border-color:var(--bad); }
+  .sub { color:var(--dim); font-size:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; margin:0 0 16px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:9px 12px; }
+  .stat b { display:block; font-size:19px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--dim); font-size:11px; }
+  .row { display:grid; grid-template-columns:92px 1fr 86px; gap:8px; align-items:center; margin:5px 0; }
+  .row .t { color:var(--dim); }
+  .track { height:10px; background:#232a33; border-radius:5px; overflow:hidden; }
+  .fill { height:100%; background:var(--a); border-radius:5px; min-width:1px; }
+  .val { text-align:right; font-variant-numeric:tabular-nums; }
+  .hints { margin:10px 0 0; padding:8px 12px; background:#2a2314; border:1px solid #5a4a1c; border-radius:8px; color:#f1d9a0; font-size:13px; }
+  .hints div + div { margin-top:3px; }
+  .ok { margin:10px 0 0; color:var(--ok); font-size:13px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.05em; font-weight:500; }
+  tbody tr:last-child td { border-bottom:none; }
+  tbody tr:hover { background:#1f252d; }
+  td.wrap { white-space:normal; }
+  .num { font-variant-numeric:tabular-nums; color:var(--dim); }
+  .state { font-size:11px; padding:1px 8px; border-radius:99px; border:1px solid var(--line); }
+  .state.running { color:var(--a); border-color:var(--a); }
+  .state.queued { color:var(--warn); border-color:var(--warn); }
+  .state.done { color:var(--ok); border-color:var(--ok); }
+  .state.failed, .state.canceled { color:var(--bad); border-color:var(--bad); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  code { background:#0c0f13; border:1px solid var(--line); border-radius:6px; padding:1px 6px; font:12px Consolas, monospace; }
+  .cap { display:flex; gap:8px; align-items:baseline; padding:3px 0; flex-wrap:wrap; }
+  .cap b { min-width:110px; }
+  .cap span { color:var(--dim); }
+  .controls { display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+  select, button, label, input { font:inherit; }
+  select, input { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:5px 8px; }
+  button { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:5px 12px; cursor:pointer; }
+  button:hover { border-color:var(--a); }
+  button.danger:hover { border-color:var(--bad); color:var(--bad); }
+  pre { margin:0; max-height:60vh; overflow:auto; background:#0c0f13; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:12px/1.5 Consolas, monospace; white-space:pre-wrap; word-break:break-word; }
+  .e { color:var(--bad); } .w { color:var(--warn); }
+  .empty { color:var(--dim); padding:30px 20px; text-align:center; }
+  .msg { color:var(--dim); margin-top:8px; font-size:12px; }
+  .alert { margin:0 0 12px; padding:9px 12px; border-radius:8px; border:1px solid var(--warn); background:#2a2314; color:#f1d9a0; }
+  .alert.error { border-color:var(--bad); background:#2a1616; color:#ffb4b4; }
+  .alert.info { border-color:var(--line); background:#151a20; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>goui portal</h1>
+  <span id="hub" class="pill"></span>
+  <small id="where"></small>
+  <input id="token" type="password" placeholder="action token" autocomplete="off" style="margin-left:auto;width:180px">
+  <small id="clock"></small>
+</header>
+<nav id="tabs">
+  <button data-tab="overview" class="on">Overview</button>
+  <button data-tab="jobs">Jobs</button>
+  <button data-tab="history">History</button>
+  <button data-tab="plugins">Plugins</button>
+  <button data-tab="audit">Audit</button>
+  <button data-tab="sessions">Sessions</button>
+  <button data-tab="radar">Radar</button>
+  <button data-tab="metrics">Metrics</button>
+  <button data-tab="logs">Logs</button>
+</nav>
+<main id="view"><div class="empty">Loading…</div></main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const api = async path => { const r = await fetch(path, {cache:"no-store"}); if (!r.ok) throw new Error((await r.json().catch(()=>({error:r.statusText}))).error || r.statusText); return r.json(); };
+// The action token is kept in the browser only; it is sent with every POST when
+// the server was started with -token.
+const tokenStore = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+let token = (tokenStore && tokenStore.getItem("gouiToken")) || "";
+const post = async (path, body) => {
+  const headers = {"Content-Type": "application/json"};
+  if (token) headers.Authorization = "Bearer " + token;
+  const r = await fetch(path, {method:"POST", headers, body:JSON.stringify(body)});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+};
+const fmtDur = ms => ms >= 60000 ? (ms/60000).toFixed(1)+" min" : ms >= 1000 ? (ms/1000).toFixed(1)+" s" : Math.round(ms)+" ms";
+const bytes = n => !n ? "0 B" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+" GB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+" MB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+" KB" : n+" B";
+const ago = iso => { if (!iso || iso.startsWith("0001-01-01")) return ""; const d = (Date.now() - new Date(iso)) / 1000; if (d < 60) return Math.round(d)+" s ago"; if (d < 3600) return Math.round(d/60)+" min ago"; return (d/3600).toFixed(1)+" h ago"; };
+const uptime = sec => { const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.round(sec%60)}s`; };
+const statePill = s => { const cls = String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); return `<span class="state ${esc(cls)}">${esc(s)}</span>`; };
+const when = j => j.started ? ago(j.started) : j.enqueued ? "queued " + ago(j.enqueued) : "";
+const dur = j => j.started && j.finished ? fmtDur(new Date(j.finished) - new Date(j.started)) : "";
+
+// mounted is the endpoint list from /api: the same page runs in the dashboard
+// and in the agent, which mount different sources.
+const NEED = { jobs: "/api/jobs", history: "/api/history", plugins: "/api/plugins", audit: "/api/audit", sessions: "/api/sessions", radar: "/api/radar", metrics: "/api/metrics", logs: "/api/logs" };
+let mounted = new Set(), controlMsg = "";
+async function loadEndpoints() {
+  try { mounted = new Set((await api("/api")).endpoints); } catch (e) { mounted = new Set(); }
+  document.querySelectorAll("#tabs button").forEach(b => {
+    const need = NEED[b.dataset.tab];
+    b.style.display = need && !mounted.has(need) ? "none" : "";
+  });
+  if (NEED[tab] && !mounted.has(NEED[tab])) {
+    tab = "overview";
+    document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x.dataset.tab === "overview"));
+  }
+}
+
+function table(cols, rows, empty) {
+  if (!rows.length) return `<div class="empty">${esc(empty || "Nothing here yet.")}</div>`;
+  return `<table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+}
+const jname = j => `${esc(j.name)}${j.instance ? ` <span class="pill">${esc(j.instance.split("-").pop())}</span>` : ""}`;
+const jobRow = j => `<tr>
+  <td class="num">${esc(j.id)}</td>
+  <td>${jname(j)}</td>
+  <td>${statePill(j.state)}</td>
+  <td>${esc(j.mode)} / ${esc(j.access)}</td>
+  <td>${esc((j.resources || []).join(", "))}</td>
+  <td>${esc(when(j))}</td></tr>`;
+const histRow = j => `<tr>
+  <td class="num">${esc(j.id)}</td>
+  <td>${jname(j)}</td>
+  <td>${statePill(j.state)}</td>
+  <td class="num">${esc(dur(j))}</td>
+  <td>${esc(when(j))}</td>
+  <td class="wrap e">${esc(j.error || "")}</td></tr>`;
+
+async function overview() {
+  const [st, jobs, hist] = await Promise.all([api("/api/status"), api("/api/jobs"), api("/api/history?limit=5")]);
+  const running = jobs.filter(j => j.state === "running").length, queued = jobs.length - running;
+  let h = `<div class="grid">
+    <div class="stat"><b>${esc(uptime(st.uptime_sec || 0))}</b><span>portal uptime</span></div>
+    <div class="stat"><b>${running}</b><span>running jobs</span></div>
+    <div class="stat"><b>${queued}</b><span>queued jobs</span></div>
+    <div class="stat"><b>${hist.length ? esc(ago(hist[hist.length-1].finished)) : "–"}</b><span>last job finished</span></div>
+    <div class="stat"><b>${esc(st.hub || "–")}</b><span>hub</span></div>
+    <div class="stat"><b>${esc(st.platform || "–")}</b><span>platform · v${esc(st.version || "dev")}</span></div>
+  </div>`;
+  h += `<h2 style="font-size:15px;margin:18px 0 8px">Running now</h2>` + table(["#","job","state","mode","resources","since"], jobs.map(jobRow), "No queued or running jobs.");
+  h += `<h2 style="font-size:15px;margin:18px 0 8px">Recent</h2>` + table(["#","job","state","took","when","error"], hist.slice().reverse().map(histRow), "No finished jobs recorded yet.");
+  if (mounted.has("/api/control")) {
+    h += `<div class="controls" style="margin-top:16px">
+      <button data-action="hub-status">Hub status</button>
+      <button data-action="hub-start">Start hub</button>
+      <button data-action="hub-stop" class="danger">Stop hub</button>
+      <button data-action="hub-restart" class="danger">Restart hub</button>
+      <span class="msg">${esc(controlMsg)}</span></div>`;
+  }
+  return h;
+}
+
+async function jobsView() {
+  const jobs = await api("/api/jobs");
+  const canCancel = mounted.has("POST /api/jobs/{id}/cancel");
+  const canInput = mounted.has("POST /api/jobs/{id}/input");
+  const canSubmit = mounted.has("POST /api/jobs");
+  let h = "";
+  if (canSubmit) {
+    h += `<div class="controls">
+      <input id="sub-tool" value="${esc(subTool)}" placeholder="tool, e.g. goui_slack_search" style="min-width:240px">
+      <input id="sub-args" value="${esc(subArgs)}" placeholder='arguments JSON, e.g. {"query":"invoice"}' style="min-width:280px">
+      <select id="sub-mode"><option value="background" ${subMode === "background" ? "selected" : ""}>background</option><option value="foreground" ${subMode === "foreground" ? "selected" : ""}>foreground</option></select>
+      <button data-action="job-submit">Submit job</button>
+    </div>`;
+  }
+  if (controlMsg && (canSubmit || canCancel || canInput)) h += `<div class="msg">${esc(controlMsg)}</div>`;
+  const rows = jobs.map(j => `<tr>
+    <td class="num">${esc(j.id)}</td>
+    <td>${esc(j.name)}</td>
+    <td>${statePill(j.state)}</td>
+    <td>${esc(j.mode)} / ${esc(j.access)}</td>
+    <td>${esc((j.resources || []).join(", "))}</td>
+    <td>${esc(when(j))}</td>
+    <td>${j.state === "running" && j.input_safe && canInput ? `<button data-input="${esc(j.id)}">input</button> ` : ""}${canCancel ? `<button class="danger" data-cancel="${esc(j.id)}">cancel</button>` : ""}</td>
+  </tr>`);
+  return h + table(["#","job","state","mode","resources","since",""], rows, "No queued or running jobs.");
+}
+
+let histLimit = "50", histState = "";
+let subTool = "", subArgs = "", subMode = "background";
+async function historyView() {
+  const hist = await api("/api/history?limit=" + encodeURIComponent(histLimit));
+  const rows = hist.filter(j => !histState || j.state === histState).slice().reverse().map(histRow);
+  const states = [...new Set(hist.map(j => j.state))].sort();
+  return `<div class="controls">
+      <label>show <select id="hist-limit">${["25","50","100","500","1000"].map(v => `<option ${v===histLimit?"selected":""}>${v}</option>`).join("")}</select> newest</label>
+      <label>state <select id="hist-state"><option value="">all</option>${states.map(s => `<option ${s===histState?"selected":""}>${esc(s)}</option>`).join("")}</select></label>
+    </div>` +
+    table(["#","job","state","took","when","error"], rows, hist.length ? "No jobs match that state." : "No finished jobs recorded yet. The agent writes them under its jobs folder.");
+}
+
+let pluginChecks = null;
+async function pluginsView() {
+  const ps = await api("/api/plugins");
+  if (!ps.length) return `<div class="empty">No plugins found in the plugin folders.</div>`;
+  const canCheck = mounted.has("/api/plugins/check");
+  const canSet = mounted.has("POST /api/plugins/{name}/enable");
+  const check = name => (pluginChecks || []).find(c => c.name === name);
+  let h = `<div class="controls">${canCheck ? `<button data-action="plugin-check">Check availability</button>` : ""}<span class="msg">${esc(controlMsg)}</span></div>`;
+  return h + `<div class="cards">` + ps.map(p => {
+    const c = check(p.name);
+    return `<section class="card">
+    <h2>${esc(p.name)} <span class="pill">${esc(p.source || "unknown source")}</span>${p.disabled ? `<span class="pill off">disabled</span>` : ""}
+      ${canSet ? `<button class="${p.disabled ? "" : "danger"}" style="margin-left:auto" data-plugin="${esc(p.name)}" data-enable="${p.disabled ? "1" : ""}">${p.disabled ? "Enable" : "Disable"}</button>` : ""}</h2>
+    <p>${esc(p.description)}</p>
+    ${c ? `<div class="sub">${c.error ? `program: not found (${esc(c.error)})` : `program: ${esc(c.program)}`}${c.hub_running ? ` · hub running on port ${esc(c.hub_port)}` : ""}</div>` : ""}
+    ${(p.commands || []).length ? `<h3>commands</h3><div class="chips">${p.commands.map(c => `<code>${esc(c)}</code>`).join("")}</div>` : ""}
+    ${(p.capabilities || []).length ? `<h3>opt-in capabilities</h3>` + p.capabilities.map(c => `<div class="cap"><b>${esc(c.name)}</b><span>${esc(c.description)}</span>${c.risk ? `<span class="pill">risk: ${esc(c.risk)}</span>` : ""}</div>`).join("") : ""}
+  </section>`;
+  }).join("") + `</div>`;
+}
+
+const shortTime = s => { if (!s || String(s).startsWith("0001")) return ""; const d = new Date(s); return isNaN(d) ? String(s) : d.toLocaleString(); };
+
+async function radarView() {
+  const d = await api("/api/radar");
+  let h = `<div class="controls"><button data-action="radar-refresh">Refresh</button><span class="sub">Radar hub: ${esc(d.url || "")}</span></div>`;
+  if (d.error) h += `<div class="hints">${esc(d.error)}</div>`;
+  for (const w of (d.warnings || [])) h += `<div class="hints">${esc(w)}</div>`;
+  if (d.brief) h += `<pre style="max-height:30vh">${esc(d.brief)}</pre>`;
+  h += `<div class="grid" style="margin:14px 0">
+    <div class="stat"><b>${esc(d.columns)}</b><span>map columns</span></div>
+    <div class="stat"><b>${esc(d.edges)}</b><span>map edges</span></div>
+    <div class="stat"><b>${esc((d.incidents || []).length)}</b><span>incidents</span></div>
+    <div class="stat"><b>${esc((d.alerts || []).length)}</b><span>alerts</span></div></div>`;
+  h += `<h2 style="font-size:15px;margin:18px 0 8px">Incidents</h2>` + table(["id","day","category","state","first","last"], (d.incidents || []).map(i => `<tr>
+    <td class="num">${esc(i.id)}</td>
+    <td>${esc(i.day || "")}</td>
+    <td>${esc(i.cat || i.category || "")}</td>
+    <td>${statePill(i.state)}</td>
+    <td class="num">${esc(shortTime(i.first))}</td>
+    <td class="num">${esc(shortTime(i.last))}</td></tr>`), "No incidents.");
+  h += `<h2 style="font-size:15px;margin:18px 0 8px">Alerts</h2>` + table(["at","key","detail"], (d.alerts || []).slice(0, 50).map(a => `<tr>
+    <td class="num">${esc(shortTime(a.at))}</td>
+    <td>${esc(a.key || a.job || a.kind || "")}</td>
+    <td class="wrap">${esc(a.text || a.detail || a.msg || JSON.stringify(a).slice(0, 200))}</td></tr>`), "No alerts.");
+  return h;
+}
+
+async function sessionsView() {
+  const ss = await api("/api/sessions");
+  let h = table(["kind","title","state","detail"], ss.map(s => `<tr>
+    <td>${esc(s.kind)}</td>
+    <td>${esc(s.title)}</td>
+    <td>${statePill(s.state)}</td>
+    <td class="wrap">${esc(s.detail || "")}</td></tr>`), "No hub or session state.");
+  if (mounted.has("/api/disk")) {
+    let dk = null, derr = "";
+    try { dk = await api("/api/disk"); } catch (e) { derr = e.message; }
+    h += `<h2 style="font-size:15px;margin:18px 0 8px">Disk received <span class="sub">${esc(dk ? dk.dir || "" : "")}</span></h2>`;
+    if (derr) {
+      h += `<div class="hints">${esc(derr)}</div>`;
+    } else {
+      if (dk.error) h += `<div class="hints">${esc(dk.error)}</div>`;
+      h += table(["job","id","name","state","rows","bytes","error"], (dk.items || []).map(i => `<tr>
+        <td class="num">${esc(i.job)}</td>
+        <td>${esc((i.id || "").slice(0, 8))}</td>
+        <td>${esc(i.name || "")}</td>
+        <td>${esc(i.state)}</td>
+        <td class="num">${esc(i.rows || 0)}</td>
+        <td class="num">${bytes(i.bytes)}</td>
+        <td class="wrap e">${esc(i.error || "")}</td></tr>`), "Nothing received over the disk path yet.");
+    }
+  }
+  return h;
+}
+
+async function auditView() {
+  const es = await api("/api/audit?limit=200");
+  const rows = es.slice().reverse().map(e => `<tr>
+    <td class="num">${esc(new Date(e.time).toLocaleString())}</td>
+    <td>${esc(e.remote || "")}</td>
+    <td>${esc(e.action)}</td>
+    <td>${esc(e.target || "")}</td>
+    <td class="wrap ${e.outcome && e.outcome !== "ok" ? "e" : ""}">${esc(e.outcome || "")}</td></tr>`);
+  return table(["time","from","action","target","outcome"], rows, "No portal actions recorded yet.");
+}
+
+const PHASES = [
+  ["connect","Connect","host"], ["call.send","Send request","host"], ["call.wait","Wait result","host"], ["goodbye","Goodbye","host"],
+  ["helper.task","Task","helper"], ["helper.render","Draw codes","helper"], ["helper.dwell","Code dwell","helper"]
+];
+const STATS = [
+  ["type.lines","lines typed"], ["type.chars","chars typed"], ["type.retypes","retyped lines"], ["type.refused","refused lines"],
+  ["capture.frames","frames read"], ["link.tx.data","data sent"], ["link.tx.ack","acks sent"], ["link.tx.resend","resent"],
+  ["link.rx.data","data received"], ["link.rx.dup","duplicates"], ["link.rx.ahead","early"], ["link.rx.bad","damaged"],
+  ["helper.lines","lines read"]
+];
+function metricCard(s) {
+  const sn = s.snapshot, live = s.age_sec < 5;
+  let h = `<section class="card"><h2>${esc(s.name)} <span class="pill ${live?"live":""}">${live?"live":"idle "+Math.round(s.age_sec)+" s"}</span></h2>`;
+  if (!sn) return h + `<div class="sub">no metrics yet</div></section>`;
+  h += `<div class="sub">run time ${fmtDur(sn.elapsed_ms)} · updated ${new Date(s.updated).toLocaleTimeString()}</div>`;
+  const rows = PHASES.filter(p => sn.phases[p[0]] && sn.phases[p[0]].n > 0);
+  const total = Math.max(sn.elapsed_ms, 1);
+  for (const [k,label] of rows) {
+    const p = sn.phases[k], pct = Math.min(100, 100*p.ms/total);
+    h += `<div class="row"><span class="t">${label}</span><div class="track"><div class="fill" style="width:${pct}%"></div></div><span class="val">${fmtDur(p.ms)} <small style="color:var(--dim)">×${p.n}</small></span></div>`;
+  }
+  const lk = sn.phases["capture.look"], rd = sn.phases["capture.read"], ty = sn.phases["type.send"];
+  h += `<div class="grid" style="margin:12px 0 4px">`;
+  for (const [k,label] of STATS) if (sn.counts[k]) h += `<div class="stat"><b>${sn.counts[k]}</b><span>${label}</span></div>`;
+  if (ty && sn.counts["type.chars"]) h += `<div class="stat"><b>${(ty.ms/sn.counts["type.chars"]).toFixed(1)} ms</b><span>per typed char</span></div>`;
+  if (lk && lk.n) h += `<div class="stat"><b>${fmtDur(lk.ms/lk.n)}</b><span>screen look avg (${lk.n})</span></div>`;
+  if (rd && rd.n) h += `<div class="stat"><b>${fmtDur(rd.ms/rd.n)}</b><span>code read avg (${rd.n})</span></div>`;
+  h += `</div>`;
+  if (sn.disk) {
+    const d = sn.disk;
+    h += `<div class="sub">disk ${esc(d.state||"?")}${d.kbs?` · ${d.kbs} KB/s`:""} · ${d.xfers} transfer${d.xfers==1?"":"s"} · ${d.chunks} chunks · ${bytes(d.bytes)}${d.stuck?` · ${d.stuck} stuck`:""}${d.err?` · ${esc(d.err)}`:""}</div>`;
+  }
+  h += sn.hints && sn.hints.length ? `<div class="hints">${sn.hints.map(x=>`<div>• ${esc(x)}</div>`).join("")}</div>` : `<div class="ok">Nothing stands out.</div>`;
+  const logs = (s.logs||[]).slice(-60).map(l => {
+    const t = new Date(l.t).toLocaleTimeString(), m = esc(l.m);
+    const c = /fail|error|lost|refus|not visible/i.test(l.m) ? "e" : /retry|resend|repair|busy|red/i.test(l.m) ? "w" : "";
+    return `<span class="${c}">${t} ${m}</span>`;
+  }).join("\n");
+  return h + `<details><summary>log (last ${Math.min(60,(s.logs||[]).length)} lines)</summary><pre>${logs}</pre></details></section>`;
+}
+async function metricsView() {
+  const d = await api("/api/metrics");
+  if (!d.sources.length) return `<div class="empty">No records in ${esc(d.dir)} yet. Start the host or helper and refresh.</div>`;
+  return `<div class="cards">` + d.sources.map(metricCard).join("") + `</div>`;
+}
+
+let logSource = "hub", logLines = "200", logPaused = false;
+async function logsView() {
+  let content = "paused";
+  if (!logPaused) {
+    const d = await api(`/api/logs?source=${encodeURIComponent(logSource)}&lines=${encodeURIComponent(logLines)}`);
+    content = d.lines.length ? d.lines.join("\n") : "(the log is empty)";
+  }
+  return `<div class="controls">
+      <label>source <select id="log-source">${["hub","host","helper"].map(s => `<option ${s===logSource?"selected":""}>${s}</option>`).join("")}</select></label>
+      <label>lines <select id="log-lines">${["100","200","500","1000","5000"].map(v => `<option ${v===logLines?"selected":""}>${v}</option>`).join("")}</select></label>
+      <label><input type="checkbox" id="log-pause" ${logPaused?"checked":""}> pause</label>
+    </div><pre>${esc(content)}</pre>`;
+}
+
+const views = { overview, jobs: jobsView, history: historyView, plugins: pluginsView, audit: auditView, sessions: sessionsView, radar: radarView, metrics: metricsView, logs: logsView };
+let tab = "overview", renderedTab = "", generation = 0;
+
+// alertBanner is the top-of-page warning strip: failed jobs, no hub, stale records.
+async function alertBanner() {
+  if (!mounted.has("/api/alerts")) return "";
+  try {
+    const as = await api("/api/alerts");
+    return as.map(a => `<div class="alert ${esc(a.level)}">${esc(a.text)}</div>`).join("");
+  } catch (e) {
+    return "";
+  }
+}
+
+async function refresh(auto) {
+  const focused = document.activeElement;
+  if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
+  if (auto && (tab === "audit" || tab === "radar")) return; // read on demand, not polled
+  const gen = ++generation, myTab = tab;
+  // Keep the log box where the reader left it when the same tab re-renders.
+  const oldPre = document.querySelector("#view pre");
+  const keep = renderedTab === myTab && oldPre ? {
+    top: oldPre.scrollTop,
+    atBottom: oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 6
+  } : null;
+  try {
+    const [html, banner] = await Promise.all([views[myTab](), alertBanner()]);
+    if (gen !== generation || myTab !== tab) return; // a newer render won
+    $("#view").innerHTML = banner + html;
+    const pre = document.querySelector("#view pre");
+    if (keep && pre) pre.scrollTop = keep.atBottom ? pre.scrollHeight : keep.top;
+    renderedTab = myTab;
+    const st = await api("/api/status");
+    if (gen !== generation) return;
+    $("#hub").textContent = st.hub || "";
+    $("#hub").className = "pill " + (/running/.test(st.hub || "") ? "live" : "");
+    $("#where").textContent = st.note || "";
+  } catch (e) {
+    if (gen === generation) $("#view").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+  $("#clock").textContent = new Date().toLocaleTimeString();
+}
+
+document.getElementById("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  tab = b.dataset.tab;
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+  refresh();
+});
+document.addEventListener("input", e => {
+  const t = e.target;
+  if (t.id === "sub-tool") subTool = t.value;
+  else if (t.id === "sub-args") subArgs = t.value;
+});
+document.addEventListener("change", e => {
+  const t = e.target;
+  if (t.id === "log-source") logSource = t.value;
+  else if (t.id === "log-lines") logLines = t.value;
+  else if (t.id === "log-pause") logPaused = t.checked;
+  else if (t.id === "hist-limit") histLimit = t.value;
+  else if (t.id === "hist-state") histState = t.value;
+  else if (t.id === "sub-mode") subMode = t.value;
+  else return;
+  refresh();
+});
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b || (!b.dataset.action && !b.dataset.cancel && !b.dataset.plugin && !b.dataset.input)) return;
+  controlMsg = "";
+  try {
+    if (b.dataset.cancel) {
+      if (!confirm(`Cancel job ${b.dataset.cancel}?`)) return;
+      await post(`/api/jobs/${encodeURIComponent(b.dataset.cancel)}/cancel`, {});
+    } else if (b.dataset.input) {
+      const data = prompt(`Input for job ${b.dataset.input}`);
+      if (data === null) return;
+      await post(`/api/jobs/${encodeURIComponent(b.dataset.input)}/input`, {input: data});
+      controlMsg = `input sent to job ${b.dataset.input}`;
+    } else if (b.dataset.plugin) {
+      const name = b.dataset.plugin, enable = b.dataset.enable === "1";
+      if (!enable && !confirm(`Disable plugin ${name}? Its commands will refuse to run.`)) return;
+      await post(`/api/plugins/${encodeURIComponent(name)}/${enable ? "enable" : "disable"}`, {});
+      controlMsg = `${name} ${enable ? "enabled" : "disabled"}`;
+    } else if (b.dataset.action === "plugin-check") {
+      pluginChecks = await api("/api/plugins/check");
+      controlMsg = `checked ${pluginChecks.length} plugin${pluginChecks.length === 1 ? "" : "s"}`;
+    } else if (b.dataset.action === "job-submit") {
+      const raw = subArgs.trim();
+      const out = await post("/api/jobs", {tool: subTool.trim(), arguments: raw ? JSON.parse(raw) : {}, mode: subMode});
+      subTool = subArgs = "";
+      controlMsg = `job ${out.job_id} ${out.state}`;
+    } else if (b.dataset.action && b.dataset.action.startsWith("hub-")) {
+      const action = b.dataset.action;
+      if ((action === "hub-stop" || action === "hub-restart") && !confirm(`Really ${action === "hub-stop" ? "stop" : "restart"} the hub?`)) return;
+      b.disabled = true;
+      const out = await post("/api/control", {action});
+      controlMsg = `${action}: ${JSON.stringify(out.result)}`;
+    }
+  } catch (err) {
+    controlMsg = err.message;
+  }
+  refresh();
+});
+loadEndpoints().then(() => refresh()); setInterval(() => refresh(true), 2000);
+const tokenInput = document.getElementById("token");
+tokenInput.value = token;
+tokenInput.addEventListener("input", () => {
+  token = tokenInput.value;
+  if (tokenStore) tokenStore.setItem("gouiToken", token);
+});
+</script>
+</body>
+</html>

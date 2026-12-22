@@ -8,6 +8,12 @@ import (
 	"goui/internal/shellreq"
 )
 
+// diskRedact reports whether a disk export redacts: the caller's wish, unless
+// the operator started the helper with -disk-raw.
+func (s *Service) diskRedact(want bool) bool {
+	return want && !s.cfg.DiskRaw
+}
+
 // diskFormat checks Opts.To and Opts.Fmt for a table result and returns the format.
 func diskFormat(o shellreq.Opts) (string, error) {
 	if o.To != shellreq.ToDisk {
@@ -24,8 +30,9 @@ func diskFormat(o shellreq.Opts) (string, error) {
 
 // exportTable sends a whole table, as the command produced it, to the disk path:
 // no reply row limit and no byte budget, only the disk path's own limits. The
-// values are redacted exactly as a reply would redact them. The reply is one small
-// row about the transfer.
+// values are redacted exactly as a reply would redact them, unless the operator
+// started the helper with -disk-raw. The reply is one small row about the
+// transfer.
 func (s *Service) exportTable(ctx context.Context, t *Table, family, verb string, o shellreq.Opts, redact bool, ent *auditEntry, t0 time.Time) ([]byte, error) {
 	if s.export == nil {
 		return nil, fmt.Errorf("%s: the disk path is off on this helper (start it with -disk; see docs/disk.md)", family)

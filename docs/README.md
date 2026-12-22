@@ -9,6 +9,7 @@
 | [plugins.md](plugins.md) | Driving other tools in the remote session: plugin manifests, the edge (edgeai) plugin, opt-in capabilities, cloning a profile, adding a plugin |
 | [operations.md](operations.md) | Commands and flags, billboard, safe typing, emergency stop, hub, deployment |
 | [metrics-and-tuning.md](metrics-and-tuning.md) | Metrics, dashboard, test runs, performance history, tuning |
+| [portal.md](portal.md) | Web portal hub: API, job store, tabs, and the feature map for status, jobs, history, plugins, logs, hub control |
 | [testing.md](testing.md) | Unit and live tests, environment variables, how to run them |
 | [disk.md](disk.md) | **Phases D1-D2 (implemented, not yet run on the real drive):** big results over the redirected drive: sealed chunks, drive watchdog, collector, `job export`, `-to disk` for sql, az and recipes, `goui disk` |
 | [shell.md](shell.md) | **Phase 1 (implemented):** Azure CLI (read-only allowlist), PowerShell and the saved context through the helper: usage, compact results, short ids, helper flags, limits, audit log |

@@ -60,6 +60,22 @@ func (s *Store) SaveSnapshot(seq uint64, pos map[string]Pos, v any) (string, err
 	return final, nil
 }
 
+// MaxSnapshotSeq is the highest snapshot sequence number on disk (0 if none).
+func (s *Store) MaxSnapshotSeq() uint64 {
+	ents, err := os.ReadDir(filepath.Join(s.dir, "snapshot"))
+	if err != nil {
+		return 0
+	}
+	var max uint64
+	for _, e := range ents {
+		var n uint64
+		if _, err := fmt.Sscanf(e.Name(), "radar-%d.gob", &n); err == nil && n > max {
+			max = n
+		}
+	}
+	return max
+}
+
 // LoadSnapshot decodes the newest snapshot that is readable into v (a non-nil
 // pointer of the type that was saved). A corrupt newest file falls back to the
 // one before it.

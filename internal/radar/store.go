@@ -26,9 +26,11 @@ import (
 // Store is the one writer of a Radar folder. A second hub is refused by the
 // lock.
 type Store struct {
-	dir  string
-	lock *fileLock
-	mu   sync.Mutex
+	dir      string
+	lock     *fileLock
+	readOnly bool  // a reader never truncates a torn line: the hub owns recovery
+	skipped  int64 // bytes of an unterminated tail a reader skipped (reported, never cut)
+	mu       sync.Mutex
 }
 
 // Pos names a place in a log: a file relative to the Radar folder and a byte
@@ -83,7 +85,8 @@ func (s *Store) logPath(kind string, at time.Time) string {
 }
 
 // Append writes one record as one line, in one write, and flushes it. It returns
-// where the line is, for a snapshot.
+// where the next record of the kind will start (the end of this line), which is
+// what a snapshot stores.
 func (s *Store) Append(kind string, at time.Time, rec any) (Pos, error) {
 	if err := checkKind(kind); err != nil {
 		return Pos{}, err
@@ -120,7 +123,7 @@ func (s *Store) Append(kind string, at time.Time, rec any) (Pos, error) {
 	if err := f.Close(); err != nil {
 		return Pos{}, err
 	}
-	return Pos{File: rel, Off: off}, nil
+	return Pos{File: rel, Off: off + int64(len(b))}, nil
 }
 
 func marshalLine(rec any) ([]byte, error) {
@@ -195,6 +198,10 @@ func (s *Store) ReplayFrom(kind string, p Pos, fn func(line []byte) error) error
 	return nil
 }
 
+// SkippedTail is how many bytes of an unterminated tail a read-only replay
+// skipped. The hub recovers the torn line; a reader only reports it.
+func (s *Store) SkippedTail() int64 { return s.skipped }
+
 // LastPos is where the next append of a kind will go (the end of its last file).
 func (s *Store) LastPos(kind string) (Pos, error) {
 	files, err := s.Files(kind)
@@ -236,6 +243,12 @@ func (s *Store) replayFile(rel string, off int64, last bool, fn func([]byte) err
 			}
 			if !last {
 				return fmt.Errorf("%s: a partial line at %d in a file that is not the last", rel, pos)
+			}
+			if s.readOnly {
+				// The hub is probably writing it right now: skip it, count it,
+				// and never cut it.
+				s.skipped += int64(len(line))
+				return nil
 			}
 			return s.cutTorn(rel, pos, int64(len(line)))
 		}

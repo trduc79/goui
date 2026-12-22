@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="radar-token" content="__TOKEN__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radar</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d2330; --bg:#f6f7f9; --line:#d7dbe2; --card:#fff; --muted:#5c6575; --bad:#b3261e; --warn:#8a5a00; --ok:#1e6b3a; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6e9ef; --bg:#14171c; --line:#2c323c; --card:#1b1f26; --muted:#9aa3b2; --bad:#ff8a80; --warn:#ffce6b; --ok:#7ee2a8; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 "Segoe UI", system-ui, sans-serif; color:var(--fg); background:var(--bg); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; }
+  h1 { font-size:15px; letter-spacing:.18em; margin:0; }
+  nav { display:flex; gap:4px; }
+  nav button { border:1px solid transparent; background:none; color:var(--muted); padding:5px 10px; border-radius:6px; cursor:pointer; font:inherit; }
+  nav button.on { color:var(--fg); border-color:var(--line); background:var(--bg); }
+  #status { margin-left:auto; color:var(--muted); }
+  main { padding:18px; max-width:1200px; }
+  .toolbar { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+  input { font:inherit; padding:6px 9px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
+  .toolbar button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; }
+  .asof { color:var(--muted); display:flex; gap:6px; align-items:center; }
+  .issues { position:relative; height:12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; margin-bottom:14px; overflow:hidden; }
+  .issues .mark { position:absolute; top:0; bottom:0; background:var(--warn); opacity:.8; cursor:pointer; }
+  .issues .mark.bad { background:var(--bad); }
+  svg .box { fill:var(--card); stroke:var(--line); }
+  svg .arrow { stroke:var(--muted); fill:none; color:var(--muted); }
+  svg text { fill:var(--fg); font-size:12px; font-family:inherit; }
+  .card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--muted); border-radius:8px; padding:10px 14px; margin-bottom:10px; }
+  .card.open, .card.acknowledged { border-left-color:var(--warn); }
+  .card.resolved { border-left-color:var(--ok); }
+  .card.recovered { border-left-color:var(--ok); opacity:.8; }
+  .card h3 { margin:0 0 4px; font-size:14px; }
+  .card h3 small { color:var(--muted); font-weight:400; margin-left:6px; }
+  .card p { margin:2px 0; color:var(--muted); }
+  .note { font-size:12px; }
+  table { border-collapse:collapse; width:100%; background:var(--card); }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  ul { margin:4px 0 12px; padding-left:20px; }
+  h4 { margin:10px 0 2px; color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.06em; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RADAR</h1>
+  <nav id="tabs">
+    <button data-tab="today" class="on">Today</button>
+    <button data-tab="map">Flow map</button>
+    <button data-tab="timeline">Timeline</button>
+    <button data-tab="reports">Reports</button>
+    <button data-tab="review">Review</button>
+    <button data-tab="columns">Columns</button>
+    <button data-tab="brief">Brief</button>
+    <button data-tab="alerts">Alerts</button>
+  </nav>
+  <span id="status"></span>
+</header>
+<main>
+  <section id="today">
+    <div id="incidents"></div>
+  </section>
+
+  <section id="map" hidden>
+    <div class="toolbar">
+      <input id="mapNode" placeholder="node key (e.g. sql:dw/dbo.Orders)" size="46">
+      <label class="asof">as of <input id="mapAt" type="datetime-local"></label>
+      <button id="mapGo">Show lineage</button>
+      <button id="mapNow">Now</button>
+    </div>
+    <div class="toolbar">
+      <button id="stepBack5">◀ 5m</button>
+      <button id="stepBack60">◀ 1h</button>
+      <button id="stepBackDay">◀ 1d</button>
+      <button id="play">▶ play</button>
+      <button id="stepFwd5">5m ▶</button>
+      <button id="stepFwd60">1h ▶</button>
+      <button id="stepFwdDay">1d ▶</button>
+    </div>
+    <div id="issues" class="issues" title="issues over time (click one to jump there)"></div>
+    <div id="mapOut"></div>
+  </section>
+
+  <section id="timeline" hidden>
+    <div class="toolbar">
+      <input id="etaTarget" placeholder="target node" size="40">
+      <input id="etaDue" placeholder="due (RFC3339, optional)" size="24">
+      <button id="etaGo">ETA</button>
+    </div>
+    <div id="etaOut"></div>
+  </section>
+
+  <section id="reports" hidden>
+    <table id="commits">
+      <thead><tr><th>id</th><th>dataset</th><th>every</th><th>by</th><th>tier</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section id="review" hidden>
+    <div id="suggestions"></div>
+  </section>
+
+  <section id="columns" hidden>
+    <div class="toolbar">
+      <input id="colDS" placeholder="dataset key (optional)" size="40">
+      <button id="colGo">Show columns</button>
+    </div>
+    <div id="colTrace"></div>
+    <table id="colTable">
+      <thead><tr><th>column</th><th>dataset</th><th>kind</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section id="brief" hidden>
+    <pre id="briefText"></pre>
+  </section>
+
+  <section id="alerts" hidden>
+    <div id="alertList"></div>
+  </section>
+</main>
+<script src="/radar.js"></script>
+</body>
+</html>

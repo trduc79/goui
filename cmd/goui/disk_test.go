@@ -2,12 +2,15 @@ package main
 
 import (
 	"compress/gzip"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"goui/internal/disktalk"
 	"goui/internal/rdpbridge"
+	"goui/internal/shellx"
 )
 
 func TestPlanDiskCalls(t *testing.T) {
@@ -43,6 +46,37 @@ func TestPlanDiskCalls(t *testing.T) {
 	call, err = planShellCall("job", []string{"export", "9"}, shellCLI{})
 	if err != nil || call.op != rdpbridge.ExecDisk || call.arg != `{"op":"export","id":9}` {
 		t.Errorf("job export: %q %v", call.arg, err)
+	}
+}
+
+// -disk-raw is the operator's flag, and it reaches the shell config.
+func TestDiskRawFlag(t *testing.T) {
+	var d diskFlags
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	d.register(fs)
+	var c shellx.Config
+	d.apply(&c)
+	if c.DiskRaw {
+		t.Error("raw is on by default")
+	}
+	if err := fs.Parse([]string{"-disk-raw"}); err != nil {
+		t.Fatal(err)
+	}
+	d.apply(&c)
+	if !c.DiskRaw {
+		t.Error("-disk-raw did not reach the shell config")
+	}
+}
+
+// diskMetrics is the one place the disk path's state meets the dashboard record.
+func TestDiskMetricsWiring(t *testing.T) {
+	old := rdpbridge.Stats
+	rdpbridge.Stats = rdpbridge.NewMetrics()
+	defer func() { rdpbridge.Stats = old }()
+	diskMetrics(disktalk.Metrics{State: "slow", KBs: 41, Xfers: 2, Chunks: 7, Bytes: 3 << 20, Stuck: 1, Err: "E"})
+	d := rdpbridge.Stats.Snapshot().Disk
+	if d == nil || *d != (rdpbridge.DiskInfo{State: "slow", KBs: 41, Xfers: 2, Chunks: 7, Bytes: 3 << 20, Stuck: 1, Err: "E"}) {
+		t.Fatalf("disk metrics = %+v", d)
 	}
 }
 

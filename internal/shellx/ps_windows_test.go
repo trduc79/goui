@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -142,6 +143,161 @@ func TestPSRedactsOutput(t *testing.T) {
 	out, _ = off.PS(context.Background(), psArg(t, shellreq.PSReq{Script: `"4111 1111 1111 1111"`}))
 	if !strings.Contains(string(out), "4111 1111 1111 1111") {
 		t.Errorf("redact off still masked: %s", out)
+	}
+}
+
+// -disk-raw reaches a ps table export.
+func TestPSDiskRaw(t *testing.T) {
+	needPowerShell(t)
+	const card = "4111111111111111"
+	for _, raw := range []bool{false, true} {
+		s, _ := newTestService(t, "ps", func(c *Config) { c.Redact, c.DiskRaw = true, raw })
+		fe := &fakeExport{}
+		s.SetExporter(fe.fn)
+		arg := psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ note = "card ` + card + `" }`,
+			Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+		if _, err := s.PS(context.Background(), arg); err != nil {
+			t.Fatal(err)
+		}
+		hasCard := false
+		for _, row := range fe.rows {
+			for _, v := range row {
+				if strings.Contains(fmt.Sprint(v), card) {
+					hasCard = true
+				}
+			}
+		}
+		if hasCard != raw {
+			t.Errorf("raw=%v: card present=%v in %v", raw, hasCard, fe.rows)
+		}
+	}
+}
+
+// -to disk streams the script's output: a table as CSV records, text as lines,
+// and the capture limit no longer applies.
+func TestPSStreamsToDisk(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", func(c *Config) { c.CaptureMax = 512 })
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `1..200 | ForEach-Object { [pscustomobject]@{ n = $_ } }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if len(fe.rows) != 200 || fe.req.Format != "csv" || len(fe.req.Cols) != 1 || fe.req.Cols[0] != "n" {
+		t.Fatalf("%d rows, req %+v", len(fe.rows), fe.req)
+	}
+	if fe.rows[199][0] != "200" {
+		t.Errorf("last row = %v", fe.rows[199])
+	}
+}
+
+func TestPSTextToDisk(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `"line one"; "line two"`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsText}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if fe.req.Format != "text" || strings.Join(fe.lines, "|") != "line one|line two" {
+		t.Fatalf("lines %q, req %+v", fe.lines, fe.req)
+	}
+}
+
+// A script that fails after some output must fail the transfer, not finish it.
+func TestPSStreamFailureIsNotComplete(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ n = 1 }; throw "boom"`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+	if fe.feedErr == nil {
+		t.Error("the feed saw a complete result: the transfer would look complete")
+	}
+	// A script that dies before its first output fails the same way.
+	fe = &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg = psArg(t, shellreq.PSReq{Script: `throw "early"`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err == nil {
+		t.Fatal("an early failure was accepted")
+	}
+	if fe.req.Feed != nil {
+		t.Error("an export was started for a script that failed before its output")
+	}
+	// exit skips the end marker, so it counts as a failure (documented).
+	fe = &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg = psArg(t, shellreq.PSReq{Script: `"line one"; exit 0`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsText}})
+	if _, err := s.PS(context.Background(), arg); err == nil {
+		t.Error("exit was accepted")
+	}
+	if fe.feedErr == nil {
+		t.Error("exit looked like a complete result")
+	}
+}
+
+// An empty result is a valid empty transfer, and -cols matches like a reply
+// (case-insensitively, keeping the table's spelling).
+func TestPSStreamEmptyAndCols(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `@()`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if fe.req.Feed == nil || fe.feedErr != nil || len(fe.rows) != 0 {
+		t.Errorf("empty result: export %+v, feed %v, %d rows", fe.req.Format, fe.feedErr, len(fe.rows))
+	}
+	// A column asked of an empty result is still an error.
+	arg = psArg(t, shellreq.PSReq{Script: `@()`, Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"nope"}}})
+	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "printed nothing") {
+		t.Errorf("cols on an empty result: %v", err)
+	}
+	// The spelling of a matched column is the table's.
+	fe = &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg = psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ Name = "x"; Id = 1 }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"name"}}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if len(fe.req.Cols) != 1 || fe.req.Cols[0] != "Name" || len(fe.rows) != 1 || fe.rows[0][0] != "x" {
+		t.Errorf("cols %v, rows %v", fe.req.Cols, fe.rows)
+	}
+}
+
+// -cols and -fmt apply to a streamed ps table.
+func TestPSStreamColsAndJSONL(t *testing.T) {
+	needPowerShell(t)
+	s, _ := newTestService(t, "ps", nil)
+	fe := &fakeExport{}
+	s.SetExporter(fe.fn)
+	arg := psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ a = 1; b = 2 }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"b"}, Fmt: "jsonl"}})
+	if _, err := s.PS(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if fe.req.Format != "jsonl" || len(fe.req.Cols) != 1 || fe.req.Cols[0] != "b" {
+		t.Errorf("request %+v", fe.req)
+	}
+	if len(fe.rows) != 1 || len(fe.rows[0]) != 1 || fe.rows[0][0] != "2" {
+		t.Errorf("rows %v", fe.rows)
+	}
+	// An unknown column is refused.
+	arg = psArg(t, shellreq.PSReq{Script: `[pscustomobject]@{ a = 1 }`,
+		Opts: shellreq.Opts{To: shellreq.ToDisk, As: shellreq.AsTable, Cols: []string{"nope"}}})
+	if _, err := s.PS(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "no column") {
+		t.Errorf("unknown column: %v", err)
 	}
 }
 

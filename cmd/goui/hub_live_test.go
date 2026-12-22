@@ -49,7 +49,7 @@ func TestLiveHub(t *testing.T) {
 
 	h := &hubServer{
 		key: key, auth: rdpbridge.LinkAuth(key), reuse: 6 * time.Second,
-		jobs: make(chan *hubJob, 64), start: time.Now(),
+		jobs: make(chan *hubJob, 64), stats: newHubStats(6 * time.Second),
 		locate: func(uintptr) (uintptr, uintptr, error) { return bb.HWND(), bb.HWND(), nil },
 	}
 	if err := os.MkdirAll(hubSocketPathDir(), 0o700); err != nil {

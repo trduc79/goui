@@ -88,7 +88,8 @@ func TestCheckAzRefused(t *testing.T) {
 		{"datafactory pipeline", "allowlist"},
 		{"datafactory pipeline get", "allowlist"},
 		{"datafactory factory-run list", "allowlist"},
-		{"storage blob list", "allowlist"},
+		{"storage blob delete", "not allowed"},
+		{"storage blob upload", "allowlist"},
 		{"sql db list-usages", "allowlist"},
 		{"datafactory pipeline list extra words after the path", ""},
 		// flags

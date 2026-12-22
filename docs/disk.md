@@ -34,6 +34,15 @@ goui disk ls                                     what the host has received
 goui disk get 7 -o pay.csv                       copy the result (a name ending .gz stays compressed)
 goui disk drop 7
 ```
+`goui dashboard` shows the disk path's drive health, rate and transfer totals next to the link
+metrics (the helper's and the host's records; open http://localhost:8787).
+
+`goui disk bench -disk-dir <the share as this machine sees it>` measures the drive (Phase D0):
+latency of stat, create, close, read, rename, delete and listing, and throughput at several block
+sizes, with FILE_FLAG_WRITE_THROUGH and with several files at once. It writes only in its own
+folder and deletes it, and prints a table for metrics-and-tuning.md. Run it inside the remote
+session; the end-to-end delay and a disconnect need the host and are printed as notes.
+
 A job comes from any shell call that ran long (see "Jobs" in shell.md). `job export` sends what the
 job **kept** (up to 256 KB / 5000 rows: values are as the job shaped them, times and ids may be
 the short forms, and `more` says if rows were left out). For the whole result, use `-to disk`.
@@ -51,9 +60,15 @@ number is the transfer's number for `disk status`, `disk ls` and `disk get`.
   connection with a rolled-back transaction and the SELECT guard. The output carries an end marker:
   a query that dies half way (or a helper that stops reading) makes the transfer **fail**, never
   look complete. `-cols` does not apply (choose the columns in the SELECT).
-- **az, adf and the other recipes, ps (as=table or json)** export the whole table the command
-  produced (all REST pages are followed). They are not streamed: the helper holds the table first.
-  `-changed`, write actions and text output refuse `-to disk`.
+- **az, adf and the other recipes, ps as=json** export the whole table the command produced (all
+  REST pages are followed). They are not streamed: the helper holds the table first. `-changed`
+  and write actions refuse `-to disk`.
+- **ps as=table or text** is streamed: CSV records (or text lines) go to the cutter as PowerShell
+  prints them, so the capture limit does not apply. The script ends with a marker, and a script
+  that dies half way makes the transfer **fail**, never look complete; a script that calls `exit`
+  skips the marker and counts as a failure too (let it end instead), and so does a script whose
+  last output has no trailing newline (the marker would join it). `-cols` and `-fmt csv|jsonl`
+  apply as they would to a reply.
 - **Redaction** is applied to every cell exactly as a reply would (card numbers masked) unless the
   operator turned it off.
 - **Speed.** The rows are formatted by a small compiled class (`Add-Type`): 120,000 rows of ten
@@ -91,7 +106,7 @@ A `-o` target inside OneDrive, Dropbox or Google Drive is refused without `-forc
   `recv.copy`, `recv.delete`.
 - The owner confirmed that data may leave the remote for the host and that the environment is
   managed and audited (plan-powershell-helper.md section 13). Redaction is applied by the shell
-  families when the job was shaped; `-disk-raw` is not built.
+  families when the job was shaped; `-disk-raw` (a helper flag only) turns it off for the disk path.
 
 ## Testing
 The unit tests need nothing. The live tests need a SQL Server and are skipped unless set:
@@ -122,6 +137,7 @@ the middle of a stream (no process left behind).
 | `-disk-host-min-free` | 2GB | stop when the host reports less free space |
 | `-disk-job-max`, `-disk-spool-max` | 2GB, 5GB | per transfer, all staging |
 | `-disk-keep`, `-disk-give-up` | 72h, 6h | staging retention; no-progress limit |
+| `-disk-raw` | off | do not redact card numbers and e-mail addresses in disk exports (helper side only; the host cannot ask for it) |
 
 Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|get|drop`.
 
@@ -132,10 +148,9 @@ Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|ge
 opens it with its own tools. The export tool needs `-disk` on the helper.
 
 ## Not built yet
-- **D0** measurements on the real drive (latency, throughput, antivirus, disconnect behaviour). The
-  defaults above are estimates from the plan.
-- **D2, the rest:** ps streaming (a script that prints more than the capture limit, and text
-  output); `-disk-raw`.
-- **D3** several streams, `-disk-yield`, the dashboard, the long run
+- **D0** measurements on the real drive: `goui disk bench` is built, but it has not run on the real
+  remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
+  the plan. Antivirus and disconnect behaviour still need a person.
+- **D3** several streams, `-disk-yield`, the long run
   test; `ReadDirectoryChangesW` (the collector rescans every 2 s instead).
 - **D4** host to remote uploads and the request queue (needs its own review).

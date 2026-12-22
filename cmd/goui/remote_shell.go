@@ -191,13 +191,21 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		arg, err := marshalArg(shellreq.AzReq{Args: args, Query: c.query, Opts: opts})
 		return remoteCall{op: rdpbridge.ExecAz, arg: arg, render: render}, err
 
-	case "adf", "recipe":
+	case "adf", "dbx", "blob", "recipe":
 		if len(args) == 0 {
-			return remoteCall{}, errors.New("usage: goui remote adf <recipe> [name=value ...]   e.g. goui remote adf runs since=24h status=Failed   (goui remote adf -list shows the recipes)")
+			return remoteCall{}, errors.New("usage: goui remote adf|dbx <recipe> [name=value ...]   e.g. goui remote adf runs since=24h status=Failed   (goui remote adf -list shows the recipes)")
 		}
 		name := args[0]
-		if sub == "adf" && !strings.Contains(name, ".") {
-			name = "adf." + name
+		if !strings.Contains(name, ".") {
+			if sub == "adf" {
+				name = "adf." + name
+			}
+			if sub == "dbx" {
+				name = "dbx." + name
+			}
+			if sub == "blob" {
+				name = "blob." + name
+			}
 		}
 		if err := shellx.CheckRecipe(name, args[1:]); err != nil {
 			return remoteCall{}, err
@@ -428,14 +436,14 @@ func cmdRemoteShell(sub string, args []string) error {
 		fs.BoolVar(&cli.asCSV, "csv", false, "print CSV")
 		fs.StringVar(&cli.out, "o", "", "write the output to this file instead of the screen")
 	}
-	if sub == "adf" || sub == "recipe" || sub == "sql" {
+	if sub == "adf" || sub == "dbx" || sub == "blob" || sub == "recipe" || sub == "sql" {
 		fs.BoolVar(&cli.changed, "changed", false, "send only the rows that are new or different since the last identical call (watching runs)")
 		fs.BoolVar(&cli.list, "list", false, "print the recipes and stop")
 	}
-	if sub == "sql" || sub == "az" || sub == "adf" || sub == "recipe" || sub == "ps" {
+	if sub == "sql" || sub == "az" || sub == "adf" || sub == "dbx" || sub == "blob" || sub == "recipe" || sub == "ps" {
 		fs.StringVar(&cli.to, "to", "", "disk: send the whole result over the disk path (no row cap; see docs/disk.md) instead of back in the reply")
 	}
-	if sub == "job" || sub == "disk" || sub == "sql" || sub == "az" || sub == "adf" || sub == "recipe" || sub == "ps" {
+	if sub == "job" || sub == "disk" || sub == "sql" || sub == "az" || sub == "adf" || sub == "dbx" || sub == "blob" || sub == "recipe" || sub == "ps" {
 		fs.StringVar(&cli.fmtName, "fmt", "", "export format: csv (default for tables), jsonl or text")
 	}
 	if sub == "job" {
@@ -475,7 +483,7 @@ func cmdRemoteShell(sub string, args []string) error {
 		return err
 	}
 	if cli.list {
-		if sub == "adf" || sub == "recipe" || sub == "sql" {
+		if sub == "adf" || sub == "dbx" || sub == "blob" || sub == "recipe" || sub == "sql" {
 			for _, l := range shellx.RecipeNames() {
 				if sub == "sql" && !strings.HasPrefix(l, "sql.") {
 					continue

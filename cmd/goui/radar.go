@@ -1,0 +1,115 @@
+package main
+
+import (
+	"crypto/rand"
+	_ "embed"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"goui/internal/radar"
+)
+
+//go:embed radar.html
+var radarHTML []byte
+
+//go:embed radar.js
+var radarJS []byte
+
+// cmdRadar: the Radar hub. `serve` runs the one-writer JSON API the dashboard,
+// the CLI and the MCP tools use.
+func cmdRadar(args []string) error {
+	if len(args) == 0 || args[0] != "serve" {
+		return errors.New("usage: goui radar serve [-addr 127.0.0.1:8788] [-dir <folder>] [-token <token>]")
+	}
+	fs := flag.NewFlagSet("radar serve", flag.ContinueOnError)
+	addr := fs.String("addr", "127.0.0.1:8788", "listen address (localhost only)")
+	dir := fs.String("dir", "", "the Radar folder (default: %LOCALAPPDATA%\\goui\\radar)")
+	token := fs.String("token", "", "API token (default: random, printed at start)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *dir == "" {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			base = os.TempDir()
+		}
+		*dir = filepath.Join(base, "goui", "radar")
+	}
+	host, _, err := net.SplitHostPort(*addr)
+	if err != nil {
+		return fmt.Errorf("radar: %q is not host:port", *addr)
+	}
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return fmt.Errorf("radar: listen on localhost only, not %q", host)
+	}
+	if *token == "" {
+		tok, err := randomToken()
+		if err != nil {
+			return err
+		}
+		*token = tok
+	}
+	api, err := radar.NewAPI(*dir, *token)
+	if err != nil {
+		return err
+	}
+	defer api.Close()
+	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute}
+	fmt.Printf("radar: serving %s on http://%s (token %s)\n", *dir, *addr, *token)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Println("radar:", err)
+		}
+	}()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	<-sig
+	return srv.Close()
+}
+
+func randomToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("radar: no random source for the token: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// radarMux serves the API and the dashboard page on one localhost origin.
+func radarMux(api *radar.API, token string) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/api/radar/", api.Handler())
+	mux.HandleFunc("GET /radar.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(radarJS)
+	})
+	mux.Handle("GET /{$}", radarPage(token))
+	return mux
+}
+
+// radarPage is the dashboard HTML with the token for the API calls, under a
+// strict CSP (this origin only).
+func radarPage(token string) http.Handler {
+	page := strings.Replace(string(radarHTML), "__TOKEN__", html.EscapeString(token), 1)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
+		io.WriteString(w, page)
+	})
+}

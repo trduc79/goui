@@ -14,6 +14,11 @@ type Options struct {
 	// MaxParallel bounds the background lane (foreground jobs always run
 	// alone). Values below 1 mean 1.
 	MaxParallel int
+	// OnEvent, when set, receives every job lifecycle change (queued,
+	// running, done, failed, canceled) in order, from one goroutine. It may
+	// block without delaying scheduling, and must not call back into the
+	// scheduler.
+	OnEvent func(JobInfo)
 }
 
 // Scheduler runs jobs on two lanes: an exclusive foreground lane and a
@@ -32,6 +37,13 @@ type Scheduler struct {
 	closed  bool
 	allDone chan struct{}
 
+	// events queue job lifecycle changes for OnEvent; the wake channel is a
+	// hint and evClosed ends the consumer once the queue is empty.
+	evQueue  []JobInfo
+	evWake   chan struct{}
+	evClosed bool
+	evDone   chan struct{}
+
 	wg sync.WaitGroup
 }
 
@@ -40,7 +52,51 @@ func New(opts Options) *Scheduler {
 	if opts.MaxParallel < 1 {
 		opts.MaxParallel = 1
 	}
-	return &Scheduler{opts: opts, running: map[uint64]*Job{}}
+	s := &Scheduler{opts: opts, running: map[uint64]*Job{}}
+	if opts.OnEvent != nil {
+		s.evWake = make(chan struct{}, 1)
+		s.evDone = make(chan struct{})
+		go s.eventLoop(opts.OnEvent)
+	}
+	return s
+}
+
+// eventLoop delivers queued lifecycle events in order. The queue lives under
+// s.mu and is unbounded, so a slow listener delays delivery but never loses an
+// event (a dropped terminal event would leave a job in the active snapshot
+// forever).
+func (s *Scheduler) eventLoop(fn func(JobInfo)) {
+	defer close(s.evDone)
+	for {
+		s.mu.Lock()
+		if len(s.evQueue) == 0 {
+			if s.evClosed {
+				s.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+			<-s.evWake // a wake is pending or will be sent on the next event
+			continue
+		}
+		e := s.evQueue[0]
+		s.evQueue[0] = JobInfo{}
+		s.evQueue = s.evQueue[1:]
+		s.mu.Unlock()
+		fn(e)
+	}
+}
+
+// notifyLocked queues j's current state for OnEvent without blocking
+// scheduling. s.mu must be held, and j.mu must not be.
+func (s *Scheduler) notifyLocked(j *Job) {
+	if s.evWake == nil || s.evClosed {
+		return
+	}
+	s.evQueue = append(s.evQueue, j.info())
+	select {
+	case s.evWake <- struct{}{}:
+	default: // a wake is already pending
+	}
 }
 
 // ErrClosed is returned when submitting to a shut-down scheduler.
@@ -79,6 +135,7 @@ func (s *Scheduler) Submit(spec Spec) (*Job, error) {
 	} else {
 		s.bg = insertSorted(s.bg, j)
 	}
+	s.notifyLocked(j) // queued
 	s.tryScheduleLocked()
 	return j, nil
 }
@@ -133,6 +190,7 @@ func (s *Scheduler) cancelQueuedLocked(j *Job) {
 	close(j.done)
 	j.mu.Unlock()
 	s.totals.Canceled++
+	s.notifyLocked(j)
 }
 
 // Status reports the running and queued jobs and lifetime totals.
@@ -197,9 +255,37 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	}
 	select {
 	case <-wait:
-		return nil
-	case <-ctx.Done():
+		s.closeEvents(ctx)
 		return ctx.Err()
+	case <-ctx.Done():
+		// Jobs may still report: close the queue once they all finish so the
+		// event goroutine does not leak.
+		go func() {
+			<-wait
+			s.closeEvents(context.Background())
+		}()
+		return ctx.Err()
+	}
+}
+
+// closeEvents marks the event queue closed and waits for OnEvent to drain it,
+// or for ctx to be done.
+func (s *Scheduler) closeEvents(ctx context.Context) {
+	s.mu.Lock()
+	if s.evWake == nil || s.evClosed {
+		s.mu.Unlock()
+		return
+	}
+	s.evClosed = true
+	select {
+	case s.evWake <- struct{}{}: // wake a consumer waiting on an empty queue
+	default:
+	}
+	done := s.evDone
+	s.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -309,6 +395,7 @@ func (s *Scheduler) startLocked(j *Job) {
 	ctx := j.ctx
 	j.mu.Unlock()
 	s.running[j.id] = j
+	s.notifyLocked(j) // running
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -363,6 +450,7 @@ func (s *Scheduler) finish(j *Job, res any, err error) {
 	case Canceled:
 		s.totals.Canceled++
 	}
+	s.notifyLocked(j) // done, failed or canceled
 	s.tryScheduleLocked()
 	s.mu.Unlock()
 }

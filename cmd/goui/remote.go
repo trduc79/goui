@@ -389,6 +389,7 @@ func cmdHelper(args []string) error {
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
+	diskCfg.apply(&shellCfg)
 	stopVK, err := parseStopKey(stopKey)
 	if err != nil {
 		return err
@@ -880,7 +881,7 @@ func setupPluginMenu(bb *rdpbridge.Billboard) {
 	reg := registry()
 	for _, name := range reg.Names() {
 		m, err := reg.Get(name)
-		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 {
+		if err != nil || m.Hub == nil || len(m.Hub.Stop) == 0 || m.Disabled() {
 			continue
 		}
 		if exe, err := m.FindExe(pluginExe[name]); err == nil {

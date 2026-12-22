@@ -84,7 +84,7 @@ type hubServer struct {
 	reuse time.Duration
 	idle  time.Duration
 	jobs  chan *hubJob
-	start time.Time
+	stats *hubStats
 	// locate finds the remote session window for a request (tests replace it).
 	locate func(hwnd uintptr) (session, input uintptr, err error)
 
@@ -100,10 +100,7 @@ type hubServer struct {
 	scripts  scriptsSent
 	sess     *rdpbridge.HostSession
 	sessKey  string
-	sessHWND uintptr
 	lastDone time.Time
-	calls    int
-	connects int
 }
 
 // inputQueueSize bounds stdin lines buffered for one command (and early ones).
@@ -311,20 +308,13 @@ func locateSession(hwnd uintptr) (uintptr, uintptr, error) {
 	return session, input, nil
 }
 
-func (h *hubServer) status() string {
-	state := "no session open"
-	if h.sess != nil && h.sess.Alive() {
-		state = fmt.Sprintf("session open, last command %v ago (closes after %v idle)", time.Since(h.lastDone).Round(time.Second), h.reuse)
-	}
-	return fmt.Sprintf("hub up %v; %s; %d commands, %d connections", time.Since(h.start).Round(time.Second), state, h.calls, h.connects)
-}
-
 func (h *hubServer) dropSession(say bool) {
 	if h.sess == nil {
 		return
 	}
 	s := h.sess
 	h.sess = nil
+	h.stats.setSession(false)
 	if say {
 		rdpbridge.Logf("hub: closing the session")
 	}
@@ -355,13 +345,16 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 		return nil, 0, false, 0, err
 	}
 	s.SendTimeout = 0
-	h.sess, h.sessKey, h.sessHWND = s, k, session
-	h.connects++
+	h.sess, h.sessKey = s, k
+	h.stats.connected()
+	h.stats.setSession(true)
 	return s, session, false, time.Since(t0).Milliseconds(), nil
 }
 
 func (h *hubServer) run(job *hubJob) hubReply {
 	req := job.req
+	h.stats.setRunning(true)
+	defer h.stats.setRunning(false)
 	module, quiet := req.Module, req.Quiet
 	if module == 0 {
 		module = defaultCodeModule
@@ -433,12 +426,12 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			rep.Err = err.Error()
 			return rep
 		}
-		h.calls++
 		sess.Release() // the user's own window comes back until the next command
 		if !res.OK {
 			rep.Err = "helper: " + string(res.Data)
 			return rep
 		}
+		h.stats.commandDone() // a successful command, not a retried attempt
 		rep.OK, rep.Data = true, res.Data
 		return rep
 	}
@@ -456,15 +449,17 @@ func (h *hubServer) worker(ctx context.Context, stop context.CancelFunc) {
 			h.dropSession(true)
 			return
 		case job := <-h.jobs:
+			h.stats.setQueued(len(h.jobs))
 			if job.ctx.Err() != nil {
 				h.abandonInput(job.req.Call)
 				job.reply <- hubReply{Err: "cancelled before it started"}
 				continue
 			}
 			job.reply <- h.run(job)
+			h.stats.setQueued(len(h.jobs))
 			lastActive = time.Now()
 		case <-tk.C:
-			if h.sess != nil && time.Since(h.lastDone) >= h.reuse {
+			if h.sess != nil && (!h.sess.Alive() || time.Since(h.lastDone) >= h.reuse) {
 				h.dropSession(true) // free the helper and give the window back
 			}
 			if h.sess == nil && h.idle > 0 && time.Since(lastActive) >= h.idle {
@@ -513,7 +508,7 @@ func (h *hubServer) handle(ctx context.Context, stop context.CancelFunc, c net.C
 	}
 	switch req.Cmd {
 	case "status":
-		reply(hubReply{OK: true, Status: "(queued behind running commands is not shown)"})
+		reply(hubReply{OK: true, Status: h.stats.String()})
 		return
 	case "stop":
 		reply(hubReply{OK: true, Status: "stopping"})
@@ -535,6 +530,7 @@ func (h *hubServer) handle(ctx context.Context, stop context.CancelFunc, c net.C
 	job := &hubJob{req: req, ctx: jctx, reply: make(chan hubReply, 1), queued: time.Now()}
 	select {
 	case h.jobs <- job:
+		h.stats.setQueued(len(h.jobs)) // the worker's own updates cover the rest
 	case <-ctx.Done():
 		return
 	}
@@ -616,7 +612,7 @@ func cmdRemoteHub(args []string) error {
 		defer col.Close()
 		rdpbridge.Logf("hub: disk collector on %s", diskDir)
 	}
-	h := &hubServer{key: key, auth: auth, reuse: reuse, idle: idle, jobs: make(chan *hubJob, 64), start: time.Now(), locate: locateSession}
+	h := &hubServer{key: key, auth: auth, reuse: reuse, idle: idle, jobs: make(chan *hubJob, 64), stats: newHubStats(reuse), locate: locateSession}
 	rdpbridge.Logf("hub: started (key fingerprint %s), session kept %v after the last command", fingerprint(key), reuse)
 	h.listen(ctx, stop, ln)
 	rdpbridge.Logf("hub: stopped")

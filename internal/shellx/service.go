@@ -37,6 +37,14 @@ type Config struct {
 	SQLMaxTimeout time.Duration // longest a call may ask for (100s)
 	SQLReadRows   int           // rows read from the server (2000); a call can ask for up to 5000
 
+	// Databricks: workspace aliases for the CLI with a login profile.
+	DbxProfiles map[string]DbxProfile
+	DbxExe      string
+	DbxTimeout  time.Duration
+
+	// Blob: the account/container[/prefix] the blob family may read.
+	BlobAllow []BlobScope
+
 	// ScriptCache is how many PowerShell scripts the helper keeps in memory for the
 	// host to run again by hash. Zero: none.
 	ScriptCache int
@@ -66,7 +74,10 @@ type Config struct {
 	PSCLM  bool
 	Audit  string // off, hash (default) or full
 	Redact bool   // mask card numbers and e-mail addresses in ps output
-	Dir    string // state folder (default ~/goui/shell)
+	// DiskRaw lets the disk path export unredacted rows (-disk-raw). It is a
+	// helper-side flag only: the host cannot ask for it.
+	DiskRaw bool
+	Dir     string // state folder (default ~/goui/shell)
 }
 
 // Has reports whether a family is on.
@@ -120,7 +131,9 @@ type Service struct {
 	changed changedState
 	writes  writeConfirm
 	armBase string // tests point this at a local server
+	pbiBase string // tests point this at a local Power BI server
 	azLoc   azLocator
+	dbxExec dbxExec // tests replace the Databricks CLI
 }
 
 // New validates cfg, fills in defaults and opens the state folder.
@@ -190,6 +203,19 @@ func New(cfg Config) (*Service, error) {
 			cfg.SQLReadRows = 2000
 		}
 	}
+	if cfg.DbxProfiles == nil {
+		profiles, err := LoadDbxProfiles(os.Environ())
+		if err != nil {
+			return nil, err
+		}
+		cfg.DbxProfiles = profiles
+	}
+	if cfg.DbxTimeout <= 0 {
+		cfg.DbxTimeout = 60 * time.Second
+	}
+	if err := blobAllowFromEnv(&cfg); err != nil {
+		return nil, err
+	}
 	s := &Service{
 		cfg:   cfg,
 		ctx:   newCtxStore(filepath.Join(cfg.Dir, "ctx.json")),
@@ -251,8 +277,8 @@ func (s *Service) Describe() []string {
 	}
 	out = append(out, fmt.Sprintf("shell jobs: a call goes to the background after %v (at most %d at once, stopped after %v, kept %v)",
 		s.cfg.JobWait, s.cfg.Jobs, s.cfg.JobTimeout, s.cfg.JobKeep))
-	out = append(out, fmt.Sprintf("shell: reply budget %d bytes / %d rows, audit %s in %s, redact %v",
-		s.cfg.MaxBytes, s.cfg.MaxRows, s.cfg.Audit, s.cfg.Dir, s.cfg.Redact))
+	out = append(out, fmt.Sprintf("shell: reply budget %d bytes / %d rows, audit %s in %s, redact %v, disk raw %v",
+		s.cfg.MaxBytes, s.cfg.MaxRows, s.cfg.Audit, s.cfg.Dir, s.cfg.Redact, s.cfg.DiskRaw))
 	return out
 }
 

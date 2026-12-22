@@ -41,6 +41,7 @@ type diskFlags struct {
 	slow, window, hostMinFree, jobMax sizeFlag
 	spoolMax                          sizeFlag
 	ackEvery, ackWait, keep, giveUp   time.Duration
+	raw                               bool
 }
 
 // sizeFlag is an int64 that reads 256KB, 16MB, 2GB.
@@ -76,6 +77,12 @@ func (s sizeFlag) or(def int64) int64 {
 	return s.v
 }
 
+// apply lets the disk flags reach the shell config: -disk-raw is the only one
+// that changes how a disk export is shaped.
+func (d diskFlags) apply(c *shellx.Config) {
+	c.DiskRaw = d.raw
+}
+
 func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&d.path, "disk", os.Getenv("GOUI_DISK"), "send big results through the redirected drive: the shared folder as seen from this session, e.g. \\\\tsclient\\G\\goui-disk; env GOUI_DISK; default off (see docs/disk.md)")
 	fs.DurationVar(&d.chunkTarget, "disk-chunk-target", 30*time.Second, "wanted time to write one chunk")
@@ -93,6 +100,7 @@ func (d *diskFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&d.ackWait, "disk-ack-wait", 30*time.Minute, "no ack for this long: the transfer waits for the host")
 	fs.DurationVar(&d.keep, "disk-keep", 72*time.Hour, "staged chunks are kept this long after a transfer ends")
 	fs.DurationVar(&d.giveUp, "disk-give-up", 6*time.Hour, "no progress for this long: the transfer fails (the chunks are kept, disk resume tries again)")
+	fs.BoolVar(&d.raw, "disk-raw", false, "do not redact card numbers and e-mail addresses in disk exports (the host cannot ask for this; off is the safe default)")
 }
 
 func goHome() string {
@@ -121,7 +129,8 @@ func setupDisk(d diskFlags, key []byte) error {
 		Drive:  disktalk.DriveConfig{OpTimeout: d.opTimeout, IOBlock: int(d.ioBlock.or(1 << 20)), MaxStuck: d.maxStuck, SlowRate: float64(d.slow.or(32 << 10))},
 		Sizing: disktalk.Sizing{Target: d.chunkTarget, Min: int(d.chunkMin.or(256 << 10)), Max: int(d.chunkMax.or(16 << 20))},
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
-		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Audit: audit,
+		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
+		Metrics: diskMetrics,
 	}
 	h, err := disktalk.NewHelper(cfg)
 	if err != nil {
@@ -173,11 +182,17 @@ func hostAudit(event string, f map[string]any) {
 	}
 }
 
+// diskMetrics hands the disk path's state to the process's dashboard record.
+func diskMetrics(m disktalk.Metrics) {
+	rdpbridge.Stats.SetDisk(rdpbridge.DiskInfo{State: m.State, KBs: m.KBs, Xfers: m.Xfers,
+		Chunks: m.Chunks, Bytes: m.Bytes, Stuck: m.Stuck, Err: m.Err})
+}
+
 func openCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
 	if recv == "" {
 		recv = filepath.Join(diskStateDir(), "recv")
 	}
-	return disktalk.NewCollector(disktalk.CollectorConfig{Dir: dir, RecvDir: recv, Keys: disktalk.NewKeys(key), Audit: hostAudit})
+	return disktalk.NewCollector(disktalk.CollectorConfig{Dir: dir, RecvDir: recv, Keys: disktalk.NewKeys(key), Audit: hostAudit, Metrics: diskMetrics})
 }
 
 func startCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
@@ -194,7 +209,7 @@ func startCollector(key []byte, dir, recv string) (*disktalk.Collector, error) {
 
 func cmdDisk(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui disk collect|ls|get|drop  (see docs/disk.md)")
+		return errors.New("usage: goui disk collect|ls|get|drop|bench  (see docs/disk.md)")
 	}
 	sub := args[0]
 	fs := newFlagSet("disk " + sub)
@@ -207,8 +222,42 @@ func cmdDisk(args []string) error {
 		fs.BoolVar(&gunzip, "gunzip", false, "decompress even when -o ends in .gz")
 		fs.BoolVar(&force, "force", false, "allow -o inside a OneDrive, Dropbox or Google Drive folder")
 	}
+	var mb int64
+	var tries int
+	var streams string
+	var through, keep bool
+	if sub == "bench" {
+		fs.Int64Var(&mb, "mb", 64, "megabytes written per throughput run")
+		fs.IntVar(&tries, "tries", 20, "tries per latency measurement")
+		fs.StringVar(&streams, "streams", "1,2,4", "files written at once, comma separated")
+		fs.BoolVar(&through, "through", true, "also measure FILE_FLAG_WRITE_THROUGH")
+		fs.BoolVar(&keep, "keep", false, "keep the test folder on the share")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if sub == "bench" {
+		if dir == "" {
+			return errors.New("usage: goui disk bench -disk-dir \\\\tsclient\\G\\goui-disk")
+		}
+		var ns []int
+		for _, p := range strings.Split(streams, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(p))
+			if err != nil || n < 1 || n > 8 {
+				return fmt.Errorf("-streams: %q is not a count (1..8)", p)
+			}
+			ns = append(ns, n)
+		}
+		if mb < 1 || tries < 1 {
+			return errors.New("-mb and -tries must be at least 1")
+		}
+		rep, err := disktalk.RunBench(disktalk.BenchConfig{Dir: dir, Size: mb << 20, Tries: tries,
+			Streams: ns, Through: through, Keep: keep})
+		if err != nil {
+			return err
+		}
+		rep.Print(os.Stdout)
+		return nil
 	}
 	key, err := linkKey()
 	if err != nil {
@@ -288,7 +337,7 @@ func cmdDisk(args []string) error {
 		}
 		return c.Drop(args[1])
 	}
-	return fmt.Errorf("unknown disk command %q (collect, ls, get, drop)", sub)
+	return fmt.Errorf("unknown disk command %q (collect, ls, get, drop, bench)", sub)
 }
 
 func errSuffix(e string) string {

@@ -203,6 +203,38 @@ func TestConfigAtomicAndAllOrNothing(t *testing.T) {
 	}
 }
 
+func TestReadOnlyReplayReportsTheTail(t *testing.T) {
+	s, dir := openTemp(t)
+	at := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	if _, err := s.Append("runs", at, rec{N: 1}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runs", "2026-12.jsonl")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"n":2`)
+	f.Close()
+	before, _ := os.Stat(path)
+	s.Close()
+
+	ro, err := OpenRead(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	if err := ro.Replay("runs", func([]byte) error { n++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || ro.SkippedTail() == 0 {
+		t.Errorf("n = %d, skipped = %d", n, ro.SkippedTail())
+	}
+	if after, _ := os.Stat(path); after.Size() != before.Size() {
+		t.Error("the reader cut the tail")
+	}
+}
+
 func TestSecondHubIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	a, err := Open(dir)

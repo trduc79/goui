@@ -17,16 +17,16 @@ import (
 
 // remoteOpts are the parsed options of `goui remote <sub>`.
 type remoteOpts struct {
-	teamsSub                        string
-	pluginName                      string
-	pluginArgs                      []string
-	pluginProfile                   string
-	actForeground                   bool
-	actAction, actName, actType     string
-	actValue                        string
-	actNth                          int
-	app, out                        string
-	max                             int
+	teamsSub                    string
+	pluginName                  string
+	pluginArgs                  []string
+	pluginProfile               string
+	actForeground               bool
+	actAction, actName, actType string
+	actValue                    string
+	actNth                      int
+	app, out                    string
+	max                         int
 }
 
 // remoteCall is one helper operation: what to send, and how to print the reply.
