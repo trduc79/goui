@@ -933,13 +933,13 @@ func queueRequest(args []string, cli shellCLI, c remoteConn) error {
 		return err
 	}
 	keys := disktalk.NewKeys(key)
-	seq, err := disktalk.Enqueue(cli.diskDir, ns, keys, op, arg)
+	seq, rid, err := disktalk.Enqueue(cli.diskDir, ns, keys, op, arg, wait > 0)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("queued request %d (op %#x) in %s\n", seq, op, filepath.Join(cli.diskDir, ns, "in"))
 	if wait > 0 {
-		out, err := readQueuedResponse(cli.diskDir, ns, keys, seq, time.Duration(wait)*time.Second)
+		out, err := readQueuedResponse(cli.diskDir, ns, keys, seq, rid, time.Duration(wait)*time.Second)
 		if err != nil {
 			return err
 		}
@@ -948,27 +948,34 @@ func queueRequest(args []string, cli shellCLI, c remoteConn) error {
 	return nil
 }
 
-// readQueuedResponse waits for the helper's answer to request seq on the share
-// and returns its data (or its error). The answer file is removed once read.
-func readQueuedResponse(dir, ns string, keys disktalk.Keys, seq uint64, wait time.Duration) ([]byte, error) {
+// readQueuedResponse waits for the helper's answer to request seq (with id rid)
+// on the share and returns its data (or its error). The answer file is removed
+// once read. A stale answer for an older request with the same sequence number
+// is ignored, not printed.
+func readQueuedResponse(dir, ns string, keys disktalk.Keys, seq uint64, rid string, wait time.Duration) ([]byte, error) {
 	p := filepath.Join(dir, ns, "out", disktalk.ResponseDir, disktalk.ResponseName(seq))
 	deadline := time.Now().Add(wait)
 	for {
 		if b, err := os.ReadFile(p); err == nil {
-			if hdr, pt, err := disktalk.Open(keys.Queue(ns), b); err == nil && hdr.Kind == disktalk.KindRequest {
-				_ = os.Remove(p)
+			if hdr, pt, err := disktalk.Open(keys.Queue(ns), b); err == nil &&
+				hdr.Kind == disktalk.KindRequest && uint64(hdr.Index) == seq && hdr.Attempt == 3 {
 				var m struct {
+					Seq  uint64 `json:"seq"`
+					RID  string `json:"rid"`
 					OK   bool   `json:"ok"`
-					Data string `json:"data"`
+					Data []byte `json:"data"`
 					Err  string `json:"err"`
 				}
-				if err := json.Unmarshal(pt, &m); err != nil {
-					return nil, err
+				if err := json.Unmarshal(pt, &m); err == nil && m.Seq == seq && m.RID == rid {
+					_ = os.Remove(p)
+					if !m.OK {
+						if m.Err == "" {
+							m.Err = "the request failed"
+						}
+						return nil, errors.New(m.Err)
+					}
+					return m.Data, nil
 				}
-				if !m.OK {
-					return nil, errors.New(m.Err)
-				}
-				return []byte(m.Data), nil
 			}
 		}
 		if time.Now().After(deadline) {
