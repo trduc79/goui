@@ -1,6 +1,7 @@
 package rdpbridge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
@@ -29,7 +30,13 @@ type codeWatcher struct {
 	seen  time.Time       // when the code was last found
 	tint  visualcode.Tint // colour of the code's dark modules in the last sighting
 	badAt time.Time       // when the code was last seen red or yellow
+	idle  bool            // the watcher's last own sighting was the helper's idle code
 }
+
+// idlePayload is what the helper shows while it waits for a host knock. The
+// host cannot read it as a link frame, so the transport drops it, but the host
+// can see the code, find where to click, and tell that the helper is idle.
+var idlePayload = []byte("idle")
 
 // busyWait is the longest the host waits for a yellow (task running) code to
 // turn black before it gives up. The helper clears its own yellow after its task
@@ -99,12 +106,23 @@ func (w *codeWatcher) look() {
 	if err != nil {
 		return
 	}
-	box, _, _, err := w.params.DecodeNear(img, w.box())
+	box, _, payload, err := w.params.DecodeNear(img, w.box())
 	if err != nil {
 		return
 	}
 	w.SetTint(visualcode.DarkTint(img, box))
 	w.SetCode(box)
+	w.mu.Lock()
+	w.idle = bytes.Equal(payload, idlePayload)
+	w.mu.Unlock()
+}
+
+// helperIdle reports whether the watcher's last own sighting showed the
+// helper's idle code, waiting for a knock, rather than a session's frames.
+func (w *codeWatcher) helperIdle() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.idle
 }
 
 // watch keeps capturing the session every 10 ms until stop is called, so

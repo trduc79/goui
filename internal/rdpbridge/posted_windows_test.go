@@ -30,7 +30,7 @@ func TestPostRefusesAStaleHandle(t *testing.T) {
 	if validInputTarget(42, 42) || validInputTarget(0, 0) {
 		t.Fatal("an invalid handle passed validation")
 	}
-	if err := postTextKeys(0, 42, "abc", 0); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if err := postTextKeys(0, 42, "abc", 0, InputFocusMessages); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("postTextKeys err = %v", err)
 	}
 	if err := postClick(0, 42, 1, 2); err == nil || !strings.Contains(err.Error(), "refusing") {
@@ -122,5 +122,19 @@ func TestPostedFocusWaitsThroughYellow(t *testing.T) {
 	}
 	if waited := time.Since(start); waited < 150*time.Millisecond {
 		t.Fatalf("returned after %v, while the code was still yellow", waited)
+	}
+}
+
+// A background connection posts with the technique it asked for; a foreground
+// one posts only its goodbye, behind the session, with the one that works
+// there, even when auto fell back from a technique that just failed.
+func TestSessionTechnique(t *testing.T) {
+	for _, asked := range []InputTechnique{InputFocusMessages, InputPost, InputAttachFocus, InputSendTimeout} {
+		if got := sessionTechnique(true, asked); got != asked {
+			t.Errorf("background, asked %v: %v", asked, got)
+		}
+		if got := sessionTechnique(false, asked); got != InputFocusMessages {
+			t.Errorf("foreground, asked %v: %v, want focus", asked, got)
+		}
 	}
 }

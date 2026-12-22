@@ -122,7 +122,7 @@ func TestLiveFullRounds(t *testing.T) {
 		sctx, sc := context.WithTimeout(ctx, 90*time.Second)
 		defer sc()
 		t0 := time.Now()
-		s, err := rdpbridge.ConnectHost(sctx, bb.HWND(), bb.HWND(), key, visualcode.Default())
+		s, err := rdpbridge.ConnectHost(sctx, bb.HWND(), bb.HWND(), key, visualcode.Default(), rdpbridge.HostOptions{})
 		if err != nil {
 			record("connect", time.Since(t0), err, false)
 			return

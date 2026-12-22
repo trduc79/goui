@@ -589,6 +589,21 @@ type HostSession struct {
 	SendTimeout time.Duration
 
 	release func() // gives the user's window back; set by ConnectHost
+
+	input    InputMode // how the lines are typed: foreground or background, decided at connect
+	fallback string    // the connect step at which auto fell back to the foreground, if it did
+}
+
+// InputMode reports how this session types its lines: InputForeground or
+// InputBackground. An auto connection reports what it settled on.
+func (s *HostSession) InputMode() InputMode { return s.input }
+
+// Fallback names the connect step at which an auto connection fell back to the
+// foreground ("hello", "focus", ...), or is empty.
+func (s *HostSession) Fallback() string { return s.fallback }
+
+func (s *HostSession) setInput(mode InputMode, fallback string) {
+	s.input, s.fallback = mode, fallback
 }
 
 // NotSentError reports that a command was not delivered to the helper, so the

@@ -63,7 +63,7 @@ func TestLiveTeamsSessions(t *testing.T) {
 		start := time.Now()
 		sctx, scancel := context.WithTimeout(ctx, 60*time.Second)
 		defer scancel()
-		s, err := rdpbridge.ConnectHost(sctx, bb.HWND(), bb.HWND(), key, visualcode.Default())
+		s, err := rdpbridge.ConnectHost(sctx, bb.HWND(), bb.HWND(), key, visualcode.Default(), rdpbridge.HostOptions{})
 		if err != nil {
 			t.Fatalf("session %q: connect: %v", name, err)
 		}

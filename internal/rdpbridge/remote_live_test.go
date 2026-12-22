@@ -48,7 +48,7 @@ func TestLiveOpticalLoopback(t *testing.T) {
 		helperErr <- ServeHelper(ctx, bb, key, Hello{Host: "local-test", User: "test", Caps: 1, Ver: 1}, exec, visualcode.Default(), 5*time.Minute)
 	}()
 
-	sess, err := ConnectHost(ctx, bb.HWND(), bb.HWND(), key, visualcode.Default())
+	sess, err := ConnectHost(ctx, bb.HWND(), bb.HWND(), key, visualcode.Default(), HostOptions{})
 	if err != nil {
 		t.Fatalf("connect over optical link: %v", err)
 	}

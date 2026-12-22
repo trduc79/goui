@@ -34,62 +34,6 @@ func validInputTarget(session, hwnd uintptr) bool {
 	return w32.RootWindow(hwnd) == w32.RootWindow(session)
 }
 
-// InputTechnique is how posted key messages are delivered (probe rows #4-#6).
-type InputTechnique int
-
-const (
-	InputPost          InputTechnique = iota // plain PostMessage (the default)
-	InputFocusMessages                       // WM_SETFOCUS before, WM_KILLFOCUS after
-	InputAttachFocus                         // AttachThreadInput + SetFocus around the post
-	InputSendTimeout                         // synchronous SendMessageTimeout
-	InputChar                                // WM_CHAR per rune (known not to reach RDP; regression row)
-)
-
-var inputTechnique atomic.Int32
-
-// The background default is focus messages: the probe showed plain posting
-// does not reach the helper while the session is behind.
-func init() { inputTechnique.Store(int32(InputFocusMessages)) }
-
-// SetInputTechnique selects how posted keys are delivered.
-func SetInputTechnique(t InputTechnique) { inputTechnique.Store(int32(t)) }
-
-// CurrentInputTechnique returns the selected technique.
-func CurrentInputTechnique() InputTechnique { return InputTechnique(inputTechnique.Load()) }
-
-// String names the technique.
-func (t InputTechnique) String() string {
-	switch t {
-	case InputPost:
-		return "post"
-	case InputAttachFocus:
-		return "attach"
-	case InputSendTimeout:
-		return "sendtimeout"
-	case InputChar:
-		return "char"
-	}
-	return "focus"
-}
-
-// ParseInputTechnique reads a technique name (post, focus, attach, sendtimeout,
-// char); empty means the default, focus.
-func ParseInputTechnique(s string) (InputTechnique, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "focus":
-		return InputFocusMessages, nil
-	case "post":
-		return InputPost, nil
-	case "attach":
-		return InputAttachFocus, nil
-	case "sendtimeout":
-		return InputSendTimeout, nil
-	case "char":
-		return InputChar, nil
-	}
-	return InputFocusMessages, fmt.Errorf("unknown input technique %q (post, focus, attach, sendtimeout, char)", s)
-}
-
 // postedTechniqueFor is the technique used for one posted piece. With the
 // session in front its client already has keyboard focus: the fake focus of
 // focus and attach is left out, because the WM_KILLFOCUS posted after the keys
@@ -143,11 +87,11 @@ func keyMessages(vk uint16) (down, up uintptr) {
 // Before every key it checks that no modifier is held on the local keyboard,
 // and stops with ErrModifierHeld if one is: the client could combine the
 // posted key with it.
-func postTextKeys(session, hwnd uintptr, text string, delay time.Duration) error {
+func postTextKeys(session, hwnd uintptr, text string, delay time.Duration, technique InputTechnique) error {
 	if !validInputTarget(session, hwnd) {
 		return fmt.Errorf("refusing to post keys: window %#x is not the input window of session %#x (stale handle?)", hwnd, session)
 	}
-	tech := postedTechniqueFor(CurrentInputTechnique(), w32.IsForegroundWindow(session))
+	tech := postedTechniqueFor(technique, w32.IsForegroundWindow(session))
 	cleanup := func() {}
 	switch tech {
 	case InputFocusMessages:
@@ -242,9 +186,26 @@ func postClick(session, hwnd uintptr, x, y int32) error {
 // (background input): the session stays where it is and the real mouse and
 // keyboard are not used.
 type postedDelivery struct {
-	session uintptr // the top-level remote desktop session window
-	input   uintptr // its input window (IHWindowClass), which receives the posts
+	session uintptr      // the top-level remote desktop session window
+	input   uintptr      // its input window (IHWindowClass), which receives the posts
+	tech    atomic.Int32 // InputTechnique: how the keys are delivered, set at connect
 	w       *codeWatcher
+}
+
+func (p *postedDelivery) technique() InputTechnique     { return InputTechnique(p.tech.Load()) }
+func (p *postedDelivery) setTechnique(t InputTechnique) { p.tech.Store(int32(t)) }
+
+// sessionTechnique is the technique a connection posts with. A background
+// connection uses the one it was asked for: its knock was delivered with it. A
+// foreground connection posts only its goodbye, while the session is behind
+// (postLine), so it uses the one measured to work there, whatever was asked
+// for: an auto connection that fell back may have asked for one that just
+// failed.
+func sessionTechnique(background bool, requested InputTechnique) InputTechnique {
+	if background {
+		return requested
+	}
+	return InputFocusMessages
 }
 
 func (p *postedDelivery) posted() bool { return true }
@@ -255,7 +216,7 @@ func (p *postedDelivery) bring() error { return nil }
 func (p *postedDelivery) sessionForeground() bool { return w32.IsForegroundWindow(p.session) }
 
 func (p *postedDelivery) send(piece string, delay time.Duration) error {
-	return postTextKeys(p.session, p.input, piece, delay)
+	return postTextKeys(p.session, p.input, piece, delay, p.technique())
 }
 
 // focus waits for the code to show the billboard focused and idle (black),

@@ -84,7 +84,7 @@ func TestLiveTeamsCompare(t *testing.T) {
 	hexec.SetWorkHook(bb.SetBusy)
 	go rdpbridge.ServeHelper(ctx, bb, key, rdpbridge.Hello{Host: "local-test", User: "test", Caps: 1, Ver: 1}, hexec, visualcode.Default(), 20*time.Second)
 
-	s, err := rdpbridge.ConnectHost(ctx, bb.HWND(), bb.HWND(), key, visualcode.Default())
+	s, err := rdpbridge.ConnectHost(ctx, bb.HWND(), bb.HWND(), key, visualcode.Default(), rdpbridge.HostOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

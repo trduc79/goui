@@ -306,3 +306,25 @@ func TestWatchCapturesUntilStopped(t *testing.T) {
 		t.Fatal("watch did not record the code")
 	}
 }
+
+// The watcher tells the helper's idle code (waiting for a knock) from a
+// session's frames: the hello wait depends on it.
+func TestWatcherHelperIdle(t *testing.T) {
+	w, scr, p := newTestWatcher(t, ptr(darkBlack))
+	w.look()
+	if !w.helperIdle() {
+		t.Fatal("the idle code was not recognised")
+	}
+	frame, err := p.Encode(visualcode.Header{Ver: 1, Seq: 3, Total: 1}, []byte("a session frame"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, 640, 560))
+	draw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(canvas, frame.Bounds().Add(image.Pt(40, 30)), frame, frame.Bounds().Min, draw.Src)
+	scr.show(canvas)
+	w.look()
+	if w.helperIdle() {
+		t.Fatal("a session frame was taken for the idle code")
+	}
+}

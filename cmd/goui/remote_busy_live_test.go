@@ -74,7 +74,7 @@ func TestLiveBusyLight(t *testing.T) {
 			hexec, visualcode.Default(), 20*time.Second)
 	}()
 
-	sess, err := rdpbridge.ConnectHost(ctx, bb.HWND(), bb.HWND(), key, visualcode.Default())
+	sess, err := rdpbridge.ConnectHost(ctx, bb.HWND(), bb.HWND(), key, visualcode.Default(), rdpbridge.HostOptions{})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -61,76 +61,161 @@ func FindInputWindow(session uintptr) uintptr {
 // connection's key, then waits for the helper's hello. sessionHWND is
 // screenshotted for the helper's frames; inputHWND receives the host's typed
 // lines. ctx bounds the whole attempt.
-func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte, p visualcode.Params) (*HostSession, error) {
+//
+// o.Input decides how the lines are typed, once, here (plan 13.2). Background
+// runs the connect steps of connectStepAction before and after its knock and
+// fails at the first that does not pass. Auto does the same, but where a step
+// fails it connects again in the foreground, with a new connection ID: no
+// command exists yet, so the fallback costs time, never a second execution.
+func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte, p visualcode.Params, o HostOptions) (*HostSession, error) {
 	if sessionHWND == 0 || inputHWND == 0 {
 		return nil, errors.New("rdpbridge: session and input window handles are required")
 	}
 	ct0 := time.Now()
 	defer func() { Stats.Since("connect", ct0) }()
-	connID, err := NewConnID()
+	typer := newLineTyper(sessionHWND, inputHWND, WindowCapturer{HWND: sessionHWND}, p, o.Technique)
+	if o.Input == InputForeground {
+		sess, _, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0)
+		if err != nil {
+			return nil, err
+		}
+		sess.setInput(InputForeground, "")
+		return sess, nil
+	}
+	sess, step, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, true, o.HelloWait)
+	if err == nil {
+		sess.setInput(InputBackground, "")
+		return sess, nil
+	}
+	// A busy helper (yellow) is not fixed by the foreground either: it would
+	// only take the user's window to wait on the same task.
+	if connectStepAction(o.Input, step, false) != stepFallBack || errors.Is(err, ErrBillboardBusy) || ctx.Err() != nil {
+		return nil, err
+	}
+	Stats.Inc("type.mode.fallback", 1)
+	Stats.Inc("type.mode.fallback."+step.String(), 1)
+	Logf("host: background input failed at the %s step (%v); connecting in the foreground", step, err)
+	sess, _, err = connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0)
 	if err != nil {
 		return nil, err
 	}
-	sealer, err := NewAESGCM(SessionKey(key, connID), 0, 1, opticalTagSize)
-	if err != nil {
-		return nil, err
-	}
-	// The session is brought to the front before each typed line, because the
-	// remote client only forwards keystrokes while its window is active. The
-	// user's window is restored when the session closes.
-	typer := newLineTyper(sessionHWND, inputHWND, WindowCapturer{HWND: sessionHWND}, p)
-	// Bring the session forward before listening: the helper's billboard must be
-	// on screen to be read, and the knock is typed into it. Background mode
-	// skips the activation: the capture also works while the session is behind.
+	sess.setInput(InputForeground, step.String())
+	return sess, nil
+}
+
+// ErrSessionMinimized is returned when background input finds the session
+// minimized: nothing is drawn, so its code cannot be read.
+var ErrSessionMinimized = errors.New("rdpbridge: the session is minimized; background input needs it visible (restore it without activating first)")
+
+// connectOnce makes one connection attempt with a new connection ID, typing
+// with posted (background) or real (foreground) input. A background attempt
+// reports the connect step that failed; a foreground failure, or one outside
+// the steps, reports step 0.
+func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, key []byte, p visualcode.Params, posted bool, helloWait time.Duration) (*HostSession, connectStep, error) {
+	typer.setMode(posted)
 	bt := time.Now()
-	if PostedInput() && w32.IsIconic(sessionHWND) {
-		return nil, errors.New("rdpbridge: the session is minimized; background input needs it visible (restore it without activating first)")
-	}
-	if !PostedInput() {
+	if posted {
+		// Step 1, preflight. (A lock check of the local workstation, R5, comes
+		// with step 8 of the plan.)
+		if w32.IsIconic(session) {
+			return nil, stepPreflight, ErrSessionMinimized
+		}
+		if !validInputTarget(session, input) {
+			return nil, stepPreflight, fmt.Errorf("rdpbridge: window %#x is not the input window of session %#x", input, session)
+		}
+	} else {
+		// Bring the session forward before listening: the remote client only
+		// forwards real keystrokes while its window is active, and the knock is
+		// typed into the billboard. The user's window is restored when the
+		// session closes. Background input leaves the session where it is: the
+		// capture works while it is behind.
 		if err := typer.fg.Bring(); err != nil {
 			typer.Restore()
-			return nil, fmt.Errorf("bring session to foreground: %w", err)
+			return nil, 0, fmt.Errorf("bring session to foreground: %w", err)
 		}
 	}
 	Stats.Since("connect.bring", bt)
-	transport := NewHostTransport(typer, WindowCapturer{HWND: sessionHWND}, OpticalOptions{Params: p, OnFound: typer.SetCode, OnTint: typer.SetTint})
+	connID, err := NewConnID()
+	if err != nil {
+		return nil, 0, err
+	}
+	sealer, err := NewAESGCM(SessionKey(key, connID), 0, 1, opticalTagSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	transport := NewHostTransport(typer, WindowCapturer{HWND: session}, OpticalOptions{Params: p, OnFound: typer.SetCode, OnTint: typer.SetTint})
 	link := NewLink(transport, LinkOptions{Sealer: sealer})
 	pipe := NewMessagePipe(link, OpticalMaxChunk(p, sealer))
-	Logf("host: link key fingerprint %s, connection %x", keyFingerprint(key), connID[:4])
-	Logf("host: session %#x, input %#x: knocking, then waiting for the helper's hello", sessionHWND, inputHWND)
-	// Never type before the billboard code has been seen. If the remote is on
-	// its lock screen or sign-in page, the keystrokes would go into the password
-	// box and count as failed sign-ins.
+	fail := func(step connectStep, err error) (*HostSession, connectStep, error) {
+		link.Close()
+		typer.Restore()
+		return nil, step, err
+	}
+	Logf("host: link key fingerprint %s, connection %x, %s input", keyFingerprint(key), connID[:4], inputModeName(posted))
+	Logf("host: session %#x, input %#x: knocking, then waiting for the helper's hello", session, input)
+	// Step 2. Never type before the billboard code has been seen. If the remote
+	// is on its lock screen or sign-in page, the keystrokes would go into the
+	// password box and count as failed sign-ins.
 	wt := time.Now()
 	found := typer.w.waitCode(ctx, 8*time.Second)
 	Stats.Since("connect.code", wt)
 	if !found {
-		link.Close()
-		typer.Restore()
 		Logf("host: %v", ErrBillboardNotVisible)
-		return nil, ErrBillboardNotVisible
+		return fail(stepCode, ErrBillboardNotVisible)
 	}
+	helperIdle := false
+	if posted {
+		// Step 3: the code black, so the knock is not posted into a red code
+		// (13.3). A yellow one is waited out up to busyWait.
+		ft := time.Now()
+		err := typer.w.waitBlack(ctx, time.Now(), 12*time.Second, nil)
+		Stats.Since("connect.focus", ft)
+		if err != nil {
+			Logf("host: %v", err)
+			return fail(stepFocus, err)
+		}
+		helperIdle = typer.w.helperIdle()
+		// Step 4, the echo check (13.4), is not built yet.
+	}
+	// Step 5: the knock, and the hello in time.
 	kt := time.Now()
 	kerr := typer.TypeLine(ctx, EncodeKnock(connID))
 	Stats.Since("connect.knock", kt)
-	if err := kerr; err != nil {
-		link.Close()
-		typer.Restore()
-		return nil, fmt.Errorf("knock: %w", err)
+	if kerr != nil {
+		step := stepHello
+		if errors.Is(kerr, ErrBillboardNotVisible) {
+			step = stepCode
+		}
+		return fail(step, fmt.Errorf("knock: %w", kerr))
+	}
+	hctx := ctx
+	var wait time.Duration
+	if posted {
+		// A knock that goes nowhere must not wait for the whole command.
+		wait = helloWait
+		if wait <= 0 {
+			wait = helloWaitFor(helperIdle)
+		}
+		var cancel context.CancelFunc
+		hctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
 	}
 	ht := time.Now()
-	sess, err := HostConnect(ctx, pipe, nil)
+	sess, err := HostConnect(hctx, pipe, nil)
 	Stats.Since("connect.hello", ht)
 	if err != nil {
-		link.Close()
-		typer.Restore()
 		Logf("host: no helper answer: %v", err)
-		return nil, fmt.Errorf("connect to helper: %w", err)
+		if posted && ctx.Err() == nil && hctx.Err() != nil {
+			err = fmt.Errorf("no hello within %v (background input): %w", wait, err)
+		}
+		return fail(stepHello, fmt.Errorf("connect to helper: %w", err))
 	}
 	Logf("host: helper connected (session %s)", sess.SID())
-	if PostedInput() && !sess.HelperSupportsLowerLines() {
+	// Step 6. Posted keys cannot send Shift, so the helper must decode
+	// lower-case lines. (Only Caps Lock gets an upper-case knock this far.)
+	if posted && !sess.HelperSupportsLowerLines() {
 		sess.Close()
-		return nil, fmt.Errorf("the helper does not accept posted (lower-case) lines: deploy the current helper first")
+		return fail(stepCaps, errors.New("the helper does not accept posted (lower-case) lines: deploy the current helper first"))
 	}
 	if sess.HelperSupportsLowerLines() {
 		// The goodbye is typed while no command runs: through the hub, -reuse
@@ -144,7 +229,7 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	sess.OnClose(func() { link.Close() })
 	sess.OnClose(typer.Restore)
 	sess.SetRelease(typer.Restore)
-	return sess, nil
+	return sess, 0, nil
 }
 
 // HelperDwell is how long the helper keeps each code on screen before drawing the
@@ -334,11 +419,6 @@ func watchIdle(sess context.Context, act *activityTransport, exec *Executor, idl
 		}
 	}
 }
-
-// idlePayload is what the helper shows while it waits for a host knock. The
-// host cannot read it as a link frame, so it is dropped there, but the host
-// can see the code and find where to click.
-var idlePayload = []byte("idle")
 
 // showIdle draws the idle code on the billboard.
 func showIdle(bb *Billboard, p visualcode.Params) error {

@@ -46,7 +46,8 @@ type hubRequest struct {
 	Module      int     `json:"module,omitempty"`
 	Quiet       int     `json:"quiet,omitempty"`
 	Resistance  string  `json:"resistance,omitempty"`
-	Posted      bool    `json:"posted,omitempty"`    // background input: post key/mouse messages
+	Input       string  `json:"input,omitempty"`     // foreground, background or auto; empty: an older CLI, read Posted
+	Posted      bool    `json:"posted,omitempty"`    // background input: post key/mouse messages (older CLIs; Input wins)
 	Technique   string  `json:"technique,omitempty"` // background delivery: post, focus, attach, sendtimeout, char
 	Strict      bool    `json:"strict,omitempty"`
 	TypeDelayMs float64 `json:"type_delay_ms,omitempty"`
@@ -62,6 +63,8 @@ type hubReply struct {
 	CallMs    int64  `json:"call_ms,omitempty"`
 	QueuedMs  int64  `json:"queued_ms,omitempty"`
 	Status    string `json:"status,omitempty"`
+	Input     string `json:"input,omitempty"`    // how the session types: foreground or background
+	Fallback  string `json:"fallback,omitempty"` // auto: the connect step at which background failed
 }
 
 func hubSocketPath() string {
@@ -466,21 +469,46 @@ func (h *hubServer) dropSession(say bool) {
 	_ = s.Close()
 }
 
-// hubInputKey names the input settings a session was opened with, as part of
-// the reuse key. A session opened in one mode is never reused in another:
-// background mode checks at connect that the helper decodes lower-case lines,
-// and a session opened in the foreground skipped that check. The technique
-// only matters for background (posted) input.
-func hubInputKey(posted bool, tech rdpbridge.InputTechnique) string {
-	if !posted {
-		return "fg"
+// hostOptionsFromRequest reads a request's input settings. A request from an
+// older CLI has no Input, only Posted. An unknown mode or technique is refused
+// rather than replaced by a default.
+func hostOptionsFromRequest(req hubRequest) (rdpbridge.HostOptions, error) {
+	mode := rdpbridge.InputForeground
+	if req.Input != "" {
+		m, err := rdpbridge.ParseInputMode(req.Input)
+		if err != nil {
+			return rdpbridge.HostOptions{}, err
+		}
+		mode = m
+	} else if req.Posted {
+		mode = rdpbridge.InputBackground
 	}
-	return "bg-" + tech.String()
+	tech, err := rdpbridge.ParseInputTechnique(req.Technique)
+	if err != nil {
+		return rdpbridge.HostOptions{}, err
+	}
+	return rdpbridge.HostOptions{Input: mode, Technique: tech}, nil
+}
+
+// hubInputKey names the input settings a session was requested with, as part
+// of the reuse key. A session is never reused for another mode: background
+// checks at connect that the helper decodes lower-case lines, and a session
+// opened in the foreground skipped that check. An auto session keeps what it
+// settled on at connect, so the next auto command reuses a fallback instead of
+// trying background again. The technique matters only for posted input.
+func hubInputKey(o rdpbridge.HostOptions) string {
+	switch o.Input {
+	case rdpbridge.InputForeground:
+		return "fg"
+	case rdpbridge.InputBackground:
+		return "bg-" + o.Technique.String()
+	}
+	return "auto-" + o.Technique.String()
 }
 
 // ensure returns a session for req: the open one when it is recent enough and
 // was made with the same window, code and input settings, otherwise a new one.
-func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet int, resistance string) (sess *rdpbridge.HostSession, session uintptr, reused bool, connectMs int64, err error) {
+func (h *hubServer) ensure(ctx context.Context, req hubRequest, opts rdpbridge.HostOptions, module, quiet int, resistance string) (sess *rdpbridge.HostSession, session uintptr, reused bool, connectMs int64, err error) {
 	res, err := visualcode.ParseResistance(resistance)
 	if err != nil {
 		return nil, 0, false, 0, err
@@ -493,8 +521,7 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
-	tech, _ := rdpbridge.ParseInputTechnique(req.Technique) // run has refused an unknown one
-	k := fmt.Sprintf("%x/%d/%d/%s/%d/%s", session, module, quiet, res, h.linkKeyGeneration(), hubInputKey(req.Posted, tech))
+	k := fmt.Sprintf("%x/%d/%d/%s/%d/%s", session, module, quiet, res, h.linkKeyGeneration(), hubInputKey(opts))
 	if h.sess != nil && h.sess.Alive() && h.sessKey == k && time.Since(h.lastDone) < h.reuse {
 		h.sess.SendTimeout = 8 * time.Second
 		return h.sess, session, true, 0, nil
@@ -502,7 +529,7 @@ func (h *hubServer) ensure(ctx context.Context, req hubRequest, module, quiet in
 	h.dropSession(false)
 	t0 := time.Now()
 	rdpbridge.Stats.Reset()
-	s, err := rdpbridge.ConnectHost(ctx, session, input, h.linkKey(), params)
+	s, err := rdpbridge.ConnectHost(ctx, session, input, h.linkKey(), params, opts)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
@@ -518,18 +545,17 @@ func (h *hubServer) run(job *hubJob) hubReply {
 	h.stats.setRunning(true)
 	defer h.stats.setRunning(false)
 	module, quiet, resistance := req.Module, req.Quiet, req.Resistance
-	// Every request sets all of its input settings: they are process globals,
-	// so a setting left out would otherwise keep the previous request's value.
-	// An empty technique (an older CLI) means the default; an unknown one is
-	// refused rather than replaced by whatever ran last.
-	tech, err := rdpbridge.ParseInputTechnique(req.Technique)
+	// The input mode and technique travel to ConnectHost as options and are
+	// fixed for the session. An empty technique (an older CLI) means the
+	// default; an unknown mode or technique is refused before anything runs.
+	opts, err := hostOptionsFromRequest(req)
 	if err != nil {
 		h.abandonInput(req.Call)
 		return hubReply{Err: err.Error(), QueuedMs: time.Since(job.queued).Milliseconds()}
 	}
-	rdpbridge.SetPostedInput(req.Posted)
+	// Strict is still a process global: every request sets it, and the hub
+	// runs one job at a time.
 	rdpbridge.SetStrict(req.Strict)
-	rdpbridge.SetInputTechnique(tech)
 	if module == 0 {
 		module = defaultCodeModule
 	}
@@ -548,13 +574,14 @@ func (h *hubServer) run(job *hubJob) hubReply {
 
 	rep := hubReply{QueuedMs: time.Since(job.queued).Milliseconds()}
 	for attempt := 0; attempt < 2; attempt++ {
-		sess, session, reused, cms, err := h.ensure(ctx, req, module, quiet, resistance)
+		sess, session, reused, cms, err := h.ensure(ctx, req, opts, module, quiet, resistance)
 		if err != nil {
 			h.abandonInput(req.Call)
 			rep.Err = err.Error()
 			return rep
 		}
 		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
+		rep.Input, rep.Fallback = sess.InputMode().String(), sess.Fallback()
 		if err := checkHelperOffers(sess, req.Op); err != nil {
 			sess.Release()
 			h.abandonInput(req.Call)
@@ -968,10 +995,22 @@ func runViaHub(call remoteCall, req hubRequest, showStats bool) error {
 		if rep.Reused {
 			how = "session reused"
 		}
-		fmt.Fprintf(os.Stderr, "goui: hub: %s, connect %.1fs, command %.1fs, queued %.1fs\n", how, float64(rep.ConnectMs)/1000, float64(rep.CallMs)/1000, float64(rep.QueuedMs)/1000)
+		fmt.Fprintf(os.Stderr, "goui: hub: %s%s, connect %.1fs, command %.1fs, queued %.1fs\n", how, inputNote(rep), float64(rep.ConnectMs)/1000, float64(rep.CallMs)/1000, float64(rep.QueuedMs)/1000)
 	}
 	if rep.Err != "" {
 		return errors.New(rep.Err)
 	}
 	return call.render(rep.Data, uintptr(rep.Session))
+}
+
+// inputNote says how a hub session types, for the status line: empty for an
+// older hub that does not report it.
+func inputNote(rep hubReply) string {
+	switch {
+	case rep.Input == "":
+		return ""
+	case rep.Fallback != "":
+		return fmt.Sprintf(" (%s input: background failed at the %s step)", rep.Input, rep.Fallback)
+	}
+	return " (" + rep.Input + " input)"
 }

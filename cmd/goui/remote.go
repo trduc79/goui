@@ -873,8 +873,8 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
 	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
-	inputMode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background first, foreground when it fails); env GOUI_REMOTE_INPUT")
-	technique := fs.String("technique", "focus", "background input delivery (with -input background and -direct): post, focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout or char (WM_CHAR, known negative)")
+	inputMode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background, or foreground when background fails while connecting); env GOUI_REMOTE_INPUT")
+	technique := fs.String("technique", "focus", "background input delivery (with -input background or auto): post, focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout or char (WM_CHAR, known negative)")
 	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
@@ -895,56 +895,22 @@ func cmdRemote(args []string) error {
 		return err
 	}
 	rdpbridge.SetStrict(*strict)
-	mode := strings.ToLower(strings.TrimSpace(*inputMode))
-	switch mode {
-	case "", "foreground":
-		mode = "foreground"
-		rdpbridge.SetPostedInput(false)
-	case "background", "auto":
-		rdpbridge.SetPostedInput(true)
-	default:
-		return fmt.Errorf("-input must be foreground, background or auto, not %q", *inputMode)
+	mode, err := rdpbridge.ParseInputMode(*inputMode)
+	if err != nil {
+		return fmt.Errorf("-input: %w", err)
 	}
 	tech, err := rdpbridge.ParseInputTechnique(*technique)
 	if err != nil {
 		return err
 	}
-	rdpbridge.SetInputTechnique(tech)
-	conn := remoteConn{
+	// The mode is decided once, at connect (auto falls back to the foreground
+	// there, before any command exists), so the command is sent only once.
+	return executeRemote(call, remoteConn{
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
 		module: module, quiet: quiet, resistance: codeResistance,
 		timeout: timeout, typeDelay: typeDelay,
-	}
-	if mode == "auto" && conn.timeout > 60*time.Second {
-		conn.timeout = 60 * time.Second // the background attempt must fail fast
-	}
-	err = executeRemote(call, conn)
-	if err != nil && mode == "auto" && canFallBackToForeground(err) {
-		// Background input did not get through: fall back for the whole
-		// connection, as the plan says.
-		rdpbridge.Logf("host: background input failed (%v); retrying in the foreground", err)
-		rdpbridge.Stats.Inc("type.mode.fallback", 1)
-		rdpbridge.SetPostedInput(false)
-		err = executeRemote(call, conn)
-	}
-	return err
-}
-
-// canFallBackToForeground reports whether err happened before the remote
-// operation could have run. Only then may auto retry: retrying after a reply
-// timeout or a render error could execute a mutating op twice.
-func canFallBackToForeground(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	var ns *rdpbridge.NotSentError
-	if errors.As(err, &ns) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "connect to helper") ||
-		strings.Contains(msg, "billboard") ||
-		strings.Contains(msg, "refusing to post")
+		input: rdpbridge.HostOptions{Input: mode, Technique: tech},
+	})
 }
 
 // remoteConn is how a host command reaches the helper: through the hub (the usual
@@ -957,16 +923,25 @@ type remoteConn struct {
 	resistance        string
 	timeout           time.Duration
 	typeDelay         time.Duration
+	input             rdpbridge.HostOptions
+}
+
+// hubInputFields are the input settings of a hub request. Posted is still set
+// for a hub from an older build, which reads only that: there auto runs as
+// background, without the fallback.
+func hubInputFields(o rdpbridge.HostOptions) (input string, posted bool, technique string) {
+	return o.Input.String(), o.Input != rdpbridge.InputForeground, o.Technique.String()
 }
 
 // executeRemote sends one planned call to the helper and prints the reply.
 func executeRemote(call remoteCall, c remoteConn) error {
 	rdpbridge.SetTypeDelay(c.typeDelay)
 	if !c.direct {
+		input, posted, technique := hubInputFields(c.input)
 		return runViaHub(call, hubRequest{
 			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
-			Resistance: c.resistance, Posted: rdpbridge.PostedInput(), Strict: rdpbridge.StrictEnabled(),
-			Technique: rdpbridge.CurrentInputTechnique().String(), TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
+			Resistance: c.resistance, Input: input, Posted: posted, Strict: rdpbridge.StrictEnabled(),
+			Technique: technique, TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
 		}, c.showStats)
 	}
 	if rdpbridge.IsStreamOp(call.op) {
@@ -1004,11 +979,14 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	if c.showStats {
 		defer func() { fmt.Fprint(os.Stderr, rdpbridge.Stats.Report()) }()
 	}
-	sess, err := rdpbridge.ConnectHost(ctx, session, input, key, params)
+	sess, err := rdpbridge.ConnectHost(ctx, session, input, key, params, c.input)
 	if err != nil {
 		return err
 	}
 	defer sess.Close()
+	if c.showStats {
+		fmt.Fprintf(os.Stderr, "goui: connected%s\n", inputNote(hubReply{Input: sess.InputMode().String(), Fallback: sess.Fallback()}))
+	}
 	if err := checkHelperOffers(sess, call.op); err != nil {
 		return err
 	}

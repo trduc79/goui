@@ -54,6 +54,13 @@ type lineTyper struct {
 	fg *foregroundDelivery
 	bg *postedDelivery
 
+	// requested is the technique asked for background input; each connect
+	// attempt sets the one bg posts with from it (sessionTechnique).
+	requested InputTechnique
+	// posted selects background (posted) input. ConnectHost sets it once, at
+	// connect; it changes only when auto falls back to the foreground there,
+	// before any command exists.
+	posted atomic.Bool
 	// closing is set just before the goodbye, for a helper that decodes
 	// lower-case lines: from then on a foreground session posts its lines while
 	// it is behind (postLine), so closing it never brings it forward.
@@ -61,21 +68,31 @@ type lineTyper struct {
 }
 
 // newLineTyper returns a typer for the session window and its input window
-// (IHWindowClass); capture and p let it look at the session itself.
-func newLineTyper(session, input uintptr, capture ScreenReader, p visualcode.Params) *lineTyper {
+// (IHWindowClass); capture and p let it look at the session itself. tech is
+// the technique asked for background input.
+func newLineTyper(session, input uintptr, capture ScreenReader, p visualcode.Params, tech InputTechnique) *lineTyper {
 	w := &codeWatcher{capture: capture, params: p}
+	bg := &postedDelivery{session: session, input: input, w: w}
+	bg.setTechnique(tech)
 	return &lineTyper{
-		w:  w,
-		fg: &foregroundDelivery{session: session, w: w},
-		bg: &postedDelivery{session: session, input: input, w: w},
+		w:         w,
+		fg:        &foregroundDelivery{session: session, w: w},
+		bg:        bg,
+		requested: tech,
 	}
 }
 
-// delivery picks how this line's keys are sent. The input mode is read once
-// per line, as it always was; the hub reuses a session only with the same input
-// settings, and the plan's step 4 fixes the mode at connect.
+// setMode fixes how this connection attempt types: posted (background) or
+// real (foreground) input, and the technique posted keys use.
+func (t *lineTyper) setMode(posted bool) {
+	t.posted.Store(posted)
+	t.bg.setTechnique(sessionTechnique(posted, t.requested))
+}
+
+// delivery picks how this line's keys are sent: the connection's input mode,
+// except the goodbye of a foreground session that is behind (postLine).
 func (t *lineTyper) delivery() lineDelivery {
-	background, closing := PostedInput(), t.closing.Load()
+	background, closing := t.posted.Load(), t.closing.Load()
 	if postLine(background, closing, t.fg.sessionForeground()) {
 		if !background {
 			Logf("host: the session is behind; typing the goodbye with posted input, so it stays there")

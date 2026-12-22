@@ -387,7 +387,7 @@ func TestHubInputLifecycleConcurrent(t *testing.T) {
 }
 
 func TestHubRequestCarriesInputMode(t *testing.T) {
-	req := hubRequest{Cmd: "call", Posted: true, Strict: true, Technique: "attach"}
+	req := hubRequest{Cmd: "call", Input: "auto", Posted: true, Strict: true, Technique: "attach"}
 	b, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
@@ -396,47 +396,117 @@ func TestHubRequestCarriesInputMode(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Posted || !got.Strict || got.Technique != "attach" {
+	if got.Input != "auto" || !got.Posted || !got.Strict || got.Technique != "attach" {
 		t.Fatalf("roundtrip = %+v", got)
 	}
+	o, err := hostOptionsFromRequest(got)
+	if err != nil || o.Input != rdpbridge.InputAuto || o.Technique != rdpbridge.InputAttachFocus {
+		t.Fatalf("options = %+v, %v", o, err)
+	}
 }
 
-// A session is reused only with the same input settings: foreground never
-// shares with background, and background sessions differ by technique. The
-// technique does not matter in the foreground.
+// The CLI sends Input, and Posted for a hub from an older build; the hub reads
+// Input first and Posted only when Input is missing (an older CLI).
+func TestHostOptionsFromRequest(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		req  hubRequest
+		want rdpbridge.HostOptions
+		err  string
+	}{
+		{"older CLI, foreground", hubRequest{}, rdpbridge.HostOptions{Input: rdpbridge.InputForeground}, ""},
+		{"older CLI, background", hubRequest{Posted: true}, rdpbridge.HostOptions{Input: rdpbridge.InputBackground}, ""},
+		{"older CLI, technique", hubRequest{Posted: true, Technique: "post"}, rdpbridge.HostOptions{Input: rdpbridge.InputBackground, Technique: rdpbridge.InputPost}, ""},
+		{"input wins over posted", hubRequest{Input: "foreground", Posted: true}, rdpbridge.HostOptions{Input: rdpbridge.InputForeground}, ""},
+		{"auto", hubRequest{Input: "auto", Posted: true}, rdpbridge.HostOptions{Input: rdpbridge.InputAuto}, ""},
+		{"unknown mode", hubRequest{Input: "sideways"}, rdpbridge.HostOptions{}, "sideways"},
+		{"unknown technique", hubRequest{Input: "background", Technique: "bogus"}, rdpbridge.HostOptions{}, "bogus"},
+	} {
+		got, err := hostOptionsFromRequest(c.req)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: err = %v, want one naming %q", c.name, err, c.err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %+v, %v; want %+v", c.name, got, err, c.want)
+		}
+	}
+}
+
+// The CLI's request fields round-trip into the same options on the hub.
+func TestHubInputFieldsRoundTrip(t *testing.T) {
+	for _, mode := range []rdpbridge.InputMode{rdpbridge.InputForeground, rdpbridge.InputBackground, rdpbridge.InputAuto} {
+		for _, tech := range []rdpbridge.InputTechnique{rdpbridge.InputFocusMessages, rdpbridge.InputPost, rdpbridge.InputAttachFocus} {
+			want := rdpbridge.HostOptions{Input: mode, Technique: tech}
+			input, posted, technique := hubInputFields(want)
+			if posted != (mode != rdpbridge.InputForeground) {
+				t.Errorf("%v: posted = %v for an older hub", mode, posted)
+			}
+			got, err := hostOptionsFromRequest(hubRequest{Input: input, Posted: posted, Technique: technique})
+			if err != nil || got != want {
+				t.Errorf("%+v: round trip gave %+v, %v", want, got, err)
+			}
+		}
+	}
+}
+
+// A session is reused only with the same requested input settings: modes never
+// share, and posted modes differ by technique. The technique does not matter
+// in the foreground.
 func TestHubInputKey(t *testing.T) {
-	fg := hubInputKey(false, rdpbridge.InputFocusMessages)
-	if fg != hubInputKey(false, rdpbridge.InputAttachFocus) {
+	key := func(m rdpbridge.InputMode, t rdpbridge.InputTechnique) string {
+		return hubInputKey(rdpbridge.HostOptions{Input: m, Technique: t})
+	}
+	fg := key(rdpbridge.InputForeground, rdpbridge.InputFocusMessages)
+	if fg != key(rdpbridge.InputForeground, rdpbridge.InputAttachFocus) {
 		t.Fatalf("foreground key depends on the technique: %q", fg)
 	}
-	bgFocus := hubInputKey(true, rdpbridge.InputFocusMessages)
-	bgAttach := hubInputKey(true, rdpbridge.InputAttachFocus)
-	if bgFocus == fg || bgAttach == fg {
-		t.Fatalf("background shares a key with foreground: %q %q %q", fg, bgFocus, bgAttach)
-	}
-	if bgFocus == bgAttach {
-		t.Fatalf("background techniques share a key: %q", bgFocus)
+	seen := map[string]string{fg: "foreground"}
+	for _, m := range []rdpbridge.InputMode{rdpbridge.InputBackground, rdpbridge.InputAuto} {
+		for _, tech := range []rdpbridge.InputTechnique{rdpbridge.InputFocusMessages, rdpbridge.InputAttachFocus} {
+			k := key(m, tech)
+			if other, dup := seen[k]; dup {
+				t.Fatalf("%v/%v shares key %q with %s", m, tech, k, other)
+			}
+			seen[k] = m.String() + "/" + tech.String()
+		}
 	}
 	def, err := rdpbridge.ParseInputTechnique("")
-	if err != nil || hubInputKey(true, def) != bgFocus {
-		t.Fatalf("an empty technique (older CLI) is not the focus default: %v %q", err, hubInputKey(true, def))
+	if err != nil || key(rdpbridge.InputBackground, def) != key(rdpbridge.InputBackground, rdpbridge.InputFocusMessages) {
+		t.Fatalf("an empty technique (older CLI) is not the focus default: %v", err)
 	}
 }
 
-// An unknown technique is refused before anything runs, instead of silently
-// keeping the previous request's technique (the setting is process-global).
-func TestHubRunRefusesUnknownTechnique(t *testing.T) {
-	rdpbridge.SetInputTechnique(rdpbridge.InputAttachFocus)
-	defer rdpbridge.SetInputTechnique(rdpbridge.InputFocusMessages)
-	h := &hubServer{stats: newHubStats(time.Second), locate: func(uintptr) (uintptr, uintptr, error) {
-		t.Fatal("located a session for a request that should have been refused")
-		return 0, 0, nil
-	}}
-	rep := h.run(&hubJob{req: hubRequest{Cmd: "call", Posted: true, Technique: "bogus"}, ctx: context.Background(), queued: time.Now()})
-	if rep.OK || !strings.Contains(rep.Err, "bogus") {
-		t.Fatalf("reply = %+v, want a refusal naming the technique", rep)
+// An unknown technique or mode is refused before anything runs.
+func TestHubRunRefusesUnknownInput(t *testing.T) {
+	for _, req := range []hubRequest{
+		{Cmd: "call", Posted: true, Technique: "bogus"},
+		{Cmd: "call", Input: "bogus"},
+	} {
+		h := &hubServer{stats: newHubStats(time.Second), locate: func(uintptr) (uintptr, uintptr, error) {
+			t.Fatal("located a session for a request that should have been refused")
+			return 0, 0, nil
+		}}
+		rep := h.run(&hubJob{req: req, ctx: context.Background(), queued: time.Now()})
+		if rep.OK || !strings.Contains(rep.Err, "bogus") {
+			t.Fatalf("reply = %+v, want a refusal naming the bad value", rep)
+		}
 	}
-	if got := rdpbridge.CurrentInputTechnique(); got != rdpbridge.InputAttachFocus {
-		t.Fatalf("technique changed to %v by a refused request", got)
+}
+
+func TestInputNote(t *testing.T) {
+	for _, c := range []struct {
+		rep  hubReply
+		want string
+	}{
+		{hubReply{}, ""},
+		{hubReply{Input: "background"}, " (background input)"},
+		{hubReply{Input: "foreground", Fallback: "hello"}, " (foreground input: background failed at the hello step)"},
+	} {
+		if got := inputNote(c.rep); got != c.want {
+			t.Errorf("inputNote(%+v) = %q, want %q", c.rep, got, c.want)
+		}
 	}
 }
