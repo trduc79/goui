@@ -374,13 +374,6 @@ async function alertBanner() {
   }
 }
 
-// detailKey identifies a details box across renders: its summary text with the
-// numbers normalized (the counts change, the box is the same).
-function detailKey(d) {
-  const s = d.querySelector("summary");
-  return (s ? s.textContent : "").replace(/\d+/g, "#").trim();
-}
-
 async function refresh(auto) {
   const focused = document.activeElement;
   if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
@@ -389,7 +382,13 @@ async function refresh(auto) {
   // A re-render every 2 s must not collapse what the reader opened or jump a
   // log to the end: remember the open boxes and every pre's scroll first.
   const same = renderedTab === myTab;
-  const openKeys = new Set(same ? [...document.querySelectorAll("#view details[open]")].map(detailKey) : []);
+  // Open boxes by position (a summary's text changes with its counts) and
+  // every pre's place.
+  const openIdx = new Set(
+    same
+      ? [...document.querySelectorAll("#view details")].map((d, i) => (d.open ? i : -1)).filter((i) => i >= 0)
+      : [],
+  );
   const pres = same
     ? [...document.querySelectorAll("#view pre")].map((p) => ({
         top: p.scrollTop,
@@ -400,12 +399,14 @@ async function refresh(auto) {
     const [html, banner] = await Promise.all([views[myTab](), alertBanner()]);
     if (gen !== generation || myTab !== tab) return; // a newer render won
     $("#view").innerHTML = banner + html;
-    document.querySelectorAll("#view details").forEach((d) => {
-      if (openKeys.has(detailKey(d))) d.open = true;
+    document.querySelectorAll("#view details").forEach((d, i) => {
+      if (openIdx.has(i)) d.open = true;
     });
     document.querySelectorAll("#view pre").forEach((p, i) => {
       const k = pres[i];
-      if (k) p.scrollTop = k.atBottom ? p.scrollHeight : k.top;
+      // The first render shows the end (the newest lines); later ones keep the
+      // reader's place, or the end if they were there.
+      p.scrollTop = k ? (k.atBottom ? p.scrollHeight : k.top) : p.scrollHeight;
     });
     renderedTab = myTab;
     const st = await api("/api/status");
