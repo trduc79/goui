@@ -374,23 +374,39 @@ async function alertBanner() {
   }
 }
 
+// detailKey identifies a details box across renders: its summary text with the
+// numbers normalized (the counts change, the box is the same).
+function detailKey(d) {
+  const s = d.querySelector("summary");
+  return (s ? s.textContent : "").replace(/\d+/g, "#").trim();
+}
+
 async function refresh(auto) {
   const focused = document.activeElement;
   if (focused && focused.id && focused.id.startsWith("sub-")) return; // keep the submit form while typing
   if (auto && (tab === "audit" || tab === "radar")) return; // read on demand, not polled
   const gen = ++generation, myTab = tab;
-  // Keep the log box where the reader left it when the same tab re-renders.
-  const oldPre = document.querySelector("#view pre");
-  const keep = renderedTab === myTab && oldPre ? {
-    top: oldPre.scrollTop,
-    atBottom: oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 6
-  } : null;
+  // A re-render every 2 s must not collapse what the reader opened or jump a
+  // log to the end: remember the open boxes and every pre's scroll first.
+  const same = renderedTab === myTab;
+  const openKeys = new Set(same ? [...document.querySelectorAll("#view details[open]")].map(detailKey) : []);
+  const pres = same
+    ? [...document.querySelectorAll("#view pre")].map((p) => ({
+        top: p.scrollTop,
+        atBottom: p.scrollTop + p.clientHeight >= p.scrollHeight - 6,
+      }))
+    : [];
   try {
     const [html, banner] = await Promise.all([views[myTab](), alertBanner()]);
     if (gen !== generation || myTab !== tab) return; // a newer render won
     $("#view").innerHTML = banner + html;
-    const pre = document.querySelector("#view pre");
-    if (keep && pre) pre.scrollTop = keep.atBottom ? pre.scrollHeight : keep.top;
+    document.querySelectorAll("#view details").forEach((d) => {
+      if (openKeys.has(detailKey(d))) d.open = true;
+    });
+    document.querySelectorAll("#view pre").forEach((p, i) => {
+      const k = pres[i];
+      if (k) p.scrollTop = k.atBottom ? p.scrollHeight : k.top;
+    });
     renderedTab = myTab;
     const st = await api("/api/status");
     if (gen !== generation) return;
