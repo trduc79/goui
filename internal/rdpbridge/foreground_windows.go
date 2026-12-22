@@ -401,6 +401,7 @@ func (f *ForegroundTyper) clickCode() error {
 	}
 	cx, cy := clickOffset(box)
 	x, y := rect.Left+int32(cx), rect.Top+int32(cy)
+	Logf("host: click code at %d,%d (code box %v in window at %d,%d)", x, y, box, rect.Left, rect.Top)
 	if err := f.checkClickTarget(x, y); err != nil {
 		return err
 	}
