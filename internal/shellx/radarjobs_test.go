@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"goui/internal/shellx/radar"
 )
@@ -133,6 +134,70 @@ func TestRadarFollowupRequiresConfiguredTargets(t *testing.T) {
 	leaf.ErrorMessage = "https://acct.blob.core.windows.net.evil.example/raw/orders.csv"
 	if args, note := j.followupArgs("blob.show", leaf); len(args) != 0 || note == "" {
 		t.Errorf("untrusted blob URL: %v, %s", args, note)
+	}
+}
+
+func TestRadarSSISPacketIncludesOnlyFailedActivityOutput(t *testing.T) {
+	const run = "11111111-1111-1111-1111-111111111111"
+	s, calls := recipeSvc(t, map[string]string{
+		"datafactory pipeline-run show": `{"pipelineName":"PL_Load",
+			"runStart":"2026-03-10T05:00:00Z","runEnd":"2026-03-10T06:00:00Z"}`,
+		"datafactory activity-run query-by-pipeline-run": `{"value":[
+			{"activityName":"failed","activityType":"ExecuteSSISPackage","status":"Failed",
+			 "input":{"packageLocation":{"packagePath":"Ops/Load/Orders.dtsx"}}},
+			{"activityName":"other","activityType":"ExecuteSSISPackage","status":"Succeeded",
+			 "input":{"packageLocation":{"packagePath":"Ops/Load/Other.dtsx"}}}]}`,
+		"storage blob show": `{"name":"orders/a.csv","lease":"locked"}`,
+	})
+	s.cfg.BlobAllow = []BlobScope{{Account: "acct", Container: "raw", Prefix: "orders"}}
+	s.ssisOutputs = map[string][]string{
+		"Ops/Load/Orders.dtsx": {"acct/raw/orders/a.csv"},
+		"Ops/Load/Other.dtsx":  {"acct/raw/orders/b.csv"},
+	}
+	w := newWhyWalker(nil, nil, nil)
+	w.leaf(whyActivity{Pipeline: "PL_Load", PipelineRunID: run, Activity: "failed",
+		Type: "ExecuteSSISPackage", ErrorMessage: "lease conflict"})
+	j := &RadarJobs{S: s}
+	line, err := j.failurePacket(context.Background(), failureRun{runID: run, pipeline: "PL_Load"},
+		w, "failed", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packet failurePacket
+	if err := json.Unmarshal([]byte(line), &packet); err != nil {
+		t.Fatal(err)
+	}
+	if packet.Category != "ssis.lease" || len(line) > maxPacketBytes {
+		t.Fatalf("unexpected packet: %+v", packet)
+	}
+	var found bool
+	for _, f := range packet.Followups {
+		if f.Tool == "adf.ssis-outputs" {
+			found = len(f.Detail) == 1 && strings.Contains(f.Detail[0], "blob=acct/raw/orders/a.csv") &&
+				strings.Contains(f.Detail[0], "lease=locked")
+		}
+	}
+	if !found || strings.Contains(line, "orders/b.csv") {
+		t.Fatalf("failed activity lease candidate missing or unrelated: %+v", packet)
+	}
+	for _, call := range *calls {
+		args := strings.Join(call, " ")
+		if strings.Contains(args, "orders/b.csv") || strings.Contains(args, "lease break") {
+			t.Fatalf("queried another activity or attempted a write: %v", call)
+		}
+	}
+}
+
+func TestRadarSSISOutputFollowupNeedsRunAndActivity(t *testing.T) {
+	j := &RadarJobs{S: &Service{}}
+	for _, leaf := range []whyActivity{
+		{Type: "Copy", PipelineRunID: "run", Activity: "failed"},
+		{Type: "ExecuteSSISPackage", Activity: "failed"},
+		{Type: "ExecuteSSISPackage", PipelineRunID: "run"},
+	} {
+		if args, note := j.followupArgs("adf.ssis-outputs", leaf); len(args) != 0 || note == "" {
+			t.Errorf("unsafe SSIS follow-up: %v, %s", args, note)
+		}
 	}
 }
 

@@ -68,9 +68,9 @@ SSISDB permissions still require a sanitized live acceptance check.
 
 ## Theobald/SSIS blob output candidates
 
-`goui remote adf ssis-outputs <ADF-run-id>` reads Execute SSIS Package
+`goui remote adf ssis-outputs <ADF-run-id> [activity]` reads Execute SSIS Package
 activity-run metadata and returns up to three allowlisted blob candidates per
-activity with source evidence and current lease metadata. It recognizes blob
+selected activity with source evidence and current lease metadata. It recognizes blob
 URLs/paths in ADF output fields, output/destination package parameters and
 lease errors; URL query strings (including SAS values) never enter the
 candidate path. A candidate is **not proof** that this run wrote the blob.
@@ -161,6 +161,17 @@ listed follow-ups per failure and 200 calls per hour; lower positive limits
 from `radar.json` apply. Results are marked delivered in memory only after
 the event-file write succeeds. A later successful run emits a `recovered`
 event instead of repeating an already-delivered failed packet.
+
+The default SSIS activity and SSIS lease rules now run the read-only
+`adf.ssis-outputs` follow-up for the **failed activity in its own pipeline
+run**. The optional reviewed package map is used only when installed on the
+helper with a matching blob read allowlist; ADF output evidence can also
+supply candidates. Packets include bounded candidate paths and lease states,
+or an explicit missing-evidence note. They do not query another activity's
+blobs, rerun the SSIS package or break a lease. An operator must inspect the
+full `adf.ssis-outputs` result before acting on a candidate; packet size
+truncation is indicated by `more`. A custom `-radar-rules` file replaces the
+defaults and must opt into this named follow-up separately.
 
 Focused tests cover packet shape/byte bound/redaction, repeat suppression,
 untrusted Databricks URLs and sink-write acknowledgement. The sealed disk

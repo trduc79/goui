@@ -66,9 +66,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   period. Add reviewed real-failure fixtures; resolve ForEach/Fail parents with definitions
   when time-window heuristics are ambiguous.
 - [~] The helper watch now emits bounded, redacted failure packets with
-  read-only rule follow-ups (details in `radar-notes.md`). Still add mapped
-  SSIS output prefixes to automatic watch packets, upstream dependency status, robust real-environment
-  identifier extraction and live host packet verification. Restart replay now restores
+  read-only rule follow-ups (details in `radar-notes.md`). SSIS activity and
+  lease rules now include allowlisted output/lease candidates for the failed
+  activity when ADF evidence or an installed reviewed map supplies them.
+  Still add upstream dependency status, robust real-environment identifier
+  extraction and live host packet verification. Restart replay now restores
   the helper-side cursor/sequence (see `radar-notes.md`).
 - [~] `adf.pipeline` shows static SSIS package paths and `adf.ssis` correlates
   a selected ADF run's SSIS activities to exact SSISDB execution statuses

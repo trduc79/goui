@@ -84,6 +84,9 @@ func (j *RadarJobs) failurePacket(ctx context.Context, fr failureRun, w *whyWalk
 					f.Note = cutRunes(Redact(err.Error()), 90)
 				} else {
 					for _, row := range t.Rows {
+						if name == "adf.ssis-outputs" && (len(row) == 0 || fmt.Sprint(row[0]) != leaf.Activity) {
+							continue
+						}
 						if len(f.Detail) >= 4 {
 							p.More = true
 							break
@@ -108,6 +111,17 @@ func (j *RadarJobs) failurePacket(ctx context.Context, fr failureRun, w *whyWalk
 }
 
 func followupDetail(tool string, cols []string, row []any) string {
+	if tool == "adf.ssis-outputs" {
+		var detail []string
+		for _, key := range []string{"blob", "lease", "note"} {
+			for i, col := range cols {
+				if col == key && i < len(row) && row[i] != nil {
+					detail = append(detail, key+"="+fmt.Sprint(row[i]))
+				}
+			}
+		}
+		return cutRunes(Redact(strings.Join(detail, " ")), 180)
+	}
 	if len(cols) == 2 && len(row) == 2 && cols[0] == "key" {
 		key := fmt.Sprint(row[0])
 		preferred := map[string]string{
@@ -190,6 +204,11 @@ func (j *RadarJobs) followupArgs(name string, leaf whyActivity) ([]string, strin
 			return []string{leaf.Pipeline, leaf.PipelineRunID}, ""
 		}
 		return nil, "pipeline run is unavailable"
+	case "adf.ssis-outputs":
+		if leaf.Type == "ExecuteSSISPackage" && leaf.PipelineRunID != "" && leaf.Activity != "" {
+			return []string{leaf.PipelineRunID, leaf.Activity}, ""
+		}
+		return nil, "SSIS pipeline run is unavailable"
 	case "adf.ir":
 		return nil, ""
 	case "ssis.errors":

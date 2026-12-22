@@ -162,7 +162,7 @@ func adfSSISOutputs(ctx context.Context, c *recipeCall) (*Table, error) {
 	var defActs []any
 	defLoaded := false
 	for _, a := range acts {
-		if a.Type != "ExecuteSSISPackage" {
+		if a.Type != "ExecuteSSISPackage" || (c.p["activity"] != "" && a.Activity != c.p["activity"]) {
 			continue
 		}
 		pkgKey := firstString(a.Input, "packageLocation.packagePath", "typeProperties.packageLocation.packagePath")
