@@ -845,7 +845,6 @@ func cmdRemote(args []string) error {
 	var actForeground bool
 	var actNth int
 	var module, quiet int
-	var codeResistance string
 	var hwnd uint64
 	var app, out string
 	var max int
@@ -872,9 +871,8 @@ func cmdRemote(args []string) error {
 	fs.StringVar(&actValue, "value", "", "act: value for setvalue, text for type, chord for key (e.g. Ctrl+2)")
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
-	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
+	applyLinkFlags := addLinkFlags(fs)
 	inputOptions := addInputFlags(fs)
-	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
 	fs.StringVar(&teamsDirection, "direction", "up", "teams scroll: up or down")
@@ -893,7 +891,10 @@ func cmdRemote(args []string) error {
 	if err != nil {
 		return err
 	}
-	rdpbridge.SetStrict(*strict)
+	resistance, err := applyLinkFlags()
+	if err != nil {
+		return err
+	}
 	input, err := inputOptions()
 	if err != nil {
 		return err
@@ -902,7 +903,7 @@ func cmdRemote(args []string) error {
 	// there, before any command exists), so the command is sent only once.
 	return executeRemote(call, remoteConn{
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
-		module: module, quiet: quiet, resistance: codeResistance,
+		module: module, quiet: quiet, resistance: resistance,
 		timeout: timeout, typeDelay: typeDelay,
 		input: input,
 	})
@@ -925,6 +926,24 @@ func addInputFlags(fs *flag.FlagSet) func() (rdpbridge.HostOptions, error) {
 			return rdpbridge.HostOptions{}, fmt.Errorf("-technique: %w", err)
 		}
 		return rdpbridge.HostOptions{Input: m, Technique: t}, nil
+	}
+}
+
+// addLinkFlags registers -strict and -code-resistance, which every remote
+// command shares (the shell commands too, so the MCP tools on them follow
+// GOUI_STRICT and GOUI_CODE_RESISTANCE), and returns a function that applies
+// them once the flags are parsed: it refuses an unknown resistance before
+// anything connects, sets the strict guard (a process global that the hub
+// request carries) and returns the resistance for remoteConn.
+func addLinkFlags(fs *flag.FlagSet) func() (string, error) {
+	resistance := fs.String("code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
+	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
+	return func() (string, error) {
+		if _, err := visualcode.ParseResistance(*resistance); err != nil {
+			return "", fmt.Errorf("-code-resistance: %w", err)
+		}
+		rdpbridge.SetStrict(*strict)
+		return *resistance, nil
 	}
 }
 

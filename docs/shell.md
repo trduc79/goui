@@ -77,7 +77,7 @@ goui remote az -list                          # the commands the helper allows
 | `-raw` | no shortening of times, ids or long text |
 | `-full-ids`, `-cell N` | keep GUIDs whole; longest text cell (default 160) |
 | `-json`, `-csv`, `-o file` | print the reply as JSON or CSV; write to a file |
-| `-timeout`, `-direct`, `-stats`, `-type-delay` | as for the other `goui remote` commands |
+| `-timeout`, `-direct`, `-stats`, `-type-delay`, `-strict`, `-code-resistance` | as for the other `goui remote` commands (`GOUI_STRICT` and `GOUI_CODE_RESISTANCE` are the defaults of the last two) |
 
 **Allowed:** `version`, `account show|list`, `group list|show`, `resource
 list|show`, `datafactory list|show`, `datafactory pipeline list|show`,
