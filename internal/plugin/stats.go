@@ -134,8 +134,10 @@ func (b *StatBook) Reset() {
 	b.mu.Unlock()
 }
 
-// FormatCall is the one-line debug text for a finished call.
-func FormatCall(c CallStat, total PluginStat) string {
+// FormatCall is the one-line debug text for a finished call. It is kept short
+// (the billboard's debug area cuts a line at about 95 characters); the totals
+// have their own line, FormatTotal.
+func FormatCall(c CallStat) string {
 	state := "ok"
 	switch {
 	case c.Timeout:
@@ -151,7 +153,7 @@ func FormatCall(c CallStat, total PluginStat) string {
 	if c.Truncated {
 		s += " cut"
 	}
-	return s + " | " + FormatTotal(total)
+	return s
 }
 
 // FormatTotal is the one-line summary of one plugin's calls so far.

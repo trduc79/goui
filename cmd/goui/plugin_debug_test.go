@@ -36,7 +36,7 @@ func TestStartPluginDebugLogsInventoryAndCalls(t *testing.T) {
 	}
 
 	plugin.Stats.Record(plugin.CallStat{Plugin: "edge", Command: "status", Duration: 120 * time.Millisecond, OutBytes: 300})
-	if got := logged(); !strings.Contains(got, "plugin edge status: ok 120ms") || !strings.Contains(got, "1 calls") {
+	if got := logged(); !strings.Contains(got, "plugin edge status: ok 120ms") || !strings.Contains(got, "plugin totals - edge: 1 calls") {
 		t.Errorf("no per-call line in:\n%s", got)
 	}
 

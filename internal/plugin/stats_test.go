@@ -58,20 +58,30 @@ func TestStatBookOnCall(t *testing.T) {
 
 func TestFormatCall(t *testing.T) {
 	c := CallStat{Plugin: "edge", Command: "tabs", Duration: 1500 * time.Millisecond, HubWait: time.Second, OutBytes: 2048, Truncated: true}
-	p := PluginStat{Plugin: "edge", Calls: 4, Errors: 1, Timeouts: 1, HubStarts: 1, Total: 4 * time.Second, Max: 2 * time.Second}
-	line := FormatCall(c, p)
-	for _, want := range []string{"plugin edge tabs: ok 1.5s", "hub start 1.0s", "out 2.0KB cut", "4 calls, 1 failed", "avg 1.0s", "max 2.0s", "1 timeouts", "1 hub starts"} {
+	line := FormatCall(c)
+	for _, want := range []string{"plugin edge tabs: ok 1.5s", "hub start 1.0s", "out 2.0KB cut"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("%q is missing %q", line, want)
 		}
 	}
+	if len(line) > 90 {
+		t.Errorf("call line is %d characters, too long for the billboard: %q", len(line), line)
+	}
 	c.Err, c.Timeout = true, true
-	if !strings.Contains(FormatCall(c, p), ": timeout ") {
+	if !strings.Contains(FormatCall(c), ": timeout ") {
 		t.Error("a timed-out call is not reported as a timeout")
 	}
 	c.Timeout = false
-	if !strings.Contains(FormatCall(c, p), ": failed ") {
+	if !strings.Contains(FormatCall(c), ": failed ") {
 		t.Error("a failed call is not reported as failed")
+	}
+
+	p := PluginStat{Plugin: "edge", Calls: 4, Errors: 1, Timeouts: 1, HubStarts: 1, Total: 4 * time.Second, Max: 2 * time.Second}
+	total := FormatTotal(p)
+	for _, want := range []string{"edge: 4 calls, 1 failed", "avg 1.0s", "max 2.0s", "1 timeouts", "1 hub starts"} {
+		if !strings.Contains(total, want) {
+			t.Errorf("%q is missing %q", total, want)
+		}
 	}
 }
 

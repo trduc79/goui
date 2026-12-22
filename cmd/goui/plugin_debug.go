@@ -18,7 +18,8 @@ const pluginDebugEvery = time.Minute
 
 // startPluginDebug makes `goui helper serve -debug` report plugin metrics: what
 // each plugin is (program found, hub up) when the helper starts, a line after
-// every plugin call, and the totals once a minute while calls are happening.
+// every plugin call followed by that plugin's totals, and the totals of every
+// plugin once a minute while calls are happening.
 // It writes through rdpbridge.Logf, so the lines also reach the billboard's
 // debug area, and it stops when ctx ends. Only plugin and command names are
 // logged, never arguments or error text.
@@ -27,7 +28,8 @@ func startPluginDebug(ctx context.Context) {
 		rdpbridge.Logf("%s", line)
 	}
 	plugin.Stats.OnCall = func(c plugin.CallStat, total plugin.PluginStat) {
-		rdpbridge.Logf("%s", plugin.FormatCall(c, total))
+		rdpbridge.Logf("%s", plugin.FormatCall(c))
+		rdpbridge.Logf("plugin totals - %s", plugin.FormatTotal(total))
 	}
 	go func() {
 		t := time.NewTicker(pluginDebugEvery)
