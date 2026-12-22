@@ -3,6 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -File radar-r0-facts.ps1
 # It only reads. It prints names, counts, codes and normalized messages - never
 # a token, a secret or a data value. Every section is capped.
+param([string]$Match)
 $ErrorActionPreference = 'SilentlyContinue'
 $cap = 3
 
@@ -56,7 +57,12 @@ if ($az) {
     Say 'factories-hint' 'set one with az account set -s <name> and rerun'
   }
   $first = $null
-  foreach ($f in $facs | Select-Object -First $cap) {
+  $scan = $facs
+  if ($Match) {
+    $scan = @($facs | Where-Object { $_.name -match $Match })
+    Say 'factory-filter' ($Match + ' (' + $scan.Count.ToString() + ' matching)')
+  }
+  foreach ($f in $scan | Select-Object -First $cap) {
     # resourceGroup can be null in the list answer; the ARM id always has it.
     $frg = $f.rg
     if (-not $frg -and $f.id) { $frg = ($f.id -split '/')[4] }
