@@ -211,10 +211,10 @@ are not hot-reloaded; restart the helper after reviewing a replacement.
 Real-failure fixtures and approval of the replacement rules remain R0/R1
 gates.
 
-These notes go with [plan-radar.md](plan-radar.md) (the full design). The plan is
-large (phases R0-R6); this branch implements the first self-contained part of
-**Phase R1** that does not need the real remote environment. The rest is listed
-at the end.
+These notes go with [plan-radar.md](plan-radar.md) (the full design). The plan
+is large (phases R0-R6); the sections below describe the original R1 slice.
+The later cross-phase additions are described above, and the remaining work is
+tracked in [radar-implementation-status.md](radar-implementation-status.md).
 
 ## What is implemented
 
