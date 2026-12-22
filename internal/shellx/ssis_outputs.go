@@ -183,7 +183,7 @@ func adfSSISOutputs(ctx context.Context, c *recipeCall) (*Table, error) {
 			}
 			for _, item := range defActs {
 				if o, ok := item.(*obj); ok && str(o.vals["name"]) == a.Activity {
-					pkgKey = firstString(o, "typeProperties.packageLocation.packagePath")
+					pkgKey = firstString(o, "packageLocation.packagePath", "typeProperties.packageLocation.packagePath")
 					if strings.HasPrefix(strings.TrimSpace(pkgKey), "@") {
 						pkgKey = ""
 					} else {

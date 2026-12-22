@@ -253,6 +253,18 @@ func TestRecipePipelineActivities(t *testing.T) {
 		fmt.Sprint(rr[2]) != "[run_package ExecuteSSISPackage   Ops/Load/Orders.dtsx]" {
 		t.Errorf("rows = %v", rr)
 	}
+	s, _ = recipeSvc(t, map[string]string{
+		"datafactory pipeline show": `{"activities":[{"name":"flat","type":"ExecuteSSISPackage",
+			"packageLocation":{"packagePath":"Ops/Load/Flat.dtsx"}}]}`,
+	})
+	out, err = s.Recipe(context.Background(), recipeArg(t, "adf.pipeline", "load_sales"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rr = rows(t, out)
+	if len(rr) != 1 || rr[0][4] != "Ops/Load/Flat.dtsx" {
+		t.Fatalf("flattened ADF SSIS package path was missed: %v", rr)
+	}
 }
 
 func TestRecipeAzFamilyOffAndAllowlistStillApplies(t *testing.T) {

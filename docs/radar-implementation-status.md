@@ -78,8 +78,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 - [~] `adf.ssis-outputs` now offers read-only, allowlisted blob lease
   candidates from ADF output metadata, lease errors and an optional reviewed
   package-to-path/prefix map. It caps results at three per activity and never
-  reruns or breaks a lease. No actual package source/output mapping or live
-  Theobald lease validation has been supplied yet.
+  reruns or breaks a lease. An operator CSV supplied 57 rows; 13 component-to-
+  package links were checked against selected-factory ADF definitions and
+  prepared in a local git-ignored candidate map. Destination blobs, package
+  writes and lease states remain unverified; the relevant blob container is
+  not yet in the helper's read allowlist. Other rows need metadata/owner review.
 - [~] The named read-only MCP triage tools (`adf_copy`, `dbx_run/runs`,
   `ssis_errors`, `blob_show/leased`, `sql_dups`) now forward to the existing
   checked remote recipes. `fix_break_lease` exposes the helper's preview and

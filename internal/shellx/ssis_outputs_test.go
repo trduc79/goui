@@ -129,7 +129,7 @@ func TestADFSSISOutputsUsesStaticPackageWhenRuntimeOmitsIt(t *testing.T) {
 		"datafactory activity-run query-by-pipeline-run": `{"value":[
 		 {"activityName":"theobald","activityType":"ExecuteSSISPackage","status":"Failed"}]}`,
 		"datafactory pipeline show": `{"activities":[{"name":"theobald","type":"ExecuteSSISPackage",
-			"typeProperties":{"packageLocation":{"packagePath":"Ops/Load/Orders.dtsx"}}}]}`,
+			"packageLocation":{"packagePath":"Ops/Load/Orders.dtsx"}}]}`,
 		"storage blob show": `{"name":"orders/a.csv","lease":"locked"}`,
 	})
 	s.cfg.BlobAllow = []BlobScope{{Account: "acct", Container: "raw", Prefix: "orders"}}

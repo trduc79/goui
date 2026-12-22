@@ -104,7 +104,7 @@ func ssisDefinitionPackage(a *obj) string {
 	if str(a.vals["type"]) != "ExecuteSSISPackage" {
 		return ""
 	}
-	p := firstString(a, "typeProperties.packageLocation.packagePath")
+	p := firstString(a, "packageLocation.packagePath", "typeProperties.packageLocation.packagePath")
 	if strings.HasPrefix(strings.TrimSpace(p), "@") {
 		return "(dynamic package path)"
 	}

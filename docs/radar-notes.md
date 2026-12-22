@@ -93,12 +93,41 @@ not inferred from a similarly named file or a later successful rerun. Runtime
 package paths are preferred; a static pipeline definition supplies a path
 only when the runtime omits it. Dynamic expressions remain unresolved.
 
-The SSIS package source/actual output configuration was not present in this
-checkout. A bounded remote ADF pipeline-detail probe timed out, so there is
-no reviewed Theobald mapping or live output-to-lease acceptance yet. The
-operator must compare real package code and a few representative run outputs
-before installing paths. A second execution can take up to 45 minutes and
-is deliberately **not** used to discover them.
+The SSIS package source/actual output configuration is not present in this
+checkout. Some ADF definitions were readable, but no live output-to-lease
+acceptance has been run. The operator must compare real package code and a
+few representative run outputs before installing paths. A second execution
+can take up to 45 minutes and is deliberately **not** used to discover them.
+
+### Operator-supplied Theobald CSV review
+
+The local, git-ignored `bin/map_theobald_output.csv` contains 57 data rows.
+Its pipeline/component, storage URL, folder and optional filename columns
+were cross-checked without copying the raw CSV into Git. Thirteen rows have
+an ADF component-to-package association confirmed by read-only pipeline
+definitions in the selected factory (ten direct activities and three child
+pipelines). Their CSV destinations match the 13 entries in the local,
+git-ignored [candidate map](../bin/theobald-outputs.review.json). Five of
+those entries are prefixes rather than exact filenames. **Only the ADF
+component/package association and CSV transcription were verified**: the
+SSIS package internals and actual blob writes were not. A metadata lookup
+for one candidate was refused because its container is not currently in
+`GOUI_BLOB_ALLOW`; the map must not be installed until a reviewed read
+allowlist is configured on the remote helper.
+
+The other 44 CSV rows are not promoted to package mappings. Thirteen rows
+lack at least one of pipeline, storage URL or output folder; five use a DFS
+account URL with no filesystem/container in the URL, one has a bare account
+instead of a URL, and there are filename/folder inconsistencies. Some rows
+name parent pipelines or downstream landing locations rather than the SSIS
+activity that writes a blob. A later successful run or similarly named file
+would not resolve those ambiguities. A further child-pipeline definition
+probe timed out; no rerun or lease break was attempted.
+
+The selected factory's Azure CLI presents `packageLocation` directly on
+`ExecuteSSISPackage` activities, unlike the nested `typeProperties` shape
+in the initial synthetic fixtures. The static package extractor now accepts
+both layouts, including the fallback used by `adf.ssis-outputs`.
 
 The local `goui remote` dispatcher previously rejected `dbx`, `blob`, `radar`
 and `fix` before their existing recipe planner could run. It now routes those
