@@ -339,11 +339,31 @@ func registerDiskOp(exec *rdpbridge.Executor) {
 	})
 }
 
+// lenientFamilies is ParseFamilies that leaves an unknown family out and says
+// why, instead of refusing the whole list: the valid ones still start.
+func lenientFamilies(list string) (fams, bad []string) {
+	seen := map[string]bool{}
+	for _, name := range strings.Split(list, ",") {
+		one, err := shellx.ParseFamilies(name)
+		if err != nil {
+			bad = append(bad, err.Error())
+			continue
+		}
+		for _, f := range one {
+			if !seen[f] {
+				seen[f] = true
+				fams = append(fams, f)
+			}
+		}
+	}
+	return fams, bad
+}
+
 // setupShell turns -shell into a service and logs what it allows.
 func setupShell(families string, cfg shellx.Config) error {
-	fams, err := shellx.ParseFamilies(families)
-	if err != nil {
-		return err
+	fams, bad := lenientFamilies(families)
+	for _, w := range bad {
+		fmt.Fprintln(os.Stderr, "goui: ignoring shell family: "+w)
 	}
 	if len(fams) == 0 {
 		return nil
@@ -464,7 +484,20 @@ func cmdHelper(args []string) error {
 	diskCfg.apply(&shellCfg)
 	stopVK, err := parseStopKey(stopKey)
 	if err != nil {
-		return err
+		warnDefault("-stop-key", stopKey, err, "insert")
+		stopVK, _ = parseStopKey("insert")
+	}
+	switch corner {
+	case "br", "bl", "tr", "tl":
+	default:
+		warnDefault("-corner", corner, errors.New("use br, bl, tr or tl"), "br")
+		corner = "br"
+	}
+	switch shellCfg.Audit {
+	case "full", "hash", "off":
+	default:
+		warnDefault("-shell-audit", shellCfg.Audit, errors.New("use full, hash or off"), "full")
+		shellCfg.Audit = "full"
 	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -592,11 +625,22 @@ func cmdHelper(args []string) error {
 // envBool reports whether the environment variable is set to a true value
 // (1, true, yes or on); unset or anything else is false.
 func envBool(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	switch v {
 	case "1", "true", "yes", "on":
 		return true
+	case "", "0", "false", "no", "off":
+		return false
 	}
+	warnDefault(name, os.Getenv(name), errors.New("want 1, true, yes, on, 0, false, no or off"), "off")
 	return false
+}
+
+// warnDefault says that a setting was not usable and what is used instead. A
+// bad setting must not stop the helper from starting: it is often in a .env
+// nobody is watching, in a VM.
+func warnDefault(name, value string, why error, def string) {
+	fmt.Fprintf(os.Stderr, "goui: ignoring %s=%q (%v); using %s\n", name, value, why, def)
 }
 
 // envDuration reads a duration such as "45s" or "2m" from the environment (the
@@ -609,7 +653,7 @@ func envDuration(name string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d < 0 {
-		fmt.Fprintf(os.Stderr, "goui: ignoring %s=%q (want a duration such as 45s); using %v\n", name, v, def)
+		warnDefault(name, v, errors.New("want a duration such as 45s"), def.String())
 		return def
 	}
 	return d

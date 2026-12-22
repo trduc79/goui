@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,5 +23,12 @@ func TestEnvBool(t *testing.T) {
 		if got := envBool(n); got != want {
 			t.Errorf("%q: got %v, want %v", v, got, want)
 		}
+	}
+}
+
+func TestLenientFamilies(t *testing.T) {
+	fams, bad := lenientFamilies("az, nope,PS,az,adf")
+	if strings.Join(fams, ",") != "az,ps" || len(bad) != 2 {
+		t.Errorf("fams = %v, bad = %v", fams, bad)
 	}
 }
