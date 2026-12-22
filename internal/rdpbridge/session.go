@@ -590,8 +590,9 @@ type HostSession struct {
 
 	release func() // gives the user's window back; set by ConnectHost
 
-	input    InputMode // how the lines are typed: foreground or background, decided at connect
-	fallback string    // the connect step at which auto fell back to the foreground, if it did
+	input     InputMode      // how the lines are typed: foreground or background, decided at connect
+	fallback  string         // the connect step at which auto fell back to the foreground, if it did
+	technique InputTechnique // how posted lines are delivered, picked at connect
 }
 
 // InputMode reports how this session types its lines: InputForeground or
@@ -602,8 +603,14 @@ func (s *HostSession) InputMode() InputMode { return s.input }
 // foreground ("hello", "focus", ...), or is empty.
 func (s *HostSession) Fallback() string { return s.fallback }
 
-func (s *HostSession) setInput(mode InputMode, fallback string) {
-	s.input, s.fallback = mode, fallback
+// Technique reports how this session's posted lines are delivered: for a
+// background session, the technique its probe line picked (plan 13.5) or the
+// one it was given; for a foreground session, the one its goodbye is posted
+// with while the session is behind.
+func (s *HostSession) Technique() InputTechnique { return s.technique }
+
+func (s *HostSession) setInput(mode InputMode, fallback string, tech InputTechnique) {
+	s.input, s.fallback, s.technique = mode, fallback, tech
 }
 
 // NotSentError reports that a command was not delivered to the helper, so the

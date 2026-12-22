@@ -465,7 +465,7 @@ func TestHubInputKey(t *testing.T) {
 	}
 	seen := map[string]string{fg: "foreground"}
 	for _, m := range []rdpbridge.InputMode{rdpbridge.InputBackground, rdpbridge.InputAuto} {
-		for _, tech := range []rdpbridge.InputTechnique{rdpbridge.InputFocusMessages, rdpbridge.InputAttachFocus} {
+		for _, tech := range []rdpbridge.InputTechnique{rdpbridge.InputTechniqueAuto, rdpbridge.InputFocusMessages, rdpbridge.InputAttachFocus} {
 			k := key(m, tech)
 			if other, dup := seen[k]; dup {
 				t.Fatalf("%v/%v shares key %q with %s", m, tech, k, other)
@@ -473,9 +473,11 @@ func TestHubInputKey(t *testing.T) {
 			seen[k] = m.String() + "/" + tech.String()
 		}
 	}
+	// An empty technique (a CLI from before #79) is the default, auto. A CLI
+	// from #79 to step 6 always sends one, focus unless told otherwise.
 	def, err := rdpbridge.ParseInputTechnique("")
-	if err != nil || key(rdpbridge.InputBackground, def) != key(rdpbridge.InputBackground, rdpbridge.InputFocusMessages) {
-		t.Fatalf("an empty technique (older CLI) is not the focus default: %v", err)
+	if err != nil || key(rdpbridge.InputBackground, def) != key(rdpbridge.InputBackground, rdpbridge.InputTechniqueAuto) {
+		t.Fatalf("an empty technique is not the auto default: %v", err)
 	}
 }
 
@@ -503,6 +505,7 @@ func TestInputNote(t *testing.T) {
 	}{
 		{hubReply{}, ""},
 		{hubReply{Input: "background"}, " (background input)"},
+		{hubReply{Input: "background", Technique: "attach"}, " (background input, attach)"},
 		{hubReply{Input: "foreground", Fallback: "hello"}, " (foreground input: background failed at the hello step)"},
 	} {
 		if got := inputNote(c.rep); got != c.want {

@@ -63,8 +63,9 @@ type hubReply struct {
 	CallMs    int64  `json:"call_ms,omitempty"`
 	QueuedMs  int64  `json:"queued_ms,omitempty"`
 	Status    string `json:"status,omitempty"`
-	Input     string `json:"input,omitempty"`    // how the session types: foreground or background
-	Fallback  string `json:"fallback,omitempty"` // auto: the connect step at which background failed
+	Input     string `json:"input,omitempty"`     // how the session types: foreground or background
+	Fallback  string `json:"fallback,omitempty"`  // auto: the connect step at which background failed
+	Technique string `json:"technique,omitempty"` // background: how the session's keys are posted
 }
 
 func hubSocketPath() string {
@@ -581,7 +582,7 @@ func (h *hubServer) run(job *hubJob) hubReply {
 			return rep
 		}
 		rep.Session, rep.Reused, rep.ConnectMs = uint64(session), reused, cms
-		rep.Input, rep.Fallback = sess.InputMode().String(), sess.Fallback()
+		rep.Input, rep.Fallback, rep.Technique = sessionInputFields(sess)
 		if err := checkHelperOffers(sess, req.Op); err != nil {
 			sess.Release()
 			h.abandonInput(req.Call)
@@ -1011,6 +1012,18 @@ func inputNote(rep hubReply) string {
 		return ""
 	case rep.Fallback != "":
 		return fmt.Sprintf(" (%s input: background failed at the %s step)", rep.Input, rep.Fallback)
+	case rep.Technique != "":
+		return " (" + rep.Input + " input, " + rep.Technique + ")"
 	}
 	return " (" + rep.Input + " input)"
+}
+
+// sessionInputFields are how a session types, for the hub reply: its input
+// mode, the step auto fell back at, and for background input the technique
+// its keys are posted with.
+func sessionInputFields(s *rdpbridge.HostSession) (input, fallback, technique string) {
+	if s.InputMode() == rdpbridge.InputBackground {
+		technique = s.Technique().String()
+	}
+	return s.InputMode().String(), s.Fallback(), technique
 }

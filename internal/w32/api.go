@@ -572,6 +572,15 @@ func VirtualScreenRect() RECT {
 
 // ProcessName returns the lower-case executable base name for pid.
 func ProcessName(pid uint32) string {
+	path := ProcessPath(pid)
+	if path == "" {
+		return ""
+	}
+	return strings.ToLower(filepath.Base(path))
+}
+
+// ProcessPath returns the full path of pid's executable, or "".
+func ProcessPath(pid uint32) string {
 	if pid == 0 {
 		return ""
 	}
@@ -586,7 +595,7 @@ func ProcessName(pid uint32) string {
 	if ok == 0 || size == 0 {
 		return ""
 	}
-	return strings.ToLower(filepath.Base(syscall.UTF16ToString(buf[:size])))
+	return syscall.UTF16ToString(buf[:size])
 }
 
 // KeyChord maps a single key name (or character) to its virtual-key code.

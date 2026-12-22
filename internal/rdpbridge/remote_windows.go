@@ -79,12 +79,12 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 		if err != nil {
 			return nil, err
 		}
-		sess.setInput(InputForeground, "")
+		sess.setInput(InputForeground, "", typer.bg.technique())
 		return sess, nil
 	}
 	sess, step, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, true, o.HelloWait)
 	if err == nil {
-		sess.setInput(InputBackground, "")
+		sess.setInput(InputBackground, "", typer.bg.technique())
 		return sess, nil
 	}
 	// A busy helper (yellow) is not fixed by the foreground either: it would
@@ -99,7 +99,7 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	if err != nil {
 		return nil, err
 	}
-	sess.setInput(InputForeground, step.String())
+	sess.setInput(InputForeground, step.String(), typer.bg.technique())
 	return sess, nil
 }
 
@@ -175,7 +175,27 @@ func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, 
 			return fail(stepFocus, err)
 		}
 		helperIdle = typer.w.helperIdle()
-		// Step 4, the echo check (13.4), is not built yet.
+		// Step 4: a helper that echoes gets probe lines, which pick the
+		// technique and check the layout (13.4, 13.5). With one that does not,
+		// the knock is posted with the technique asked for, or the remembered
+		// one, and step 5 decides.
+		client := remoteClient(input)
+		remembered, have := rememberedTechniques.recall(client)
+		typer.bg.setTechnique(startTechnique(typer.requested, remembered, have))
+		if helperIdle && typer.w.helperEchoes() {
+			et := time.Now()
+			res, err := runLadder(ctx, ladderRungs(typer.requested, remembered, have), newProbeLine, typer.probe)
+			Stats.Since("connect.echo", et)
+			if err != nil {
+				Logf("host: %v", err)
+				return fail(stepEcho, err)
+			}
+			typer.bg.setTechnique(res.Technique)
+			if res.Measured && typer.requested == InputTechniqueAuto {
+				rememberedTechniques.remember(client, res.Technique)
+			}
+			Logf("host: %s posts with %s (%s)", clientLabel(client), res.Technique, res.Result)
+		}
 	}
 	// Step 5: the knock, and the hello in time.
 	kt := time.Now()

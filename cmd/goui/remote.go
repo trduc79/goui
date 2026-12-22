@@ -874,7 +874,7 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
 	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
 	inputMode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background, or foreground when background fails while connecting); env GOUI_REMOTE_INPUT")
-	technique := fs.String("technique", "focus", "background input delivery (with -input background or auto): post, focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout or char (WM_CHAR, known negative)")
+	technique := fs.String("technique", "auto", "background input delivery (with -input background or auto): auto (probe lines pick focus, attach or sendtimeout when the helper echoes them; otherwise the last that worked, or focus), focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout, post or char (WM_CHAR, known negative)")
 	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
@@ -985,7 +985,8 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	}
 	defer sess.Close()
 	if c.showStats {
-		fmt.Fprintf(os.Stderr, "goui: connected%s\n", inputNote(hubReply{Input: sess.InputMode().String(), Fallback: sess.Fallback()}))
+		input, fallback, technique := sessionInputFields(sess)
+		fmt.Fprintf(os.Stderr, "goui: connected%s\n", inputNote(hubReply{Input: input, Fallback: fallback, Technique: technique}))
 	}
 	if err := checkHelperOffers(sess, call.op); err != nil {
 		return err
