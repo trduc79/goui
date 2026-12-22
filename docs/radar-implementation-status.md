@@ -70,6 +70,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   SSIS output prefixes, upstream dependency status, robust real-environment
   identifier extraction and live host packet verification. Restart replay now restores
   the helper-side cursor/sequence (see `radar-notes.md`).
+- [~] `adf.pipeline` shows static SSIS package paths and `adf.ssis` correlates
+  a selected ADF run's SSIS activities to exact SSISDB execution statuses
+  using locally configured host/database fingerprints (bounded fallback when
+  ADF metadata lacks the pair). `ssis.status` reads one execution directly.
+  The remote output shapes and permissions still need live verification.
 - [~] The named read-only MCP triage tools (`adf_copy`, `dbx_run/runs`,
   `ssis_errors`, `blob_show/leased`, `sql_dups`) now forward to the existing
   checked remote recipes. `fix_break_lease` exposes the helper's preview and

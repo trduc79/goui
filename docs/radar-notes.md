@@ -39,6 +39,33 @@ representative normalized failures, safe input/output and link-size
 measurements, a configured Databricks profile alias and owner-reviewed
 report/commitment data.
 
+## ADF Execute SSIS Package details
+
+`goui remote adf pipeline <pipeline>` now includes a `package` column for
+static `ExecuteSSISPackage` activities. Expression-based paths are labeled
+dynamic rather than presented as resolved packages.
+
+`goui remote adf ssis <ADF-run-id>` lists Execute SSIS Package activity runs
+with their ADF state, runtime package path (when available), execution ID,
+SSISDB state, selected SQL profile alias and execution times. It uses the
+activity output's numeric execution ID, or a numeric ID in the activity error;
+it never guesses an execution from a package name and time. A missing ID is
+reported as unavailable. When SQL returns an execution, its catalog
+folder/project/package path is displayed. `goui remote sql -host <alias> ssis.status
+<execution-id>` queries one execution directly.
+
+For the combined ADF view, the helper selects among configured SQL profiles
+whose database is SSISDB. It hashes each configured host/database pair locally
+to reject duplicate targets, and, when ADF runtime package-location metadata
+includes both server and database, uses that fingerprint to select one profile.
+If ADF omits them, it searches at most four distinct configured SSISDB profiles
+by the exact execution ID and rejects an ID found in multiple profiles. Host
+and database endpoints do not cross the screen link; only the configured
+profile alias does. SQL errors, an unknown fingerprint, or missing SQL access
+are surfaced rather than silently attributed to another server. The helper
+caps the ADF result at 20 SSIS activities. Real ADF input/output shapes and
+SSISDB permissions still require a sanitized live acceptance check.
+
 The local `goui remote` dispatcher previously rejected `dbx`, `blob`, `radar`
 and `fix` before their existing recipe planner could run. It now routes those
 families, and `goui remote sql ssis.recent`/`ssis.errors` preserve their

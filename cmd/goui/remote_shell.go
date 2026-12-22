@@ -421,7 +421,7 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 	return remoteCall{}, fmt.Errorf("unknown shell command %q", sub)
 }
 
-var sqlRecipeNames = map[string]bool{"hosts": true, "dbs": true, "tables": true, "cols": true, "count": true, "top": true, "pk": true, "dups": true, "refs": true, "fresh": true, "ssis.errors": true, "ssis.recent": true}
+var sqlRecipeNames = map[string]bool{"hosts": true, "dbs": true, "tables": true, "cols": true, "count": true, "top": true, "pk": true, "dups": true, "refs": true, "fresh": true, "ssis.errors": true, "ssis.status": true, "ssis.recent": true}
 
 // renderer prints a reply as a table, CSV or JSON, to stdout or to the -o file,
 // with a one-line summary on stderr.

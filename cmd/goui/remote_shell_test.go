@@ -252,6 +252,10 @@ func TestPlanSQL(t *testing.T) {
 	if err != nil || c.op != rdpbridge.ExecRecipe || !strings.Contains(c.arg, `"name":"ssis.recent"`) || !strings.Contains(c.arg, `host=ssis`) {
 		t.Fatalf("SSIS recipe call = %+v %v", c, err)
 	}
+	c, err = planShellCall("sql", []string{"ssis.status", "12345"}, shellCLI{host: "ssis"})
+	if err != nil || !strings.Contains(c.arg, `"name":"ssis.status"`) {
+		t.Fatalf("SSIS status call = %+v %v", c, err)
+	}
 	for _, args := range [][]string{nil, {"DELETE", "FROM", "t"}, {"SELECT", "1;", "DROP", "TABLE", "t"}, {"top"}, {"cols", "a;b"}} {
 		if _, err := planShellCall("sql", args, shellCLI{}); err == nil {
 			t.Errorf("sql %v was accepted", args)
