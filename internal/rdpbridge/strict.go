@@ -32,6 +32,14 @@ func postedFirstPieceGate(index int, posted bool) bool {
 	return posted && index == 0
 }
 
+// inputModeName labels the input mode for metrics.
+func inputModeName(posted bool) string {
+	if posted {
+		return "background"
+	}
+	return "foreground"
+}
+
 // retryWaitsForFocus reports whether a focus loss in the middle of a line may
 // use the foreground wait (and its real click). In posted mode it must not:
 // the line is given up and the link retries it.

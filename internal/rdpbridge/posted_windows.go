@@ -3,6 +3,7 @@
 package rdpbridge
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -211,4 +212,60 @@ func postClick(session, hwnd uintptr, x, y int32) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return nil
+}
+
+// postedDelivery types by posting key messages to the session's input window
+// (background input): the session stays where it is and the real mouse and
+// keyboard are not used.
+type postedDelivery struct {
+	session uintptr // the top-level remote desktop session window
+	input   uintptr // its input window (IHWindowClass), which receives the posts
+	w       *codeWatcher
+}
+
+func (p *postedDelivery) posted() bool { return true }
+
+// bring does nothing: background input leaves the session where it is.
+func (p *postedDelivery) bring() error { return nil }
+
+func (p *postedDelivery) sessionForeground() bool { return w32.IsForegroundWindow(p.session) }
+
+func (p *postedDelivery) send(piece string, delay time.Duration) error {
+	return postTextKeys(p.session, p.input, piece, delay)
+}
+
+// focus posts a click on the code to the input window instead of moving the
+// real mouse there. Local keyboard focus is not needed, and nothing waits for
+// the code to turn black here: the first-piece gate requires a fresh black
+// sighting before anything is typed.
+func (p *postedDelivery) focus(ctx context.Context, start time.Time) error {
+	return p.postClickCode()
+}
+
+// refocus is never used in background mode (retryWaitsForFocus): the line is
+// given up and the link retries it, instead of falling back to a real click.
+func (p *postedDelivery) refocus(ctx context.Context) error { return ErrBillboardNotFocused }
+
+// postClickCode posts a left click at the code's position to the session's
+// input window instead of moving the real mouse there (background mode). The
+// input window's handle is validated before anything is posted.
+func (p *postedDelivery) postClickCode() error {
+	// Refresh the code position right before clicking: a stale box is how a
+	// click ends up beside the board.
+	p.w.look()
+	box := p.w.box()
+	if box.Empty() {
+		return nil
+	}
+	rect, err := w32.GetWindowRect(p.session)
+	if err != nil {
+		return err
+	}
+	cx, cy := clickOffset(box)
+	pt, err := w32.ScreenToClient(p.input, w32.POINT{X: rect.Left + int32(cx), Y: rect.Top + int32(cy)})
+	if err != nil {
+		return err
+	}
+	Logf("host: posted click at %d,%d (input %#x) for code %v", pt.X, pt.Y, p.input, box)
+	return postClick(p.session, p.input, pt.X, pt.Y)
 }

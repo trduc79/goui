@@ -1,0 +1,281 @@
+//go:build windows
+
+package rdpbridge
+
+import (
+	"context"
+	"errors"
+	"image"
+	"sync/atomic"
+	"time"
+
+	"goui/internal/visualcode"
+	"goui/internal/w32"
+)
+
+// lineDelivery is how the keys of a typed line reach the session: real input
+// with the session in front (foregroundDelivery), or key and mouse messages
+// posted to its input window (postedDelivery). The line algorithm in lineTyper
+// is the same for both; only these steps differ.
+type lineDelivery interface {
+	// posted reports background (posted) input. It selects the posted variants
+	// of the pure policies in strict.go.
+	posted() bool
+	// bring prepares the session before a line: the foreground brings it to the
+	// front; background input leaves it where it is.
+	bring() error
+	// focus gives the billboard keyboard focus before a line. start is when the
+	// line's focus step began: only sightings taken after it count.
+	focus(ctx context.Context, start time.Time) error
+	// refocus waits for focus again after it was lost part-way through a line.
+	// It is only called when retryWaitsForFocus(posted()) allows it.
+	refocus(ctx context.Context) error
+	// send types one piece of a line.
+	send(piece string, delay time.Duration) error
+	// sessionForeground reports whether the session owns the foreground; the
+	// strict guard reads it before Enter.
+	sessionForeground() bool
+}
+
+// lineTyper types host->remote lines into the helper's billboard. It checks the
+// billboard's code before every piece of a line (codeWatcher) and sends the keys
+// with the delivery the input mode selects. The session must be the foreground
+// window for the remote client to forward real keystrokes; background input posts
+// them instead (see posted_windows.go).
+//
+// The host brings the session forward (foreground input) before it starts
+// listening for the helper, so the helper's billboard is on screen, and before
+// each typed line. Restore gives the user's window back when the connection ends
+// or fails.
+type lineTyper struct {
+	w  *codeWatcher
+	fg *foregroundDelivery
+	bg *postedDelivery
+}
+
+// newLineTyper returns a typer for the session window and its input window
+// (IHWindowClass); capture and p let it look at the session itself.
+func newLineTyper(session, input uintptr, capture ScreenReader, p visualcode.Params) *lineTyper {
+	w := &codeWatcher{capture: capture, params: p}
+	return &lineTyper{
+		w:  w,
+		fg: &foregroundDelivery{session: session, w: w},
+		bg: &postedDelivery{session: session, input: input, w: w},
+	}
+}
+
+// delivery picks how this line's keys are sent. The input mode is read once
+// per line, as it always was; the hub reuses a session only with the same input
+// settings, and the plan's step 4 fixes the mode at connect.
+func (t *lineTyper) delivery() lineDelivery {
+	if PostedInput() {
+		return t.bg
+	}
+	return t.fg
+}
+
+// SetCode and SetTint are the OnFound and OnTint hooks of the host's optical
+// transport.
+func (t *lineTyper) SetCode(box image.Rectangle)  { t.w.SetCode(box) }
+func (t *lineTyper) SetTint(tint visualcode.Tint) { t.w.SetTint(tint) }
+
+// Restore gives focus back to the window that was active before the host took
+// the session forward. It is safe to call more than once and when nothing was
+// taken.
+func (t *lineTyper) Restore() { t.fg.Restore() }
+
+// typeDelay is the pause after each typed character, in nanoseconds. The remote
+// desktop client can drop keys that arrive too fast, so the default is
+// conservative; SetTypeDelay lets a user trade safety for speed.
+var typeDelay atomic.Int64
+
+func init() { typeDelay.Store(int64(8 * time.Millisecond)) }
+
+// SetTypeDelay sets the pause after each character the host types into the
+// session. Zero types as fast as the input queue accepts.
+func SetTypeDelay(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	typeDelay.Store(int64(d))
+}
+
+// typeChunk is how many characters are typed between focus checks. A smaller
+// chunk limits what could land in the wrong window if focus moves mid-line.
+const typeChunk = 24
+
+// TypeLine brings the session forward if needed, gives the remote billboard
+// focus, waits until the code shows it has, then types line plus Enter in small
+// pieces, checking focus before each piece and before Enter. If focus is lost
+// part-way, the half-typed line is ended with Enter once the billboard has focus
+// again (the helper discards it) and the line is retyped.
+func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
+	Stats.Inc("type.lines", 1)
+	d := t.delivery()
+	err := t.typeLine(ctx, d, line)
+	if err == nil {
+		// Which input mode actually delivered the line (dashboard counter).
+		Stats.Inc("type.lines."+inputModeName(d.posted()), 1)
+	}
+	if errors.Is(err, ErrBillboardNotVisible) || errors.Is(err, ErrBillboardNotFocused) || errors.Is(err, ErrBillboardBusy) {
+		Stats.Inc("type.refused", 1)
+		// Refused for now, nothing wrong with the link: the Link sends the frame
+		// again instead of failing the session.
+		return MarkRetryable(err)
+	}
+	return err
+}
+
+func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) error {
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := waitWhilePaused(ctx); err != nil {
+			return err
+		}
+		pre := time.Now()
+		if err := d.bring(); err != nil {
+			return err
+		}
+		if err := t.w.codeVisible(ctx, 10*time.Second); err != nil {
+			Logf("host: %v", err)
+			return err
+		}
+		// Give the billboard focus before every line, even when it already looks
+		// focused (see foregroundDelivery.focus for why the foreground clicks).
+		if err := d.focus(ctx, time.Now()); err != nil {
+			return err
+		}
+		Stats.Since("type.prelude", pre)
+		ok, err := t.typeChunks(ctx, d, line)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		Stats.Inc("type.retypes", 1)
+		Logf("host: the billboard lost focus while typing; ending the partial line and typing it again")
+		if !retryWaitsForFocus(d.posted()) {
+			// Never fall back to the real click (and the real mouse) in
+			// background mode: let the link retry the frame instead.
+			return ErrBillboardNotFocused
+		}
+		if err := d.refocus(ctx); err != nil {
+			return err
+		}
+		if _, err := t.typeChunks(ctx, d, ""); err != nil { // Enter only: ends the partial line
+			return err
+		}
+	}
+	return ErrBillboardNotFocused
+}
+
+// typeChunks types s in small pieces while the watcher keeps capturing the
+// session in parallel, so checking focus costs no waiting between pieces. A
+// piece is typed only when a sighting taken since the previous piece began shows
+// the billboard focused and none since the line began showed it red or yellow.
+// The final Enter is its own piece and needs a sighting taken after the last
+// character, so a line is never submitted into another window. It reports false
+// when focus was lost part-way.
+func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string) (bool, error) {
+	runes := []rune(s)
+	var pieces []string
+	for len(runes) > 0 {
+		n := min(typeChunk, len(runes))
+		pieces = append(pieces, string(runes[:n]))
+		runes = runes[n:]
+	}
+	if len(pieces) > 0 {
+		// Start with Enter: anything left half-typed in the billboard from an earlier
+		// aborted line is ended there and discarded by the helper, instead of being
+		// glued to the front of this line. Empty lines are ignored by the helper.
+		pieces[0] = "\n" + pieces[0]
+	}
+	pieces = append(pieces, "\n") // Enter, as its own checked piece
+
+	// The watcher looks at the session until the line is done.
+	stop := t.w.watch(ctx)
+	defer stop()
+
+	lineStart := time.Now()
+	var waited time.Duration
+	pieceStart, pieceEnd := lineStart, lineStart
+	for i, piece := range pieces {
+		if i > 0 {
+			if err := waitWhilePaused(ctx); err != nil {
+				return false, err
+			}
+			// Enter must follow a sighting taken after the last character; other
+			// pieces only need one taken since the previous piece began.
+			since := pieceStart
+			if i == len(pieces)-1 {
+				since = pieceEnd
+			}
+			w0 := time.Now()
+			ok, err := t.w.clearSince(ctx, since, lineStart, 3*time.Second)
+			waited += time.Since(w0)
+			Stats.Add("type.check", time.Since(w0))
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, nil
+			}
+		}
+		if postedFirstPieceGate(i, d.posted()) {
+			// Never post the leading Enter blind: require a fresh black
+			// sighting before the first piece too.
+			w0 := time.Now()
+			ok, err := t.w.clearSince(ctx, time.Now(), lineStart, 3*time.Second)
+			waited += time.Since(w0)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, nil
+			}
+		}
+		if i == len(pieces)-1 && StrictEnabled() {
+			// Strict: the Enter that ends the line is only sent when the remote
+			// screen was just seen and the session owns the foreground.
+			visible := true
+			if err := t.w.codeVisible(ctx, 2*time.Second); err != nil {
+				visible = false
+			}
+			send, revert := strictEnterActionFor(true, d.posted(), d.sessionForeground(), visible)
+			if !send {
+				Logf("host: strict: the remote screen was not verified before Enter; not pressing it")
+				if revert {
+					revertStrayInput()
+				}
+				return false, ErrBillboardNotFocused
+			}
+		}
+		pieceStart = time.Now()
+		if err := d.send(piece, time.Duration(typeDelay.Load())); err != nil {
+			return false, err
+		}
+		pieceEnd = time.Now()
+		Stats.Add("type.send", pieceEnd.Sub(pieceStart))
+	}
+	Stats.Inc("type.chars", int64(len(s)))
+	Logf("host: typed %d chars in %v (%v of it waiting for focus checks)", len(s), time.Since(lineStart).Round(10*time.Millisecond), waited.Round(10*time.Millisecond))
+	return true, nil
+}
+
+// revertStrayInput presses Ctrl+Z in the window that actually has the
+// foreground, undoing text that went to the wrong app (Word, Excel, an editor)
+// instead of the remote session. Used by the strict input guard.
+func revertStrayInput() {
+	chord, err := w32.ParseChord("Ctrl+Z")
+	if err != nil {
+		return
+	}
+	if err := w32.SendChord(chord); err != nil {
+		Logf("host: strict: could not revert the stray input: %v", err)
+		return
+	}
+	Logf("host: strict: reverted the stray input with Ctrl+Z")
+}
