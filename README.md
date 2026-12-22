@@ -97,9 +97,9 @@ For a Slack/complex UI investigation:
 
 ### Interaction policy for app adapters
 
-Every app adapter (Slack, Teams, OneNote, Windows App, Storage Explorer, and
-anything added later) follows one priority ladder, encoded in `appwin.Prefer`
-(`internal/appwin/policy.go`):
+Every app adapter (Slack, Teams, OneNote, Excel, Word, Windows App, Storage
+Explorer, and anything added later) follows one priority ladder, encoded in
+`appwin.Prefer` (`internal/appwin/policy.go`):
 
 1. **UIA patterns first** — Invoke, SelectionItem, Value, ExpandCollapse,
    ScrollItem, Text. These never activate a window or move the mouse.
@@ -117,10 +117,10 @@ along with the previous foreground window.
 ### Native and web variants (app link)
 
 The same app can be reached natively (Slack Desktop, Teams desktop through UI
-Automation) or on the web (Slack, Teams, Outlook and Power BI in Microsoft Edge
-through edgeai). They do not support the same things: for example a Slack read
-is `brief` natively (UI Automation activates the Electron window for a moment)
-and `background` on the web (Chrome DevTools Protocol).
+Automation) or on the web (Slack, Teams, Outlook, Excel, Word and Power BI in
+Microsoft Edge through edgeai). They do not support the same things: for example
+a Slack read is `brief` natively (UI Automation activates the Electron window for
+a moment) and `background` on the web (Chrome DevTools Protocol).
 
 `internal/applink` links the two variants of each app and records, per
 capability (`read`, `open`, `search`, `act`, `send`, ...), which backend
@@ -432,6 +432,53 @@ minimized state immediately after the operation. If OneNote's main window is
 hidden (for example closed to the notification area), it is restored the same
 way without changing the foreground window; when no OneNote window exists at
 all, the app is opened through the `onenote:` protocol.
+
+### Excel support
+
+```powershell
+goui excel status
+goui excel sheets
+goui excel open --sheet "Invoices"
+goui excel read --sheet "Invoices" --range A1:D20
+goui excel select --cell B7
+goui excel snapshot --max 200
+```
+
+MCP equivalents are `goui_excel_status`, `goui_excel_sheets`,
+`goui_excel_open`, `goui_excel_read`, `goui_excel_select` and
+`goui_excel_snapshot`. The adapter is read-focused: it lists the sheet tabs,
+selects a sheet or a cell through UI Automation patterns, and reads the cells the
+accessibility tree exposes (address, row, column, value) plus the formula bar. It
+never types into or edits a workbook, and it never starts Excel: open a workbook
+first. A minimized Excel window is temporarily restored with
+`SW_SHOWNOACTIVATE` and put back, so reads do not change the foreground window.
+
+Excel on the web is the other variant of the same app in the link table
+(`goui applink -app excel`): Edge through edgeai can read the page and act on it
+over the Chrome DevTools Protocol, while desktop Excel exposes the structured
+grid through UI Automation.
+
+### Word support
+
+```powershell
+goui word status
+goui word read
+goui word read --max 50000
+goui word snapshot --max 200
+```
+
+MCP equivalents are `goui_word_status`, `goui_word_read` and
+`goui_word_snapshot`. The adapter is read-focused: it reports the open document
+and the status bar's word count, and reads the document text through the
+TextPattern Word exposes on its document element (returned as text, paragraphs,
+words and characters). It never types into or edits a document, and it never
+starts Word: open a document first. A minimized Word window is temporarily
+restored with `SW_SHOWNOACTIVATE` and put back, so reads do not change the
+foreground window.
+
+Word on the web is the other variant of the same app in the link table
+(`goui applink -app word`): Edge through edgeai can read the page and act on it
+over the Chrome DevTools Protocol.
 
 ## Build
 

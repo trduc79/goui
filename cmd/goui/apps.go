@@ -4,10 +4,12 @@ import (
 	"sort"
 
 	"goui/internal/appsnap"
+	"goui/internal/excel"
 	"goui/internal/onenote"
 	"goui/internal/slack"
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
+	"goui/internal/word"
 )
 
 // remoteApps is the set of apps the in-session helper will snapshot. Each entry
@@ -17,6 +19,8 @@ var remoteApps = map[string]appsnap.Finder{
 	"teams":           teams.FindWindow,
 	"slack":           slack.FindWindow,
 	"onenote":         onenote.FindWindow,
+	"excel":           excel.FindWindow,
+	"word":            word.FindWindow,
 	"storageexplorer": storageexplorer.FindWindow,
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"goui/internal/automation"
 	"goui/internal/edge"
+	"goui/internal/excel"
 	"goui/internal/inputmode"
 	"goui/internal/onenote"
 	"goui/internal/remotedesktop"
@@ -15,6 +16,7 @@ import (
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
 	"goui/internal/windowsapp"
+	"goui/internal/word"
 )
 
 func tools(e *automation.Engine) []tool {
@@ -503,7 +505,7 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_input_modes",
-			Description: "List, for every supported app (teams, slack, onenote, storageexplorer, windowsapp, remotedesktop, act, edge, the remote host), which commands stay in the background, which only activate the app briefly (UI Automation on a Chromium window; the previous window is restored) and which need the app in the foreground with real input. Each entry says whether it was measured on a live app or read from the code. Read-only; takes no action.",
+			Description: "List, for every supported app (teams, slack, onenote, excel, word, storageexplorer, windowsapp, remotedesktop, act, edge, the remote host), which commands stay in the background, which only activate the app briefly (UI Automation on a Chromium window; the previous window is restored) and which need the app in the foreground with real input. Each entry says whether it was measured on a live app or read from the code. Read-only; takes no action.",
 			InputSchema: schema(map[string]any{"app": desc(pStr, "Optional app name filter, e.g. teams.")}),
 			run: func(a args) (any, error) {
 				entries := inputmode.ForApp(a.str("app"))
@@ -1009,6 +1011,180 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.Write(a.str("target"), a.str("text"), a.boolean("append"), a.str("target_id"))
+			},
+		},
+		{
+			Name:        "goui_excel_status",
+			Description: "Return the Excel workbook, sheet tabs, active sheet, selected cell, formula bar and how many cells the accessibility tree exposes. Read-only; never starts Excel (open a workbook first).",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Microsoft Excel window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_excel_sheets",
+			Description: "List the worksheet tabs of the open Excel workbook, with which one is active.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Microsoft Excel window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Sheets()
+			},
+		},
+		{
+			Name:        "goui_excel_open",
+			Description: "Select a worksheet tab by name and wait until it is active. Uses UI Automation selection; it does not edit the workbook.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Microsoft Excel window handle."),
+				"sheet": desc(pStr, "Worksheet name (exact first, then substring)."),
+			}, "sheet"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Open(a.str("sheet"))
+			},
+		},
+		{
+			Name: "goui_excel_read",
+			Description: "Read the visible cells of an Excel sheet through UI Automation, optionally selecting the sheet first and restricting to a range. " +
+				"Returns address, row, column and value per cell; read-only.",
+			InputSchema: schema(map[string]any{
+				"hwnd":  desc(pAnyID, "Optional Microsoft Excel window handle."),
+				"sheet": desc(pStr, "Optional worksheet to open before reading."),
+				"range": desc(pStr, "Optional cell range, e.g. A1:C10."),
+				"limit": desc(pInt, "Maximum cells (default 200, cap 5000)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Read(a.str("sheet"), a.str("range"), int(a.num("limit", 200)))
+			},
+		},
+		{
+			Name:        "goui_excel_select",
+			Description: "Move the Excel selection to a cell (A1 form) through UI Automation and wait until it is selected. Does not type or edit.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Excel window handle."),
+				"cell": desc(pStr, "Cell address, e.g. B7."),
+			}, "cell"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Select(a.str("cell"))
+			},
+		},
+		{
+			Name:        "goui_excel_snapshot",
+			Description: "Return the raw Excel UI Automation tree (element type, name, automation id, value) for when a caller needs to see the structure behind the parsed cells.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Excel window handle."),
+				"max":  desc(pInt, "Maximum nodes (default all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Snapshot(int(a.num("max", 0)))
+			},
+		},
+		{
+			Name:        "goui_word_status",
+			Description: "Return the open Word document, its word count and whether it is read-only. Read-only; never starts Word (open a document first).",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Microsoft Word window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := word.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_word_read",
+			Description: "Read the open Word document's text through UI Automation TextPattern, with paragraphs and word count. Read-only; never edits the document.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Word window handle."),
+				"max":  desc(pInt, "Maximum characters (default 100000, cap 1000000)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := word.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Read(int(a.num("max", 0)))
+			},
+		},
+		{
+			Name:        "goui_word_snapshot",
+			Description: "Return the raw Word UI Automation tree (element type, name, class, automation id) for when a caller needs to see the structure behind the document.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Word window handle."),
+				"max":  desc(pInt, "Maximum nodes (default all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := word.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Snapshot(int(a.num("max", 0)))
 			},
 		},
 		{

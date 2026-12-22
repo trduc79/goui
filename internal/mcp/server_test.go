@@ -65,8 +65,8 @@ func TestServeProtocol(t *testing.T) {
 	}
 
 	tools, _ := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 96 {
-		t.Errorf("got %d tools, want 96", len(tools))
+	if len(tools) != 105 {
+		t.Errorf("got %d tools, want 105", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tv := range tools {
@@ -96,7 +96,16 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("missing OneNote tool %s", want)
 		}
 	}
-
+	for _, want := range []string{"goui_excel_status", "goui_excel_sheets", "goui_excel_open", "goui_excel_read", "goui_excel_select", "goui_excel_snapshot"} {
+		if !names[want] {
+			t.Errorf("missing Excel tool %s", want)
+		}
+	}
+	for _, want := range []string{"goui_word_status", "goui_word_read", "goui_word_snapshot"} {
+		if !names[want] {
+			t.Errorf("missing Word tool %s", want)
+		}
+	}
 	rpcErr, _ := res[3]["error"].(map[string]any)
 	if rpcErr == nil || rpcErr["code"].(float64) != -32601 {
 		t.Errorf("unknown method error = %v", res[3])

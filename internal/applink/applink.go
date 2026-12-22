@@ -104,6 +104,8 @@ var defaultApps = []App{
 	{Name: "teams", Native: "Microsoft Teams desktop (WebView2)", Web: "Teams on the web (edgeai teams)"},
 	{Name: "outlook", Aliases: []string{"mail"}, Web: "Outlook on the web (edgeai mail)"},
 	{Name: "powerbi", Web: "Power BI in Microsoft Edge (edgeai powerbi)"},
+	{Name: "excel", Aliases: []string{"xlsx"}, Native: "Microsoft Excel desktop (excel.exe)", Web: "Excel on the web (edgeai)"},
+	{Name: "word", Aliases: []string{"docx"}, Native: "Microsoft Word desktop (winword.exe)", Web: "Word on the web (edgeai)"},
 	{Name: "onenote", Native: "OneNote desktop"},
 	{Name: "storageexplorer", Aliases: []string{"ase"}, Native: "Azure Storage Explorer"},
 }
@@ -155,6 +157,27 @@ var defaultSupports = []Support{
 	sup("powerbi", Web, CapRead, inputmode.Background, "edgeai powerbi pages/read over CDP"),
 	sup("powerbi", Web, CapModel, inputmode.Background, "edgeai powerbi model/measures/lineage"),
 	mutating("powerbi", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+
+	// Excel: the desktop app through UIA, the web app through Edge.
+	sup("excel", Native, CapStatus, inputmode.Background, "UIA read of workbook, sheets, selection and formula bar"),
+	sup("excel", Native, CapList, inputmode.Background, "worksheet tabs through UIA"),
+	sup("excel", Native, CapOpen, inputmode.Brief, "UIA SelectionItem on a sheet tab; the window may activate briefly"),
+	sup("excel", Native, CapRead, inputmode.Background, "grid cells and formula bar through UIA"),
+	sup("excel", Native, CapSnapshot, inputmode.Background, "raw UIA tree (appsnap)"),
+	sup("excel", Native, CapAct, inputmode.Brief, "UIA SelectionItem on a cell; the window may activate briefly"),
+	sup("excel", Web, CapOpen, inputmode.Brief, "edge open brings the Excel tab forward"),
+	sup("excel", Web, CapRead, inputmode.Background, "edgeai text/snapshot over CDP"),
+	sup("excel", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("excel", Web, CapWrite, inputmode.Background, "typing into a cell over CDP; the caller must confirm"),
+
+	// Word: the desktop app through UIA, the web app through Edge.
+	sup("word", Native, CapStatus, inputmode.Background, "UIA read of the document name and status bar word count"),
+	sup("word", Native, CapRead, inputmode.Background, "document text through the UIA TextPattern"),
+	sup("word", Native, CapSnapshot, inputmode.Background, "raw UIA tree (appsnap)"),
+	sup("word", Web, CapOpen, inputmode.Brief, "edge open brings the Word tab forward"),
+	sup("word", Web, CapRead, inputmode.Background, "edgeai text/snapshot over CDP"),
+	sup("word", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("word", Web, CapWrite, inputmode.Background, "typing into the document over CDP; the caller must confirm"),
 
 	// OneNote (native only).
 	sup("onenote", Native, CapStatus, inputmode.Background, "UIA read"),
