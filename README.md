@@ -633,8 +633,10 @@ and errors go to stderr, stdout is protocol-only.
 This repo ships `.opencode/opencode.json`, which registers a project-local
 `goui` MCP server. Restart or reload OpenCode in the repo and the tools appear
 as `goui_*` (in Code Mode: `tools.goui.*`). The launcher
-`scripts\Start-GouiMCP.ps1` resolves `bin\goui.exe` relative to the repo and
-starts `goui mcp` over stdio:
+`scripts\Start-GouiMCP.cmd` resolves `bin\goui.exe` relative to the repo and
+starts `goui mcp` over stdio (it uses `cmd.exe`, so it works even where
+`powershell.exe` is broken; `scripts\Start-GouiMCP.ps1` is the PowerShell
+equivalent):
 
 ```json
 {
@@ -644,9 +646,7 @@ starts `goui mcp` over stdio:
       "goui": {
         "type": "local",
         "command": [
-          "powershell.exe", "-NoProfile", "-NoLogo",
-          "-ExecutionPolicy", "Bypass",
-          "-File", "scripts\\Start-GouiMCP.ps1"
+          "cmd.exe", "/d", "/s", "/c", "scripts\\Start-GouiMCP.cmd"
         ],
         "cwd": ".",
         "protocol": "legacy"
@@ -677,8 +677,9 @@ Example config for other MCP clients:
 
 The repository ships `.mcp.json` in the same `mcpServers` format for clients
 that read it (Claude Code and others): it launches
-`scripts\Start-GouiMCP.ps1`, which resolves `bin\goui.exe` relative to the
-repository and keeps the protocol on stdio. Build first with `.\build.ps1`.
+`scripts\Start-GouiMCP.cmd` through `cmd.exe`, which resolves `bin\goui.exe`
+relative to the repository and keeps the protocol on stdio without needing
+PowerShell. Build first with `.\build.ps1`.
 
 Tools (all prefixed `goui_`):
 
