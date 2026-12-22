@@ -900,8 +900,10 @@ func queueRequest(args []string, cli shellCLI, c remoteConn) error {
 	// Like put: the flags may follow the subcommand.
 	fs := flag.NewFlagSet("disk queue", flag.ContinueOnError)
 	var opName, arg string
+	var wait int
 	fs.StringVar(&opName, "op", "", "")
 	fs.StringVar(&arg, "arg", "", "")
+	fs.IntVar(&wait, "wait", 0, "wait up to this many seconds for the request's answer and print it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -930,12 +932,50 @@ func queueRequest(args []string, cli shellCLI, c remoteConn) error {
 	if err != nil {
 		return err
 	}
-	seq, err := disktalk.Enqueue(cli.diskDir, ns, disktalk.NewKeys(key), op, arg)
+	keys := disktalk.NewKeys(key)
+	seq, err := disktalk.Enqueue(cli.diskDir, ns, keys, op, arg)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("queued request %d (op %#x) in %s\n", seq, op, filepath.Join(cli.diskDir, ns, "in"))
+	if wait > 0 {
+		out, err := readQueuedResponse(cli.diskDir, ns, keys, seq, time.Duration(wait)*time.Second)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+	}
 	return nil
+}
+
+// readQueuedResponse waits for the helper's answer to request seq on the share
+// and returns its data (or its error). The answer file is removed once read.
+func readQueuedResponse(dir, ns string, keys disktalk.Keys, seq uint64, wait time.Duration) ([]byte, error) {
+	p := filepath.Join(dir, ns, "out", disktalk.ResponseDir, disktalk.ResponseName(seq))
+	deadline := time.Now().Add(wait)
+	for {
+		if b, err := os.ReadFile(p); err == nil {
+			if hdr, pt, err := disktalk.Open(keys.Queue(ns), b); err == nil && hdr.Kind == disktalk.KindRequest {
+				_ = os.Remove(p)
+				var m struct {
+					OK   bool   `json:"ok"`
+					Data string `json:"data"`
+					Err  string `json:"err"`
+				}
+				if err := json.Unmarshal(pt, &m); err != nil {
+					return nil, err
+				}
+				if !m.OK {
+					return nil, errors.New(m.Err)
+				}
+				return []byte(m.Data), nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("no answer after %v (the request may still run; its answer stays in %s)", wait, p)
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // installUpload replaces the helper itself or a plugin executable with a

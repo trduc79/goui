@@ -2,11 +2,13 @@ package main
 
 import (
 	"compress/gzip"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"goui/internal/disktalk"
 	"goui/internal/rdpbridge"
@@ -204,6 +206,45 @@ func TestShellOpCode(t *testing.T) {
 	}
 	if _, err := shellOpCode("bogus"); err == nil {
 		t.Error("an unknown family was accepted")
+	}
+}
+
+// A queued request's answer is read from the share, once.
+func TestReadQueuedResponse(t *testing.T) {
+	keys := disktalk.NewKeys([]byte("0123456789abcdef0123456789abcdef"))
+	dir, ns := t.TempDir(), "aabbccdd"
+	seq := uint64(7)
+	write := func(seq uint64, ok bool, data, errText string) string {
+		t.Helper()
+		folder := filepath.Join(dir, ns, "out", disktalk.ResponseDir)
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"v": 1, "seq": seq, "ok": ok, "data": data, "err": errText})
+		file, err := disktalk.Seal(keys.Queue(ns), disktalk.Header{Kind: disktalk.KindRequest, XID: [8]byte{byte(seq)}, Index: uint32(seq), Attempt: 3}, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(folder, disktalk.ResponseName(seq))
+		if err := os.WriteFile(p, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := write(seq, true, "hello", "")
+	out, err := readQueuedResponse(dir, ns, keys, seq, time.Second)
+	if err != nil || string(out) != "hello" {
+		t.Errorf("%q %v", out, err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Error("the answer was not removed after it was read")
+	}
+	write(seq+1, false, "", "the query failed")
+	if _, err := readQueuedResponse(dir, ns, keys, seq+1, time.Second); err == nil || !strings.Contains(err.Error(), "the query failed") {
+		t.Errorf("an error answer: %v", err)
+	}
+	if _, err := readQueuedResponse(dir, ns, keys, seq+2, 0); err == nil || !strings.Contains(err.Error(), "no answer") {
+		t.Errorf("a missing answer: %v", err)
 	}
 }
 

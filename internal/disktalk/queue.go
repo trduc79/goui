@@ -285,21 +285,49 @@ func (h *Helper) pollQueue() {
 				case <-ctx.Done():
 				}
 			}()
-			_, rerr := h.cfg.QueueExec(ctx, req.Op, req.Arg)
+			out, rerr := h.cfg.QueueExec(ctx, req.Op, req.Arg)
 			cancel()
 			fields := map[string]any{"seq": seq, "op": req.Op, "epoch": req.Epoch}
 			if rerr != nil {
 				fields["err"] = shortErr(rerr)
 			}
 			h.cfg.Audit("disk.request", fields)
+			h.reply(seq, out, rerr)
 			continue
 		}
 		// A skipped request: move past it.
+		h.reply(seq, nil, errors.New("the request file was unreadable"))
 		h.mu.Lock()
 		h.queueLast, h.queueEpoch = seq, head.Epoch
 		_ = h.saveQueueLocked()
 		h.mu.Unlock()
 	}
+}
+
+// reply writes the small answer of a request as a sealed file the host can
+// read: out\res\r<seq>-res.gdk. The collector ignores the res\ folder. A
+// failure to write it is not fatal - the audit still has the outcome.
+func (h *Helper) reply(seq uint64, data []byte, rerr error) {
+	dir := join(h.outDir, ResponseDir)
+	if err := h.drive.MkdirAll(dir); err != nil {
+		return
+	}
+	body := map[string]any{"v": 1, "seq": seq, "ok": rerr == nil}
+	if rerr != nil {
+		body["err"] = shortErr(rerr)
+	} else {
+		body["data"] = string(data)
+	}
+	p, _ := json.Marshal(body)
+	var xid [8]byte
+	if _, err := rand.Read(xid[:]); err != nil {
+		return
+	}
+	file, err := Seal(h.cfg.Keys.Queue(h.cfg.Namespace), Header{Kind: KindRequest, XID: xid, Index: uint32(seq), Attempt: 3}, p)
+	if err != nil {
+		return
+	}
+	_, _ = h.drive.WriteFileOn(slotCtrl, join(dir, ResponseName(seq)), file)
 }
 
 // QueueState is the helper's queue position (for status and tests).

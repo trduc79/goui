@@ -3,9 +3,12 @@ package disktalk
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -94,6 +97,52 @@ func TestQueueSkipsABadRequest(t *testing.T) {
 	defer mu.Unlock()
 	if len(ran) != 1 || ran[0] != 47 {
 		t.Errorf("ran %v, want only the good request (47)", ran)
+	}
+}
+
+// The answer of a request is a sealed file under out\res\, which the collector
+// never touches.
+func TestQueueReply(t *testing.T) {
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.Queue = true
+		c.QueueExec = func(_ context.Context, op uint8, arg string) ([]byte, error) {
+			if op == 44 {
+				return []byte(`{"cols":["n"],"rows":[[1]]}`), nil
+			}
+			return nil, errors.New("boom")
+		}
+	})
+	read := func(seq uint64) map[string]any {
+		t.Helper()
+		b, err := os.ReadFile(join(e.share, e.ns, "out", ResponseDir, ResponseName(seq)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, pt, err := Open(e.keys.Queue(e.ns), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(pt, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ok, err := Enqueue(e.share, e.ns, e.keys, 44, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.pollQueue()
+	if m := read(ok); m["ok"] != true || m["data"] != `{"cols":["n"],"rows":[[1]]}` {
+		t.Errorf("answer = %v", m)
+	}
+	bad, err := Enqueue(e.share, e.ns, e.keys, 45, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.pollQueue()
+	if m := read(bad); m["ok"] != false || !strings.Contains(fmt.Sprint(m["err"]), "boom") {
+		t.Errorf("error answer = %v", m)
 	}
 }
 

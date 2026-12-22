@@ -941,8 +941,9 @@ confirmed or changed.
       families, allowlists and audit as the screen link (the helper calls the
       same executor). Replay protection: the helper persists the last sequence
       number in `disk\queue.json` and only moves forward. This allows unattended
-      work when no screen session is open. A request's small reply is not sent
-      back yet: use `-to disk`. The owner approved the build (13.10).
+      work when no screen session is open. The small reply comes back as a sealed
+      `out\res\r<seq>-res.gdk` (`disk queue -wait <s>` prints it); big results use
+      `-to disk`. The owner approved the build (13.10).
 
 ## 18. Open questions (owner: the user, and compliance where marked)
 
