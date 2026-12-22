@@ -580,9 +580,11 @@ is typed. Each step passes or decides the outcome:
   tools on them, always ran in the foreground. Fixed in #93: `addInputFlags`
   registers `-input` and `-technique` for every remote command, and an
   unknown value, from the flag or the environment, is refused before
-  anything connects. The shell commands still have no `-strict` or
-  `-code-resistance`, so `GOUI_STRICT` and `GOUI_CODE_RESISTANCE` do not
-  reach them (not part of this plan; noted for a separate fix).
+  anything connects. They had no `-strict` or `-code-resistance` either, so
+  `GOUI_STRICT` and `GOUI_CODE_RESISTANCE` did not reach them (not part of
+  this plan). Fixed separately: `addLinkFlags` registers both for every
+  remote command, and an unknown resistance is refused before anything
+  connects.
 
 ### 13.3 Focus in background mode: wait, do not click
 
