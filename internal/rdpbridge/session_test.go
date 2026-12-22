@@ -17,7 +17,7 @@ import (
 // session id it bound.
 func startHelper(ctx context.Context, pipe *MessagePipe, exec *Executor, sidOut chan<- string) {
 	go func() {
-		sid, err := HelperHandshake(ctx, pipe, Hello{Host: "RDP-01", User: "edwin", Caps: 1, Ver: 1})
+		sid, err := HelperHandshake(ctx, pipe, Hello{Host: "RDP-01", User: "edwin", Caps: 1 | HelloCapLowerLines, Ver: 1})
 		if err != nil {
 			sidOut <- ""
 			return
@@ -58,6 +58,9 @@ func TestSessionHandshakeAndRemoteEngine(t *testing.T) {
 	helperSID := <-sidOut
 	if helperSID == "" || hs.SID() != helperSID {
 		t.Fatalf("session id mismatch: host %q helper %q", hs.SID(), helperSID)
+	}
+	if !hs.HelperSupportsLowerLines() {
+		t.Fatal("the lower-lines capability was not propagated")
 	}
 
 	eng := NewRemoteEngine(hs)

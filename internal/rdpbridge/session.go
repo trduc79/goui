@@ -659,6 +659,12 @@ func (s *HostSession) SID() string { return s.sid }
 // for before typing anything.
 func (s *HostSession) HelperHello() Hello { return s.hello }
 
+// HelperSupportsLowerLines reports whether the helper decodes lowercase lines,
+// which background input needs (posted keys cannot send Shift).
+func (s *HostSession) HelperSupportsLowerLines() bool {
+	return s.hello.Caps&HelloCapLowerLines != 0
+}
+
 // Close says goodbye to the helper, so it frees the session at once, and stops
 // the session's receive loop. The goodbye is best effort: if it cannot be
 // delivered the helper falls back to its idle timeout.
