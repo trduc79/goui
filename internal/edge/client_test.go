@@ -17,11 +17,15 @@ type fakeUIA struct {
 	snaps []uia.Snapshot
 	n     int
 
-	patterns map[int32]map[int]bool
-	values   map[int]string
-	selected map[int]bool
-	focused  map[int]bool
-	toggles  map[int]int
+	patterns   map[int32]map[int]bool
+	values     map[int]string
+	valueSeq   map[int][]string // per-read sequences, the last value repeats
+	nval       map[int]int
+	selected   map[int]bool
+	focused    map[int]bool
+	toggles    map[int]int
+	toggleNoop bool
+	onSelect   func(int)
 
 	setValues []string
 	invoked   []int
@@ -40,20 +44,48 @@ func (f *fakeUIA) Snapshot(uintptr) (uia.Snapshot, error) {
 }
 
 func (f *fakeUIA) HasPattern(_ int64, i int, p int32) bool { return f.patterns[p][i] }
-func (f *fakeUIA) Value(_ int64, i int) (string, error)    { return f.values[i], nil }
+func (f *fakeUIA) Value(_ int64, i int) (string, error) {
+	if seq := f.valueSeq[i]; len(seq) > 0 {
+		v := seq[f.nval[i]]
+		if f.nval[i] < len(seq)-1 {
+			f.nval[i]++
+		}
+		return v, nil
+	}
+	v, ok := f.values[i]
+	if !ok {
+		return "", errors.New("no ValuePattern")
+	}
+	return v, nil
+}
 func (f *fakeUIA) SetValue(_ int64, _ int, v string) error {
 	f.setValues = append(f.setValues, v)
 	return nil
 }
-func (f *fakeUIA) Invoke(_ int64, i int) error             { f.invoked = append(f.invoked, i); return nil }
-func (f *fakeUIA) Select(int64, int) error                 { return nil }
-func (f *fakeUIA) IsSelected(_ int64, i int) bool          { return f.selected[i] }
-func (f *fakeUIA) SetFocus(int64, int) error               { return nil }
-func (f *fakeUIA) HasKeyboardFocus(_ int64, i int) bool    { return f.focused[i] }
-func (f *fakeUIA) ToggleState(_ int64, i int) (int, error) { return f.toggles[i], nil }
+func (f *fakeUIA) Invoke(_ int64, i int) error { f.invoked = append(f.invoked, i); return nil }
+func (f *fakeUIA) Select(_ int64, i int) error {
+	if f.onSelect != nil {
+		f.onSelect(i)
+	}
+	return nil
+}
+func (f *fakeUIA) IsSelected(_ int64, i int) bool { return f.selected[i] }
+func (f *fakeUIA) SetFocus(int64, int) error      { return nil }
+func (f *fakeUIA) HasKeyboardFocus(_ int64, i int) bool {
+	return f.focused[i]
+}
+func (f *fakeUIA) ToggleState(_ int64, i int) (int, error) {
+	v, ok := f.toggles[i]
+	if !ok {
+		return -1, errors.New("no TogglePattern")
+	}
+	return v, nil
+}
 func (f *fakeUIA) Toggle(_ int64, i int) error {
 	f.toggled = append(f.toggled, i)
-	f.toggles[i] = 1 - f.toggles[i]
+	if !f.toggleNoop {
+		f.toggles[i] = 1 - f.toggles[i]
+	}
 	return nil
 }
 
@@ -133,7 +165,7 @@ func TestClientAnswerDialogSecurity(t *testing.T) {
 		{Type: "edit", Name: "Password", Rect: uia.Rect{X: 10, Y: 70, Width: 200, Height: 24}},
 		{Type: "button", Name: "OK", Rect: uia.Rect{X: 10, Y: 100, Width: 60, Height: 24}},
 	}
-	f := &fakeUIA{snaps: []uia.Snapshot{snapOf(elems...)}}
+	f := &fakeUIA{snaps: []uia.Snapshot{snapOf(elems...)}, patterns: map[int32]map[int]bool{uia.PatternValue: {4: true}}}
 	c := &Client{HWND: 42, UIA: f}
 	if _, err := c.AnswerDialog(map[string]string{"password": "hunter2"}, "OK"); err == nil || !strings.Contains(err.Error(), "needs the user") {
 		t.Fatalf("err = %v", err)
@@ -223,5 +255,142 @@ func TestClientTabsSelection(t *testing.T) {
 	}
 	if len(tabs) != 2 || tabs[0].Selected || !tabs[1].Selected {
 		t.Fatalf("tabs = %+v", tabs)
+	}
+}
+
+func TestClientNavigateAlreadyThere(t *testing.T) {
+	f := &fakeUIA{
+		snaps:    []uia.Snapshot{win(omnibox())},
+		patterns: map[int32]map[int]bool{uia.PatternValue: {1: true}},
+		values:   map[int]string{1: "https://example.com"},
+	}
+	keys := 0
+	c := &Client{HWND: 42, UIA: f, postKey: func(uintptr, uint16) error { keys++; return nil }}
+	if _, err := c.Navigate("https://example.com"); err == nil || !strings.Contains(err.Error(), "already at") {
+		t.Fatalf("err = %v", err)
+	}
+	if keys != 0 {
+		t.Fatalf("Enter posted %d times for a no-op navigation", keys)
+	}
+}
+
+func TestClientNavigateStableTypedURL(t *testing.T) {
+	f := &fakeUIA{
+		snaps:    []uia.Snapshot{win(omnibox(), document("Page A"))},
+		patterns: map[int32]map[int]bool{uia.PatternValue: {1: true}},
+		valueSeq: map[int][]string{1: {"old", "https://example.com"}},
+		nval:     map[int]int{},
+		focused:  map[int]bool{1: true},
+	}
+	c := &Client{HWND: 42, UIA: f, verify: 3 * time.Second, postKey: func(uintptr, uint16) error { return nil }}
+	if _, err := c.Navigate("https://example.com"); err != nil {
+		t.Fatalf("a stable typed URL should verify: %v", err)
+	}
+}
+
+func TestClientAnswerDialogWaitsForClose(t *testing.T) {
+	dialog := []uia.Element{
+		{Type: "window", Name: "Page - Microsoft Edge"},
+		{Type: "group", Name: "Permission", ClassName: "dialog", Rect: uia.Rect{Width: 500, Height: 300}},
+		{Type: "edit", Name: "Comment", Rect: uia.Rect{X: 10, Y: 40, Width: 200, Height: 24}},
+		{Type: "button", Name: "Allow", Rect: uia.Rect{X: 10, Y: 100, Width: 60, Height: 24}},
+	}
+	f := &fakeUIA{
+		snaps: []uia.Snapshot{
+			snapOf(dialog...), // field read
+			snapOf(dialog...), // button read
+			snapOf(dialog...), // still closing
+			snapOf(dialog...), // still closing
+			win(),             // gone
+		},
+		patterns: map[int32]map[int]bool{uia.PatternValue: {2: true}},
+	}
+	c := &Client{HWND: 42, UIA: f}
+	st, err := c.AnswerDialog(map[string]string{"comment": "hi"}, "Allow")
+	if err != nil {
+		t.Fatalf("should wait for the dialog to close: %v", err)
+	}
+	if st.Dialog != nil {
+		t.Fatalf("dialog = %+v", st.Dialog)
+	}
+}
+
+func TestClientAnswerDialogStillOpen(t *testing.T) {
+	dialog := []uia.Element{
+		{Type: "window", Name: "Page - Microsoft Edge"},
+		{Type: "group", Name: "Permission", ClassName: "dialog", Rect: uia.Rect{Width: 500, Height: 300}},
+		{Type: "button", Name: "Allow", Rect: uia.Rect{X: 10, Y: 100, Width: 60, Height: 24}},
+	}
+	f := &fakeUIA{snaps: []uia.Snapshot{snapOf(dialog...)}} // never closes
+	c := &Client{HWND: 42, UIA: f, verify: 300 * time.Millisecond}
+	if _, err := c.AnswerDialog(nil, "Allow"); err == nil || !strings.Contains(err.Error(), "still open") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClientCheckboxNeverReachesState(t *testing.T) {
+	dialog := []uia.Element{
+		{Type: "window", Name: "Page - Microsoft Edge"},
+		{Type: "group", Name: "Permission", ClassName: "dialog", Rect: uia.Rect{Width: 500, Height: 300}},
+		{Type: "checkbox", Name: "Remember me", Rect: uia.Rect{X: 10, Y: 10, Width: 200, Height: 24}},
+	}
+	f := &fakeUIA{
+		snaps:      []uia.Snapshot{snapOf(dialog...)},
+		toggles:    map[int]int{2: 0},
+		toggleNoop: true, // the app ignores the toggle
+	}
+	c := &Client{HWND: 42, UIA: f}
+	if _, err := c.AnswerDialog(map[string]string{"remember": "true"}, ""); err == nil || !strings.Contains(err.Error(), "did not reach") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClientAnswerDialogSecurityAtButton(t *testing.T) {
+	elems := []uia.Element{
+		{Type: "window", Name: "Page - Microsoft Edge"},
+		{Type: "group", Name: "example.com", ClassName: "dialog", Rect: uia.Rect{Width: 500, Height: 300}},
+		{Type: "edit", Name: "Password", Rect: uia.Rect{X: 10, Y: 40, Width: 200, Height: 24}},
+		{Type: "button", Name: "OK", Rect: uia.Rect{X: 10, Y: 100, Width: 60, Height: 24}},
+	}
+	f := &fakeUIA{snaps: []uia.Snapshot{snapOf(elems...)}}
+	c := &Client{HWND: 42, UIA: f}
+	// No fields to fill: the check must still fire before pressing the button.
+	if _, err := c.AnswerDialog(nil, "OK"); err == nil || !strings.Contains(err.Error(), "needs the user") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.invoked) != 0 {
+		t.Fatalf("invoked %v on a security prompt", f.invoked)
+	}
+}
+
+func TestClientActivateTabSuccess(t *testing.T) {
+	f := &fakeUIA{
+		snaps:    []uia.Snapshot{snapOf(uia.Element{Type: "window", Name: "Edge"}, uia.Element{Type: "tabitem", Name: "Docs", ClassName: "EdgeTab"})},
+		patterns: map[int32]map[int]bool{uia.PatternSelectionItem: {1: true}},
+		selected: map[int]bool{1: false},
+	}
+	f.onSelect = func(i int) { f.selected[i] = true }
+	c := &Client{HWND: 42, UIA: f, verify: time.Second}
+	st, err := c.ActivateTab("Docs", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ActiveTab != "Docs" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestClientStatusActiveTab(t *testing.T) {
+	f := &fakeUIA{
+		snaps:    []uia.Snapshot{win(uia.Element{Type: "tabitem", Name: "A", ClassName: "EdgeTab"}, uia.Element{Type: "tabitem", Name: "B", ClassName: "EdgeTab"})},
+		patterns: map[int32]map[int]bool{uia.PatternSelectionItem: {1: true, 2: true}},
+		selected: map[int]bool{2: true},
+	}
+	st, err := (&Client{HWND: 42, UIA: f}).Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ActiveTab != "B" {
+		t.Fatalf("active tab = %q, want B (the class hint says nothing)", st.ActiveTab)
 	}
 }

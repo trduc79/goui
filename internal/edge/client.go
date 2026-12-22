@@ -13,9 +13,9 @@ import (
 	"goui/internal/w32"
 )
 
-// uiaDriver is the UI Automation surface the Edge client uses. *uia.Client
+// UIADriver is the UI Automation surface the Edge client uses. *uia.Client
 // implements it; tests provide a fake.
-type uiaDriver interface {
+type UIADriver interface {
 	Snapshot(hwnd uintptr) (uia.Snapshot, error)
 	HasPattern(token int64, index int, patternID int32) bool
 	Value(token int64, index int) (string, error)
@@ -29,10 +29,12 @@ type uiaDriver interface {
 	ToggleState(token int64, index int) (int, error)
 }
 
+var _ UIADriver = (*uia.Client)(nil)
+
 // Client drives one Edge window through UI Automation.
 type Client struct {
 	HWND uintptr
-	UIA  uiaDriver
+	UIA  UIADriver
 
 	verify  time.Duration                       // overrides action verification bounds in tests
 	postKey func(hwnd uintptr, vk uint16) error // overrides posted keys in tests
