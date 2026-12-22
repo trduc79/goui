@@ -2,6 +2,8 @@ package shellx
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -46,6 +48,54 @@ func TestADFFailuresRootsAndRecovered(t *testing.T) {
 	}
 	if r := rr[1][1].(string); !strings.HasPrefix(r, "#") {
 		t.Errorf("run id not shortened: %q", r)
+	}
+}
+
+func TestADFFailuresUsesReviewedRules(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(path, []byte(`{"rules":[{"id":"reviewed","category":"reviewed.duplicate","when":{"error_codes":["2200"]}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := recipeSvc(t, map[string]string{
+		"datafactory pipeline-run query-by-factory":      failureRuns,
+		"datafactory activity-run query-by-pipeline-run": failureActs,
+		"datafactory pipeline-run show": `{"pipelineName":"PL_Master","status":"Failed",
+			"runStart":"2026-03-10T05:00:00Z","runId":"11111111-1111-1111-1111-111111111111"}`,
+	})
+	reviewed, err := New(Config{Families: []string{"az"}, Dir: t.TempDir(), RulesPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.rules = reviewed.rules
+	out, err := s.Recipe(context.Background(), recipeArg(t, "adf.failures"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rr := rows(t, out)
+	if len(rr) != 2 || rr[1][4] != "reviewed.duplicate" {
+		t.Fatalf("reviewed rules not used in failures: %v", rr)
+	}
+	out, err = s.Recipe(context.Background(), recipeArg(t, "adf.why", "11111111-1111-1111-1111-111111111111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rr = rows(t, out)
+	if len(rr) == 0 || rr[len(rr)-1][6] != "reviewed.duplicate" {
+		t.Fatalf("reviewed rules not used in why: %v", rr)
+	}
+}
+
+func TestReviewedRulesFailClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.json")
+	if _, err := New(Config{Families: []string{"az"}, Dir: t.TempDir(), RulesPath: path}); err == nil {
+		t.Fatal("missing explicit rules were silently replaced by defaults")
+	}
+	if err := os.WriteFile(path, []byte(`{"rules":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Families: []string{"az"}, Dir: t.TempDir(), RulesPath: path}); err == nil {
+		t.Fatal("invalid explicit rules were silently replaced by defaults")
 	}
 }
 

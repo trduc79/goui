@@ -679,7 +679,7 @@ func adfWhy(ctx context.Context, c *recipeCall) (*Table, error) {
 		return nil, err
 	}
 	f := newArmWhyFetcher(c, c.p["id"], run)
-	w := newWhyWalker(f, DefaultRules(), c.s.ctx.Short)
+	w := newWhyWalker(f, c.s.rules, c.s.ctx.Short)
 	if err := w.Walk(ctx, c.p["id"]); err != nil {
 		return nil, err
 	}

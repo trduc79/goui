@@ -453,6 +453,7 @@ func cmdHelper(args []string) error {
 	fs.BoolVar(&shellCfg.ADFWrite, "shell-adf-write", false, "allow the adf write actions (rerun, cancel): two steps, a preview and a confirm token; needs -shell az and the REST path")
 	var radarJSON string
 	fs.StringVar(&radarJSON, "radar", "", "run the Radar watch from this radar.json inside the helper (the schedule is read only from this file; the host can only pause, resume or force it once): see docs/plan-radar.md")
+	fs.StringVar(&shellCfg.RulesPath, "radar-rules", "", "reviewed rules.json for ADF failure classification (replaces the built-in rules; invalid files stop the helper)")
 	fs.Func("fix", "enable fixes: lease (break a blob lease on GOUI_FIX_LEASE_ALLOW, preview then confirm)", func(v string) error {
 		switch v {
 		case "lease":

@@ -75,7 +75,7 @@ func adfFailuresWith(ctx context.Context, c *recipeCall, skip func(failureRun, s
 		walked++
 		root, cat, sig := "?", "", ""
 		f := newArmWhyFetcher(c, r.runID, r.o)
-		w := newWhyWalker(f, DefaultRules(), c.s.ctx.Short)
+		w := newWhyWalker(f, c.s.rules, c.s.ctx.Short)
 		walkErr := w.Walk(ctx, r.runID)
 		if walkErr == nil {
 			for i := len(w.steps) - 1; i >= 0; i-- {

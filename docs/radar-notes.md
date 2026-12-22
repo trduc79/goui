@@ -30,7 +30,8 @@ event instead of repeating an already-delivered failed packet.
 
 Focused tests cover packet shape/byte bound/redaction, repeat suppression,
 untrusted Databricks URLs and sink-write acknowledgement. **Remaining:**
-no automatic drive-to-host transport or host packet ingestion exists yet.
+no automatic drive-to-host transport exists yet; the host ingestion endpoint
+is described below.
 The watch still scans at most ten failed runs per tick, with no production
 latency/byte measurement. Validate all identifiers and the six real failure
 types against sanitized remote fixtures before relying on follow-up coverage.
@@ -78,6 +79,20 @@ must be assigned by that handoff, and it must retain/retry each sealed
 batch until the hub's `upto` advances; the drive transfer's own ACK means
 only that bytes arrived, not that Radar applied them. The idle-pull fallback
 is also not wired. No production remote-to-host test has been run.
+
+## Reviewed helper classifier rules (2026-12-22)
+
+The helper accepts `-radar-rules <path-to-rules.json>` when started with
+`-shell az`. It loads and validates the operator-reviewed file once at
+startup; a missing or invalid explicit file prevents startup rather than
+silently switching to built-in categories. Without the flag, the embedded
+rules remain the default. Both interactive `adf.why` and `adf.failures` use
+the selected set, and the watch reuses the failures path, so its packets
+inherit the same classification and follow-up names. Tests exercise both
+recipes with a replacement category and reject missing/invalid files. Rules
+are not hot-reloaded; restart the helper after reviewing a replacement.
+Real-failure fixtures and approval of the replacement rules remain R0/R1
+gates.
 
 These notes go with [plan-radar.md](plan-radar.md) (the full design). The plan is
 large (phases R0-R6); this branch implements the first self-contained part of

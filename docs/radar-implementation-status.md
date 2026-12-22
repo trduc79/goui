@@ -57,9 +57,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 ### 2. Finish the R1/R2 end-to-end paths
 
-- [ ] Make classifier `rules.json` selectable on the helper: `LoadRules` exists
-  in `internal/shellx/classify.go`, but the live recipe path uses the built-in
-  rules. Add reviewed real-failure fixtures; distinguish a recovered rerun by
+- [~] The helper now accepts an explicit `-radar-rules <rules.json>`; it
+  validates the file at startup and both `adf.why` and `adf.failures` (including
+  watch packets) use the selected rules. Without the flag they use built-ins.
+  Add reviewed real-failure fixtures; distinguish a recovered rerun by
   run group where appropriate; resolve ForEach/Fail parents with definitions
   when time-window heuristics are ambiguous.
 - [~] The helper watch now emits bounded, redacted failure packets with
