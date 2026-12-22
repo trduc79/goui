@@ -1,10 +1,16 @@
 # Plan: disktalk, the bulk data path over the RDP-redirected drive
 
-Status: **Phase D1 and most of D2 are implemented** (`-to disk` for sql streaming, az, the ADF recipes and ps tables, tested against SQL Server in Docker; see [disk.md](disk.md) for what is built, tested and not built); D0, D3 and D4 are not. The owner has answered the compliance questions (plan-powershell-helper.md section 13). This document is the spec. It
+Status: **D1, D2, D3 (except the long-run test) and D4 are implemented**: the
+sealed format and drive worker, the sender and collector, `-to disk` for SQL
+(streamed), az, the ADF recipes and ps (streamed table/text), `-disk-raw`,
+`disk ack`, the dashboard disk metrics, the request queue, and host uploads with
+a gated install. `goui disk bench` and `scripts\Measure-Disk.ps1` are ready for
+D0, but **D0 has not run on the real remote**, so most numbers below are still
+estimates. See [disk.md](disk.md) for what is built and tested. The owner has
+answered the compliance questions (plan-powershell-helper.md section 13) and
+approved the D4 build (13.10). This document is the spec. It
 replaces the short "bulk path" note in
-[plan-powershell-helper.md](plan-powershell-helper.md) section 11. Phase D0
-(measurements on the real remote) must run before any code is merged, because
-most numbers below are estimates.
+[plan-powershell-helper.md](plan-powershell-helper.md) section 11.
 
 ## 1. Goal
 
@@ -849,7 +855,9 @@ data only (never real data), and print sizes and timings only.
 
 `goui disk bench` (helper side, read-mostly, writes only into its own test folder
 and deletes its own files at the end) measures, and prints a table to paste into
-metrics-and-tuning.md:
+metrics-and-tuning.md. It is built (with `-short` for a compact summary), and
+`scripts\Measure-Disk.ps1` runs it in the remote session and leaves the report on
+the share. The measurements below are still to do:
 
 - [ ] Is `\\tsclient\<X>` there? Which client (mstsc or Windows App)? Does
       Group Policy allow drive redirection? Does a `subst` drive get offered?
@@ -879,16 +887,16 @@ confirmed or changed.
 
 ### Phase D1: format, drive worker, sender, collector (export of existing jobs)
 
-- [ ] `internal/disktalk`: keys, the sealed format, names, `fsys` interface,
+- [x] `internal/disktalk`: keys, the sealed format, names, `fsys` interface,
       the Windows drive worker and watchdog, health and probe.
-- [ ] Cutter, transfer store, sender (1 stream, priorities, window, ack reading,
+- [x] Cutter, transfer store, sender (1 stream, priorities, window, ack reading,
       retries, attempts), adaptive sizing.
-- [ ] Host collector (in `goui hub` and `goui disk collect`), journal, ack file,
+- [x] Host collector (in `goui hub` and `goui disk collect`), journal, ack file,
       cleanup, assembly and sha256 check, output files with ACLs and retention.
-- [ ] Op 0x2C with `status`, `probe`, `export`, `resend`, `cancel`, `resume`;
-      compact form; jsonb keys; Caps bit 4.
-- [ ] `goui remote job export`, `goui remote disk ...`, `goui disk ls|get|drop`.
-- [ ] Audit lines on both sides.
+- [x] Op 0x2C with `status`, `probe`, `export`, `resend`, `cancel`, `resume`,
+      `ack`, `pull`, `install`; compact form; jsonb keys; Caps bit 4.
+- [x] `goui remote job export`, `goui remote disk ...`, `goui disk ls|get|drop|bench`.
+- [x] Audit lines on both sides.
 - [ ] Done when `job export` of a 256 KB spool arrives on the host with a
       matching sha256 on the real remote, survives an RDP disconnect and
       reconnect in the middle, and the screen link stays usable the whole time
@@ -896,35 +904,39 @@ confirmed or changed.
 
 ### Phase D2: bulk producers
 
-- [ ] `Opts.To` / `Opts.Fmt` and the extended options byte.
-- [ ] SQL bulk template (stream, no row cap), ps streaming, recipe paging to the
-      end, plain az to jsonl.
-- [ ] Redaction on every row; `-disk-raw`.
-- [ ] Preview rows plus transfer fields in the first reply; `job wait` follows the
-      transfer; `-stats` shows the estimate for both paths.
-- [ ] MCP tools.
+- [x] `Opts.To` / `Opts.Fmt` and the extended options byte.
+- [x] SQL bulk template (stream, no row cap), ps streaming (table and text),
+      recipe paging to the end, plain az to jsonl.
+- [x] Redaction on every row; `-disk-raw` (helper side only).
+- [x] Preview rows plus transfer fields in the first reply; `job wait` follows the
+      transfer. `-stats` shows the estimate for both paths: not built.
+- [x] MCP tools.
 - [ ] Done when a 1,000,000-row synthetic SQL export (a generated `SELECT` from
       a numbers table, no real data) arrives complete, the SQL transaction ends
       before the transfer does, and the time is within 30% of the D0 model.
 
 ### Phase D3: speed and resilience
 
-- [ ] Several streams (if D0 shows a gain), `-disk-yield` (if D0 shows the
-      transfers hurt the screen link).
-- [ ] Ack over the screen link (`disk ack`) when a session is open, so the window
+- [x] Several streams (`-disk-streams`), `-disk-yield`; whether they help is a
+      D0 question.
+- [x] Ack over the screen link (`disk ack`) when a session is open, so the window
       moves faster than the 20 s ack file.
-- [ ] Dashboard: drive health, rate and transfers in the metrics page.
+- [x] Dashboard: drive health, rate and transfers in the metrics page.
+- [x] Collector watches the shared folder (`ReadDirectoryChangesW`, with the
+      timer as fallback) instead of scanning only every 2 s.
 - [ ] Long-run test: 8 hours with random disconnects, a helper restart and a host
       restart; every transfer ends `done` or has a clear reason.
 
-### Phase D4 (optional, needs its own review): host -> remote
+### Phase D4 (reviewed and approved): host -> remote
 
-- [ ] **Uploads:** the host stages sealed `u<uid>-<idx>.gdk` files in `in\` and
-      types `disk pull <uid>` (about 20 bytes). The helper reads them through the
-      drive worker into local staging, checks the sha256, and later calls can use
-      the upload by reference (`sql -f @u12`, `ps -f @u12`, a list of IDs for a
-      query parameter). Uploaded files are never run as programs.
-- [ ] **Request queue (built, -disk-queue):** sealed `r<16hex>.gdk` requests and
+- [x] **Uploads and install (built, -disk-update):** the host seals a file into
+      `u<uid>-<idx>.gdk` in `in\` and sends `disk pull <uid>` with its sha256
+      (about 50 bytes in compact form). The helper reads them through the drive
+      worker, checks the sha256 and stages them; `disk install` then replaces
+      goui itself (the old exe kept, then a restart) or a plugin exe the helper
+      was configured with - never a path the host names. Using an upload as a
+      query or script file (`sql -f @u12`) is not built.
+- [x] **Request queue (built, -disk-queue):** sealed `r<16hex>.gdk` requests and
       a fixed-name head `q.gdk`, read by name (no listing), with the same ops,
       families, allowlists and audit as the screen link (the helper calls the
       same executor). Replay protection: the helper persists the last sequence
