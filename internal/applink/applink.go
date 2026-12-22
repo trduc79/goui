@@ -105,6 +105,7 @@ var defaultApps = []App{
 	{Name: "outlook", Aliases: []string{"mail"}, Web: "Outlook on the web (edgeai mail)"},
 	{Name: "powerbi", Web: "Power BI in Microsoft Edge (edgeai powerbi)"},
 	{Name: "excel", Aliases: []string{"xlsx"}, Native: "Microsoft Excel desktop (excel.exe)", Web: "Excel on the web (edgeai)"},
+	{Name: "word", Aliases: []string{"docx"}, Native: "Microsoft Word desktop (winword.exe)", Web: "Word on the web (edgeai)"},
 	{Name: "onenote", Native: "OneNote desktop"},
 	{Name: "storageexplorer", Aliases: []string{"ase"}, Native: "Azure Storage Explorer"},
 }
@@ -168,6 +169,15 @@ var defaultSupports = []Support{
 	sup("excel", Web, CapRead, inputmode.Background, "edgeai text/snapshot over CDP"),
 	sup("excel", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
 	mutating("excel", Web, CapWrite, inputmode.Background, "typing into a cell over CDP; the caller must confirm"),
+
+	// Word: the desktop app through UIA, the web app through Edge.
+	sup("word", Native, CapStatus, inputmode.Background, "UIA read of the document name and status bar word count"),
+	sup("word", Native, CapRead, inputmode.Background, "document text through the UIA TextPattern"),
+	sup("word", Native, CapSnapshot, inputmode.Background, "raw UIA tree (appsnap)"),
+	sup("word", Web, CapOpen, inputmode.Brief, "edge open brings the Word tab forward"),
+	sup("word", Web, CapRead, inputmode.Background, "edgeai text/snapshot over CDP"),
+	sup("word", Web, CapAct, inputmode.Background, "edgeai click/type/press/scroll over CDP"),
+	mutating("word", Web, CapWrite, inputmode.Background, "typing into the document over CDP; the caller must confirm"),
 
 	// OneNote (native only).
 	sup("onenote", Native, CapStatus, inputmode.Background, "UIA read"),

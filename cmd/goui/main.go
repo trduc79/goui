@@ -32,6 +32,7 @@ import (
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
 	"goui/internal/windowsapp"
+	"goui/internal/word"
 )
 
 var version = "0.1.0"
@@ -155,7 +156,7 @@ AI / MCP:
                                it one at a time and reuses the open session (-direct skips it)
   remote <subcommand>          talk to that helper over the session: keygen,
                                ping, apps, snapshot -app <name> (teams, slack,
-                               onenote, excel, storageexplorer), edge [-ep <profile>] [--] <edgeai cmd>
+                               onenote, excel, word, storageexplorer), edge [-ep <profile>] [--] <edgeai cmd>
                                (Microsoft Edge through the edgeai hub in the session;
                                -ep picks the profile when there are several),
                                plugin <name> [--] <args> for any other plugin;
@@ -172,6 +173,7 @@ AI / MCP:
   onenote <subcommand>         OneNote UIA actions: status, open, read, write
   excel <subcommand>           Excel UIA actions: status, sheets, open, read,
                                select, snapshot
+  word <subcommand>            Word UIA actions: status, read, snapshot
 
 Other:
   version | --version          print version and commit
@@ -287,6 +289,8 @@ func run() error {
 		return cmdOneNote(rest)
 	case "excel":
 		return cmdExcel(rest)
+	case "word":
+		return cmdWord(rest)
 	default:
 		return fmt.Errorf("unknown command %q (run 'goui help')", cmd)
 	}
@@ -516,6 +520,50 @@ func cmdOneNote(args []string) error {
 		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown onenote subcommand %q", sub)
+	}
+}
+
+func cmdWord(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: goui word <status|read|snapshot> [options]")
+	}
+	var hwnd uint64
+	sub := args[0]
+	rest := args[1:]
+	fs := newFlagSet("word " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Word top-level window handle")
+	var max int
+	fs.IntVar(&max, "max", 0, "maximum characters (read) or nodes (snapshot); 0 = default")
+	if err := parseFlags(fs, rest); err != nil {
+		return err
+	}
+	client, err := word.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "read":
+		v, err := client.Read(max)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "snapshot":
+		v, err := client.Snapshot(max)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	default:
+		return fmt.Errorf("unknown word subcommand %q", sub)
 	}
 }
 

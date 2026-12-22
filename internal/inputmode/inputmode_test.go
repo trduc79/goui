@@ -19,7 +19,7 @@ func TestTableIsComplete(t *testing.T) {
 			t.Errorf("%s %s: bad evidence %q", e.App, e.Commands, e.Evidence)
 		}
 	}
-	for _, app := range []string{"teams", "slack", "onenote", "excel", "storageexplorer", "windowsapp", "remotedesktop", "act", "edge", "remote host"} {
+	for _, app := range []string{"teams", "slack", "onenote", "excel", "word", "storageexplorer", "windowsapp", "remotedesktop", "act", "edge", "remote host"} {
 		if len(ForApp(app)) == 0 {
 			t.Errorf("no entry for %s", app)
 		}

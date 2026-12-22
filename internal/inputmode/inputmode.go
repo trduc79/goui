@@ -65,6 +65,10 @@ var Table = []Entry{
 	{"excel (web, edge plugin)", "read, act", Background, "Chrome DevTools Protocol over loopback: no desktop focus or input is used", Code},
 	{"excel (web, edge plugin)", "open", Brief, "brings the Excel tab to the front inside Edge", Code},
 
+	{"word (native)", "status, read, snapshot", Background, "UI Automation TextPattern reads; Word may be minimized and is restored without activation", Code},
+	{"word (web, edge plugin)", "read, act", Background, "Chrome DevTools Protocol over loopback: no desktop focus or input is used", Code},
+	{"word (web, edge plugin)", "open", Brief, "brings the Word tab to the front inside Edge", Code},
+
 	{"storageexplorer", "status, nodes, properties, blobs, select, open-container", Background, "UI Automation", Code},
 	{"storageexplorer", "navigate, tree, filter, sort, break-lease", Background, "posted mouse clicks, characters and keys to the window", Code},
 

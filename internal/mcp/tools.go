@@ -16,6 +16,7 @@ import (
 	"goui/internal/storageexplorer"
 	"goui/internal/teams"
 	"goui/internal/windowsapp"
+	"goui/internal/word"
 )
 
 func tools(e *automation.Engine) []tool {
@@ -1122,6 +1123,63 @@ func tools(e *automation.Engine) []tool {
 					return nil, err
 				}
 				c, err := excel.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Snapshot(int(a.num("max", 0)))
+			},
+		},
+		{
+			Name:        "goui_word_status",
+			Description: "Return the open Word document, its word count and whether it is read-only. Read-only; never starts Word (open a document first).",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Microsoft Word window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := word.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Status()
+			},
+		},
+		{
+			Name:        "goui_word_read",
+			Description: "Read the open Word document's text through UI Automation TextPattern, with paragraphs and word count. Read-only; never edits the document.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Word window handle."),
+				"max":  desc(pInt, "Maximum characters (default 100000, cap 1000000)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := word.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Read(int(a.num("max", 0)))
+			},
+		},
+		{
+			Name:        "goui_word_snapshot",
+			Description: "Return the raw Word UI Automation tree (element type, name, class, automation id) for when a caller needs to see the structure behind the document.",
+			InputSchema: schema(map[string]any{
+				"hwnd": desc(pAnyID, "Optional Microsoft Word window handle."),
+				"max":  desc(pInt, "Maximum nodes (default all)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := word.New(uintptr(hwnd))
 				if err != nil {
 					return nil, err
 				}

@@ -41,6 +41,9 @@ and not measured.
 | excel (native) | open sheet, select cell | **brief** | UI Automation SelectionItem on a tab or cell; Excel may activate briefly | code |
 | excel (web, edge plugin) | read, act | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
 | excel (web, edge plugin) | open | **brief** | brings the Excel tab to the front inside Edge | code |
+| word (native) | status, read, snapshot | **background** | UI Automation TextPattern reads; Word may be minimized and is restored without activation | code |
+| word (web, edge plugin) | read, act | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
+| word (web, edge plugin) | open | **brief** | brings the Word tab to the front inside Edge | code |
 | storageexplorer | status, nodes, properties, blobs, select, open-container | **background** | UI Automation | code |
 | storageexplorer | navigate, tree, filter, sort, break-lease | **background** | posted mouse clicks, characters and keys to the window | code |
 | windowsapp | status, devices | **background** | UI Automation reads | code |
