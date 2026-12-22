@@ -65,7 +65,7 @@ func TestLiveHub(t *testing.T) {
 
 	ping := func() hubReply {
 		t.Helper()
-		rep, err := hubExchange(hubRequest{Cmd: "call", Auth: h.auth, Op: rdpbridge.ExecLinkPing, TimeoutMs: 90000}, 2*time.Minute)
+		rep, err := hubExchange(hubRequest{Cmd: "call", Auth: h.linkAuth(), Op: rdpbridge.ExecLinkPing, TimeoutMs: 90000}, 2*time.Minute)
 		if err != nil {
 			t.Fatalf("exchange: %v", err)
 		}

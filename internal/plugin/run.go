@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"goui/internal/envx"
 )
 
 // expand resolves $EXEDIR, %VAR% and a leading ~ in a manifest path.
@@ -29,7 +31,9 @@ func expand(p string) string {
 		if j < 0 {
 			break
 		}
-		p = p[:i] + os.Getenv(p[i+1:i+1+j]) + p[i+j+2:]
+		// envx so a variable set after the helper started is still found.
+		v, _, _ := envx.Lookup(p[i+1 : i+1+j])
+		p = p[:i] + v + p[i+j+2:]
 	}
 	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -50,7 +54,7 @@ func (m *Manifest) FindExe(explicit string) (string, error) {
 		return explicit, nil
 	}
 	if m.Exe.Env != "" {
-		if p := os.Getenv(m.Exe.Env); p != "" && isFile(p) {
+		if p, _, ok := envx.Lookup(m.Exe.Env); ok && isFile(p) {
 			return p, nil
 		}
 	}
@@ -73,7 +77,7 @@ func (m *Manifest) FindExe(explicit string) (string, error) {
 
 func (h *HubSpec) stateDir() string {
 	if h.StateDirEnv != "" {
-		if d := os.Getenv(h.StateDirEnv); d != "" {
+		if d, _, ok := envx.Lookup(h.StateDirEnv); ok {
 			return d
 		}
 	}

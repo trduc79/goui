@@ -325,7 +325,9 @@ and keyboard (typed base32), with encrypted, compact frames. Run
 `goui helper serve` in the session and `goui remote <cmd>` locally; a hub
 process reuses one session and `goui dashboard` shows performance.
 `goui remote edge <command>` (and `goui remote plugin <name> ...`) drives Microsoft Edge through the edgeai
-hub in the session (found, or started, by the helper). See
+hub in the session (found, or started, by the helper). `goui remote hub -credentials` shows where the
+credential variables come from (never their values) and `-reload` re-reads them (`.env`, Windows user
+or machine environment) without restarting the hub. See
 [docs/](docs/README.md): remote-link, protocol, input-modes, operations,
 metrics-and-tuning, testing. `goui modes` (MCP `goui_input_modes`) shows which
 commands of which apps need the foreground and which stay in the background.
