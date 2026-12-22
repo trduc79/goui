@@ -217,6 +217,15 @@ configuration, an active hub writer lock, and replay of an updated incident.
 This is context retrieval only: it does not refresh stale remote data, perform
 actions, invent runbook links or complete the remaining R6 triage workflows.
 
+The `radar_ack`, `radar_note`, `radar_resolve` and `radar_propose` MCP tools
+now POST to the running hub's localhost API rather than opening a second
+writer. Set `GOUI_RADAR_TOKEN` to the hub token; the default address is
+`127.0.0.1:8788`, overridable via `GOUI_RADAR_ADDR` for another loopback
+address. Remote addresses, missing tokens and non-success responses are
+rejected explicitly. The active-hub test checks incident transitions, a
+pending proposal, and token/address rejection. Read-only MCP tools still use
+`GOUI_RADAR_DIR`. This does not authorize or send a draft message.
+
 ## Host CLI through the Radar hub (2026-12-22)
 
 `goui radar find|eta|map up|down` queries the localhost hub; `goui radar

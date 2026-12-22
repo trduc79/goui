@@ -155,8 +155,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   downstream context and matching commitments. Complete planned
   triage/lease/probe-test tools; `radar_today` currently reads the folder
   without a stale-data pull or
-  commitment states (`internal/mcp/radar.go`). Align MCP writes with the hub
-  writer/API, confirm drafts before sending, and keep AI proposals out of impact
+  commitment states (`internal/mcp/radar.go`). MCP acknowledgement, note,
+  resolution and proposal writes now use the token-guarded localhost hub API
+  instead of taking the writer lock; a running hub and
+  `GOUI_RADAR_TOKEN` are required (optional `GOUI_RADAR_ADDR`).
+  Confirm drafts before sending, and keep AI proposals out of impact
   until reviewed. Finish category runbooks and the discovery skill's
   proposal/test/tune workflow; measure >=80% unchanged probe acceptance on
   one approved real repository.

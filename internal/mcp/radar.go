@@ -1,18 +1,23 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"goui/internal/radar"
 )
 
-// The Radar tools read the host's radar folder (GOUI_RADAR_DIR). They are
-// read-only; notes and acknowledgements need the hub API and are not here yet.
+// Read-only Radar tools use GOUI_RADAR_DIR; writes use the localhost hub API.
 
 // radarSession opens the folder the tools read.
 func radarSession() (*radar.Session, error) {
@@ -214,19 +219,19 @@ func radarTools() []tool {
 		},
 		{
 			Name:        "radar_ack",
-			Description: "Acknowledge an incident (a person is on it). Writes to the Radar folder; refused while the hub holds it.",
+			Description: "Acknowledge an incident (a person is on it) through the Radar hub.",
 			InputSchema: radarChangeSchema("incident", "text"),
 			run:         radarChange("ack"),
 		},
 		{
 			Name:        "radar_note",
-			Description: "Add a note to an incident. Writes to the Radar folder; refused while the hub holds it.",
+			Description: "Add a note to an incident through the Radar hub.",
 			InputSchema: radarChangeSchema("incident", "text"),
 			run:         radarChange("note"),
 		},
 		{
 			Name:        "radar_resolve",
-			Description: "Resolve an incident, with a note and an optional Jira key. Writes to the Radar folder; refused while the hub holds it.",
+			Description: "Resolve an incident, with a note and an optional Jira key, through the Radar hub.",
 			InputSchema: radarChangeSchema("incident", "text", "jira"),
 			run:         radarChange("resolve"),
 		},
@@ -285,7 +290,7 @@ func radarTools() []tool {
 		},
 		{
 			Name:        "radar_propose",
-			Description: "File a proposed map edge or classifier rule for a person to review in Radar's Review page (it is never used until accepted). Writes to the Radar folder (GOUI_RADAR_DIR); refused while the hub holds it.",
+			Description: "File a proposed map edge or classifier rule through the hub for a person to review (never used until accepted).",
 			InputSchema: schema(map[string]any{
 				"from":       desc(pStr, "edge: the dataset that feeds"),
 				"to":         desc(pStr, "edge: the dataset it feeds"),
@@ -307,20 +312,20 @@ func radarTools() []tool {
 				} else {
 					return nil, fmt.Errorf("give from/to (an edge) or rule")
 				}
-				dir := os.Getenv("GOUI_RADAR_DIR")
-				if dir == "" {
-					return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+				var result struct {
+					Suggestion radar.Suggestion `json:"suggestion"`
+					New        bool             `json:"new"`
 				}
-				st, err := radar.Open(dir)
-				if err != nil {
-					return nil, fmt.Errorf("radar: %w", err)
-				}
-				defer st.Close()
-				got, isNew, err := radar.Propose(st, time.Now(), sug)
+				err := radarHubPost("/api/radar/suggestions", struct {
+					Edge       *radar.Edge     `json:"edge,omitempty"`
+					Rule       json.RawMessage `json:"rule,omitempty"`
+					Why        string          `json:"why"`
+					Confidence string          `json:"confidence"`
+				}{sug.Edge, sug.Rule, sug.Why, sug.Conf}, &result)
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"suggestion": got, "new": isNew}, nil
+				return map[string]any{"suggestion": result.Suggestion, "new": result.New}, nil
 			},
 		},
 	}
@@ -335,41 +340,77 @@ func radarChangeSchema(required ...string) map[string]any {
 	}, required...)
 }
 
-// radarChange applies one operation through the hub lock, then the log.
+// radarChange applies one operation through the hub's one-writer API.
 func radarChange(op string) func(a args) (any, error) {
 	return func(a args) (any, error) {
 		id := a.str("incident")
 		if id == "" {
 			return nil, fmt.Errorf("incident: give the id")
 		}
-		dir := os.Getenv("GOUI_RADAR_DIR")
-		if dir == "" {
-			return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
-		}
-		st, err := radar.Open(dir) // the hub lock: never a write behind the hub's back
+		var next radar.Incident
+		err := radarHubPost("/api/radar/incidents/"+url.PathEscape(id)+"/"+op,
+			map[string]string{"text": a.str("text"), "jira": a.str("jira")}, &next)
 		if err != nil {
-			return nil, fmt.Errorf("radar: %w", err)
-		}
-		defer st.Close()
-		in, err := radar.LoadIncidents(st)
-		if err != nil {
-			return nil, err
-		}
-		cur, ok := in.Get(id)
-		if !ok {
-			return nil, fmt.Errorf("no incident %q", id)
-		}
-		who := os.Getenv("USERNAME")
-		if who == "" {
-			who = "unknown"
-		}
-		next, err := radar.Transition(cur, op, who, a.str("text"), a.str("jira"), time.Now())
-		if err != nil {
-			return nil, err
-		}
-		if _, err := radar.SaveIncident(st, time.Now(), next); err != nil {
 			return nil, err
 		}
 		return next, nil
 	}
+}
+
+func radarHubPost(path string, value, result any) error {
+	token := os.Getenv("GOUI_RADAR_TOKEN")
+	if token == "" {
+		return fmt.Errorf("radar: set GOUI_RADAR_TOKEN to the running hub token for writes")
+	}
+	addr := os.Getenv("GOUI_RADAR_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8788"
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("radar: invalid GOUI_RADAR_ADDR: %w", err)
+	}
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return fmt.Errorf("radar: hub must be on localhost, not %q", host)
+	}
+	b, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+path, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Radar-Token", token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("radar hub: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > 1<<20 {
+		return fmt.Errorf("radar hub: response exceeds 1 MiB")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &failure) == nil && failure.Error != "" {
+			return fmt.Errorf("radar hub: %s (%d)", failure.Error, resp.StatusCode)
+		}
+		return fmt.Errorf("radar hub: HTTP %d", resp.StatusCode)
+	}
+	if err := json.Unmarshal(body, result); err != nil {
+		return fmt.Errorf("radar hub: invalid response: %w", err)
+	}
+	if warning := resp.Header.Get("X-Radar-Audit-Error"); strings.TrimSpace(warning) != "" {
+		return fmt.Errorf("radar hub: write applied, but audit failed: %s", warning)
+	}
+	return nil
 }
