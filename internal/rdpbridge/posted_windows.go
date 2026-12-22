@@ -300,11 +300,15 @@ func (p *postedDelivery) refocus(ctx context.Context) error { return ErrBillboar
 
 // postClickCode posts a left click at the code's position to the session's
 // input window instead of moving the real mouse there (background mode). The
-// input window's handle is validated before anything is posted.
+// input window's handle is validated before anything is posted. With the focus
+// technique the click is wrapped in WM_SETFOCUS ... WM_KILLFOCUS, as keys are
+// (13.3): the client forwards input only while it believes it has focus. Other
+// techniques post it plain (attach would bring the session forward).
 //
 // Typing no longer uses it (focus waits instead). It is kept for probe 7b
-// (plan 13.3), which decides whether a posted click can give the billboard
-// focus while the session is behind; if it cannot, this goes.
+// (plan 13.3, ProbeClickWhileRed), which decides whether a posted click can
+// give the billboard focus while the session is behind; if it cannot, this
+// goes.
 func (p *postedDelivery) postClickCode() error {
 	// Refresh the code position right before clicking: a stale box is how a
 	// click ends up beside the board.
@@ -323,5 +327,9 @@ func (p *postedDelivery) postClickCode() error {
 		return err
 	}
 	Logf("host: posted click at %d,%d (input %#x) for code %v", pt.X, pt.Y, p.input, box)
+	if postedTechniqueFor(p.technique(), p.sessionForeground()) == InputFocusMessages {
+		w32.PostMessage(p.input, w32.WM_SETFOCUS, 0, 0)
+		defer w32.PostMessage(p.input, w32.WM_KILLFOCUS, 0, 0)
+	}
 	return postClick(p.session, p.input, pt.X, pt.Y)
 }

@@ -58,7 +58,9 @@ Measured on real Teams output (after deflate): status 253 -> 185 B,
 chats 548 -> 436 B, read 242 -> 174 B.
 
 Operations: ping 0x10, snapshot 0x20, apps 0x21, act 0x22, restart 0x23,
-teams 0x24, plugin 0x25 (JSON `{plugin, args:[...], profile?}`, not table-coded; deflate handles it).
+teams 0x24, plugin 0x25 (JSON `{plugin, args:[...], profile?}`, not table-coded; deflate handles it),
+probe-focus 0x2F (whole seconds, at most 15: the helper keeps its code red that long
+for probe 7b; plan-stealth-input.md 13.3).
 
 ### Shell operations (`shellcodec.go`, `internal/shellreq`)
 Only on a helper started with `-shell` (the helper sets bit 1 of `Hello.Caps`,

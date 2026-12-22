@@ -672,6 +672,44 @@ is typed. Each step passes or decides the outcome:
 - The goodbye of a foreground session is posted while the session is behind
   (#87, `postLine` and `HostSession.OnBeforeBye`).
 
+**As built (7b, branch `probe-7b`, 2026-12-23, not pushed; not yet run).**
+
+- Helper: the op `probe-focus` (`ExecProbeFocus`, 0x2F; argument: whole
+  seconds, at most 15). It holds `keepBillboardFocusedIdle`'s retake back
+  (`focusHoldUntil`) and gives focus to a small goui window in the middle of
+  the remote screen, away from the billboard's corner. The window closes
+  itself when the hold ends, and the billboard takes focus back as usual. It
+  touches no other window. An older helper refuses the op, and the row is
+  skipped with "update it with goui remote update".
+- Host: `goui remote probe-input -rows 7b` (only by name; `all` stays 10, 11,
+  12, which need no link key). It connects in the background with the first
+  `-techniques` entry (default `focus`), calls `probe-focus 15`, waits until
+  the code has been red for 1.5 s, and posts one click on it
+  (`postClickCode`, now wrapped in `WM_SETFOCUS` ... `WM_KILLFOCUS` for
+  `focus`, as keys are). **works**: black within 2 s with the session still
+  behind. **fails**: still red, or the session came to the front (the user's
+  window is given back). Then it waits up to 30 s for the code to be black
+  again, and the session's goodbye is typed.
+- To run, after a helper update (`goui remote update`), with no one using
+  the remote for about 30 s: `goui remote probe-input -rows 7b -json`.
+  Nothing comes to the front locally. Then: works, keep `postClickCode` and
+  decide whether `waitBlack` may click once after 1.5 s of red (13.3);
+  fails, delete `postClickCode`.
+- **An unplanned contact with the session (2026-12-23, 02:20, local test
+  run).** `TestProbeInputRefusesBadOptionsFirst` used `-rows 7b` as its
+  example of a wrong row. Once 7b was valid, `go test ./...` ran
+  `probe-input -rows 7b` for real against the open session. What reached it:
+  one direct connection with background input (knock and hello typed into the
+  helper's billboard), one `probe-focus` call, which the installed helper does
+  not know, so the row ended "skipped" before any click, and the goodbye. The
+  user's window stayed in front. The hub had stopped at 01:24, so no hub
+  session was cut. No key reached any other window. Fixed on this branch: the
+  test now uses `7c`. Also `cmd/goui/nolive_test.go` swaps `findSession` (the
+  one way every command reaches a session) for a refusal in every test unless
+  `GOUI_OPTICAL_LIVE=1`, the switch all live tests already need.
+  `TestNoTestReachesASession` checks this. The full suite now prints no
+  `host:` line.
+
 ### 13.4 Key echo on the helper's idle code
 
 The host needs a signal faster and more specific than "hello or no hello".
@@ -1135,7 +1173,7 @@ default throughout.
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | **Merged** (#90). Pure table test passes; `auto -technique post` fell back at the hello step after 8 s and answered `pong` (section 11). The locked remote is covered by the table test, not run live |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | **Done** (#91). Payload tests pass; `TestLiveIdleEcho` posts a probe line to a local `Billboard` and reads the whole echo in 380-410 ms. Not yet sent at connect (step 6). The helper in the RDP session still has to be redeployed |
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. **Ran live in mstsc** on 2026-12-23, on helpers updated with `goui remote update` (#96): "probe line with focus: delivered", "mstsc.exe 10.0.26100.10248 posts with focus", background input on every connect, 0 samples with the session in front. Waiting: the Windows App (msrdc) |
-| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | **Built** (#97) for #10, #11, #12 (13.7, "As built"); pure tests and `TestLiveDecoyRows` pass. **Ran in mstsc** on 2026-12-23 (section 11): #10 and #11 positive, their gates already in place (13.8); #12 clean; `attach` brings the session to the front (decision 6). 7b: to build (a probe-only helper op) |
+| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | **Built** (#97) for #10, #11, #12 (13.7, "As built"); pure tests and `TestLiveDecoyRows` pass. **Ran in mstsc** on 2026-12-23 (section 11): #10 and #11 positive, their gates already in place (13.8); #12 clean; `attach` brings the session to the front (decision 6). 7b: built on branch `probe-7b` (13.3, "As built (7b)"), not pushed; needs the helper update and one run |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | **Built** (#94): the lock pause and the restore behind are unit- and live-tested locally. By hand: lock the workstation during a background command, and R4 |
 | 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | **Built** on branch `queue-lanes` (13.9, "As built"), not pushed: waiting for the owner's OK. `TestPlaceTool`, `TestEveryToolIsPlaced`, `TestSubmitTakesThePlacement` and `TestSharedListWithExclusiveTarget` cover both "done when" items: a remote tool lands in the lane of `GOUI_REMOTE_INPUT`, and two jobs on one app share a lock, so they never overlap |
 | 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code |
@@ -1198,7 +1236,7 @@ Probe rows
 - [x] #4 `WM_SETFOCUS`, #5 `AttachThreadInput` + `SetFocus`, #6 `SendMessageTimeout`: all work behind, measured with `-direct`
 - [x] #3a upper case not needed (case-insensitive helper)
 - [x] #10, #11, #12 with the decoy (step 7; decided: never real Ctrl, never into the user's app). `goui remote probe-input` (#97), run in mstsc on 2026-12-23: #10 and #11 positive (gates in place), #12 clean (section 11)
-- [ ] 7b with the decoy, after its helper op (step 7)
+- [ ] 7b with the decoy, after its helper op (step 7). Built on branch `probe-7b` (13.3, "As built (7b)"), not pushed; needs the helper update and one run
 - won't do: #8 wheel (the link does not need it), #9 clipboard
 
 Hub and mode
@@ -1235,7 +1273,7 @@ Helper
 - [x] idle-code echo of `xj` probe lines (step 5). Done in #91; the local live test passes
 - [x] redeploy the helper in the RDP session so it echoes (`goui remote update`, MCP `goui_remote_update`; done 2026-12-23, build 7c255690)
 - [x] send the probe at connect and act on the result (step 4 of the connect table; step 6). Built in #92
-- [ ] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7)
+- [x] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7). `probe-focus`, on branch `probe-7b`, not pushed
 
 Queue, metrics and docs
 

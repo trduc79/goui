@@ -16,13 +16,15 @@ func TestParseProbeRows(t *testing.T) {
 		"12,10":    {ProbeModifierBleed, ProbeLocalCapture}, // in run order
 		"#11":      {ProbeRemoteInterleave},
 		" 10 , 10": {ProbeModifierBleed},
+		"7b":       {ProbePostedClick},
+		"7b,10":    {ProbeModifierBleed, ProbePostedClick}, // 7b always last
 	} {
 		got, err := ParseProbeRows(in)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("ParseProbeRows(%q) = %v, %v; want %v", in, got, err, want)
 		}
 	}
-	if _, err := ParseProbeRows("10,7b"); err == nil {
+	if _, err := ParseProbeRows("10,7c"); err == nil {
 		t.Error("an unknown row was accepted")
 	}
 }

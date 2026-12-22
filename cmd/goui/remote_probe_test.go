@@ -29,7 +29,7 @@ func TestProbeInputRefusesBadOptionsFirst(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"-rows", "7b"}, "-rows"},
+		{[]string{"-rows", "7c"}, "-rows"},
 		{[]string{"-techniques", "auto"}, "-techniques"},
 		{[]string{"extra"}, "usage"},
 	} {
