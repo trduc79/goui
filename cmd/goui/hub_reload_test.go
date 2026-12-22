@@ -36,9 +36,17 @@ func stubKeyCandidates(t *testing.T, found ...envx.Found) {
 	t.Cleanup(func() { linkKeyCandidates = old })
 }
 
+func stubTrustedOnly(t *testing.T, trusted bool) {
+	t.Helper()
+	old := onlyTrustedKeySources
+	onlyTrustedKeySources = func() bool { return trusted }
+	t.Cleanup(func() { onlyTrustedKeySources = old })
+}
+
 func TestAuthorizeAdoptsUpdatedEnvironmentKey(t *testing.T) {
 	h := testHub(testKey(1))
 	next := testKey(2)
+	stubTrustedOnly(t, false)
 	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceUser})
 	if err := h.authorize(rdpbridge.LinkAuth(next)); err != nil {
 		t.Fatal(err)
@@ -51,6 +59,7 @@ func TestAuthorizeAdoptsUpdatedEnvironmentKey(t *testing.T) {
 func TestAuthorizeAdoptsPersistentKeyDespiteStaleProcessValue(t *testing.T) {
 	h := testHub(testKey(1))
 	stale, next := testKey(2), testKey(3)
+	stubTrustedOnly(t, false)
 	stubKeyCandidates(t,
 		envx.Found{Value: hex.EncodeToString(stale), Source: envx.SourceProcess},
 		envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceUser},
@@ -60,6 +69,58 @@ func TestAuthorizeAdoptsPersistentKeyDespiteStaleProcessValue(t *testing.T) {
 	}
 	if h.linkAuth() != rdpbridge.LinkAuth(next) {
 		t.Error("the hub kept the stale process key")
+	}
+}
+
+func TestAuthorizeRefusesUserKeyWhenElevated(t *testing.T) {
+	h := testHub(testKey(1))
+	next := testKey(2)
+	stubTrustedOnly(t, true)
+	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceUser})
+	if err := h.authorize(rdpbridge.LinkAuth(next)); err == nil {
+		t.Fatal("an elevated hub adopted a user-writable key")
+	}
+	if h.linkAuth() != rdpbridge.LinkAuth(testKey(1)) {
+		t.Error("the key changed")
+	}
+}
+
+func TestAuthorizeAcceptsMachineKeyWhenElevated(t *testing.T) {
+	h := testHub(testKey(1))
+	next := testKey(2)
+	stubTrustedOnly(t, true)
+	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceMachine})
+	if err := h.authorize(rdpbridge.LinkAuth(next)); err != nil {
+		t.Fatal(err)
+	}
+	if h.linkAuth() != rdpbridge.LinkAuth(next) {
+		t.Error("the machine key was not adopted")
+	}
+}
+
+func TestReloadConfigBlocksUserKeyWhenElevated(t *testing.T) {
+	h := testHub(testKey(1))
+	stubTrustedOnly(t, true)
+	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(testKey(2)), Source: envx.SourceUser})
+	if _, err := h.reloadConfig(); err == nil || !strings.Contains(err.Error(), "elevated hub") {
+		t.Fatalf("err = %v", err)
+	}
+	if h.linkAuth() != rdpbridge.LinkAuth(testKey(1)) {
+		t.Error("the key changed")
+	}
+}
+
+func TestReloadConfigAdoptsMachineKeyWhenElevated(t *testing.T) {
+	h := testHub(testKey(1))
+	next := testKey(2)
+	stubTrustedOnly(t, true)
+	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceMachine})
+	changed, err := h.reloadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 1 || h.linkAuth() != rdpbridge.LinkAuth(next) {
+		t.Fatalf("changed = %v", changed)
 	}
 }
 
@@ -91,6 +152,7 @@ func TestAuthorizeAcceptsCurrentKeyWithoutReload(t *testing.T) {
 
 func TestReloadConfigReportsChangedNames(t *testing.T) {
 	h := testHub(testKey(1))
+	stubTrustedOnly(t, false)
 	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(testKey(2)), Source: envx.SourceUser})
 	changed, err := h.reloadConfig()
 	if err != nil {
@@ -107,6 +169,7 @@ func TestReloadConfigReportsChangedNames(t *testing.T) {
 func TestReloadConfigAdoptsPersistentKeyAfterStaleProcessValue(t *testing.T) {
 	stale, next := testKey(2), testKey(3)
 	h := testHub(stale) // the hub runs with the stale process value
+	stubTrustedOnly(t, false)
 	stubKeyCandidates(t,
 		envx.Found{Value: hex.EncodeToString(stale), Source: envx.SourceProcess},
 		envx.Found{Value: hex.EncodeToString(next), Source: envx.SourceUser},
@@ -172,6 +235,7 @@ func TestReloadJobReportsAndKeepsTheSessionOnError(t *testing.T) {
 
 func TestReloadJobReportsTheAdoptedKey(t *testing.T) {
 	h := testHub(testKey(1))
+	stubTrustedOnly(t, false)
 	stubKeyCandidates(t, envx.Found{Value: hex.EncodeToString(testKey(2)), Source: envx.SourceUser})
 	rep := h.reloadJob()
 	if !rep.OK || !strings.Contains(rep.Status, "GOUI_LINK_KEY") {

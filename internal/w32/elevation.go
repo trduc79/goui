@@ -19,18 +19,19 @@ const (
 )
 
 // IsElevated reports whether this process runs with an elevated token (high
-// integrity). It is false when the token cannot be read.
-func IsElevated() bool {
+// integrity). The error is non-nil when the token cannot be read; a caller
+// using this for a security decision must treat that as elevated (fail closed).
+func IsElevated() (bool, error) {
 	proc, _ := syscall.GetCurrentProcess()
 	var token syscall.Handle
-	if r, _, _ := procOpenProcessToken.Call(uintptr(proc), tokenQuery, uintptr(unsafe.Pointer(&token))); r == 0 {
-		return false
+	if r, _, err := procOpenProcessToken.Call(uintptr(proc), tokenQuery, uintptr(unsafe.Pointer(&token))); r == 0 {
+		return false, err
 	}
 	defer syscall.CloseHandle(token)
 	var elevation, size uint32
-	if r, _, _ := procGetTokenInformation.Call(uintptr(token), tokenElevationClass,
+	if r, _, err := procGetTokenInformation.Call(uintptr(token), tokenElevationClass,
 		uintptr(unsafe.Pointer(&elevation)), unsafe.Sizeof(elevation), uintptr(unsafe.Pointer(&size))); r == 0 {
-		return false
+		return false, err
 	}
-	return elevation != 0
+	return elevation != 0, nil
 }

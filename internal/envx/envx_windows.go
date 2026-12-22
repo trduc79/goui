@@ -48,12 +48,17 @@ func lookupPlatform(name string) (string, Source, bool) {
 
 // expandPercent expands %NAME% like Windows does, but resolves NAME through
 // the same layers (process, .env, user, machine) instead of the stale process
-// environment only. depth stops a self-referencing value.
+// environment only. The seen set stops a self-referencing value before it can
+// branch, and depth stops very long chains.
 func expandPercent(v string, depth int) string {
+	return expandPercentSeen(v, depth, map[string]bool{})
+}
+
+func expandPercentSeen(v string, depth int, seen map[string]bool) string {
 	if depth > 8 {
 		return v
 	}
-	for n := 0; n < 32; n++ { // a self-referencing value must terminate
+	for n := 0; n < 32; n++ {
 		i := strings.IndexByte(v, '%')
 		if i < 0 {
 			break
@@ -63,10 +68,10 @@ func expandPercent(v string, depth int) string {
 			break
 		}
 		name := v[i+1 : i+1+j]
-		if name == "" {
-			break
+		if name == "" || seen[name] {
+			break // empty, or a cycle: leave it as it is
 		}
-		val, ok := resolveRaw(name, depth)
+		val, ok := resolveRaw(name, depth, seen)
 		if !ok {
 			break // leave an unknown %NAME% as Windows does
 		}
@@ -75,8 +80,15 @@ func expandPercent(v string, depth int) string {
 	return v
 }
 
-// resolveRaw looks name up without expanding registry values.
-func resolveRaw(name string, depth int) (string, bool) {
+// resolveRaw looks name up without expanding registry values. seen holds the
+// names being resolved, so a cycle stops instead of branching.
+func resolveRaw(name string, depth int, seen map[string]bool) (string, bool) {
+	if seen[name] {
+		return "", false
+	}
+	seen[name] = true
+	defer delete(seen, name)
+
 	if v, ok := os.LookupEnv(name); ok && v != "" {
 		return v, true
 	}
@@ -85,13 +97,13 @@ func resolveRaw(name string, depth int) (string, bool) {
 	}
 	if v, expand, ok := registryValue(hkeyCurrentUser, userEnvKey, name); ok && v != "" {
 		if expand {
-			v = expandPercent(v, depth+1)
+			v = expandPercentSeen(v, depth+1, seen)
 		}
 		return v, true
 	}
 	if v, expand, ok := registryValue(hkeyLocalMachine, machineEnvKey, name); ok && v != "" {
 		if expand {
-			v = expandPercent(v, depth+1)
+			v = expandPercentSeen(v, depth+1, seen)
 		}
 		return v, true
 	}

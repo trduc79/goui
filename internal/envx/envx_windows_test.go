@@ -24,3 +24,11 @@ func TestExpandPercentTerminatesOnSelfReference(t *testing.T) {
 		t.Errorf("self reference grew without bound: %d bytes", len(got))
 	}
 }
+
+func TestExpandPercentTerminatesOnMutualReference(t *testing.T) {
+	t.Setenv("ENVX_MUT_A", "%ENVX_MUT_B%")
+	t.Setenv("ENVX_MUT_B", "%ENVX_MUT_A%")
+	if got := expandPercent("%ENVX_MUT_A%", 0); len(got) > 1000 {
+		t.Errorf("mutual reference grew without bound: %d bytes", len(got))
+	}
+}

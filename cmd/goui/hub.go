@@ -146,6 +146,14 @@ func authMatches(got, want string) bool {
 // replace it.
 var linkKeyCandidates = func() []envx.Found { return envx.Candidates(linkKeyEnv) }
 
+// onlyTrustedKeySources is true when a planted HKCU/.env key must not be
+// adopted: the hub is elevated, or its token cannot be read (fail closed).
+// Tests replace it.
+var onlyTrustedKeySources = func() bool {
+	elevated, err := w32.IsElevated()
+	return err != nil || elevated
+}
+
 // authorize accepts the caller's auth. A long-lived hub may have been started
 // before the key was set in the Windows environment (or before .env changed),
 // so on a mismatch it re-reads the key and adopts it only when the caller
@@ -154,11 +162,11 @@ func (h *hubServer) authorize(auth string) error {
 	if authMatches(auth, h.linkAuth()) {
 		return nil
 	}
-	elevated := w32.IsElevated()
+	trustedOnly := onlyTrustedKeySources()
 	for _, f := range linkKeyCandidates() {
 		// A medium-integrity process can write HKCU and .env. An elevated hub
 		// must not accept a key from there, or such a process could take it over.
-		if elevated && !f.Source.TrustedWhenElevated() {
+		if trustedOnly && !f.Source.TrustedWhenElevated() {
 			continue
 		}
 		if key, err := rdpbridge.ParseLinkKey(f.Value); err == nil && authMatches(auth, rdpbridge.LinkAuth(key)) {
@@ -200,7 +208,8 @@ func (h *hubServer) reloadConfig() ([]string, error) {
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("%s is not set (process, .env next to goui.exe, Windows user or machine environment)", linkKeyEnv)
 	}
-	var bad []envx.Source
+	trustedOnly := onlyTrustedKeySources()
+	var bad, blocked []envx.Source
 	for _, f := range cands {
 		key, err := rdpbridge.ParseLinkKey(f.Value)
 		if err != nil {
@@ -210,11 +219,18 @@ func (h *hubServer) reloadConfig() ([]string, error) {
 		if authMatches(rdpbridge.LinkAuth(key), h.linkAuth()) {
 			continue // this source already matches what the hub uses
 		}
+		if trustedOnly && !f.Source.TrustedWhenElevated() {
+			blocked = append(blocked, f.Source)
+			continue
+		}
 		h.setLinkKey(key)
 		return []string{linkKeyEnv}, nil
 	}
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("%s is malformed in the %s environment (want 64 hex characters)", linkKeyEnv, joinSources(bad))
+	}
+	if len(blocked) > 0 {
+		return nil, fmt.Errorf("%s differs in the %s environment, but an elevated hub only adopts its own process environment or the machine environment", linkKeyEnv, joinSources(blocked))
 	}
 	return nil, nil
 }
