@@ -713,6 +713,29 @@ func (c *Client) Toggle(token int64, index int) error {
 	return err
 }
 
+// ToggleState returns TogglePattern state: 0 off, 1 on, 2 indeterminate.
+func (c *Client) ToggleState(token int64, index int) (int, error) {
+	state := -1
+	var err error
+	c.run(func(w *worker) {
+		err = w.runAction(token, index, func(el uintptr) error {
+			pat, perr := getPattern(el, PatternToggle)
+			if perr != nil {
+				return perr
+			}
+			defer comRelease(pat)
+			var v int32
+			if hr := comCall(pat, 4, uintptr(unsafe.Pointer(&v))); hrFailed(hr) {
+				return fmt.Errorf("ToggleState failed: %#x", uint32(hr))
+			}
+			runtime.KeepAlive(&v)
+			state = int(v)
+			return nil
+		})
+	})
+	return state, err
+}
+
 // Expand or Collapse use ExpandCollapsePattern.
 func (c *Client) Expand(token int64, index int, expand bool) error {
 	var err error

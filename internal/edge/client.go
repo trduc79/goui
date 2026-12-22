@@ -1,0 +1,401 @@
+//go:build windows
+
+package edge
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"goui/internal/uia"
+	"goui/internal/w32"
+)
+
+// Client drives one Edge window through UI Automation.
+type Client struct {
+	HWND uintptr
+	UIA  *uia.Client
+}
+
+// New attaches to an Edge window (hwnd, or the best Edge window when zero).
+func New(hwnd uintptr) (*Client, error) {
+	h, err := FindWindow(hwnd)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{HWND: h, UIA: uia.NewClient()}, nil
+}
+
+// Close releases the UIA client.
+func (c *Client) Close() {
+	if c != nil && c.UIA != nil {
+		c.UIA.Close()
+	}
+}
+
+func (c *Client) snapshot() (uia.Snapshot, error) {
+	if c == nil || c.UIA == nil {
+		return uia.Snapshot{}, errors.New("Edge client is closed")
+	}
+	return c.UIA.Snapshot(c.HWND)
+}
+
+func (c *Client) keepMinimizedForAutomation() func() {
+	if c == nil || c.HWND == 0 || !w32.IsIconic(c.HWND) {
+		return func() {}
+	}
+	foreground := w32.RootWindow(w32.GetForegroundWindow())
+	w32.ShowWindow(c.HWND, w32.SW_SHOWNOACTIVATE)
+	time.Sleep(300 * time.Millisecond)
+	return func() {
+		w32.ShowWindow(c.HWND, w32.SW_SHOWMIN)
+		if foreground != 0 && foreground != w32.RootWindow(c.HWND) &&
+			w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(c.HWND) {
+			_ = w32.EnsureForeground(foreground, time.Second)
+		}
+	}
+}
+
+func elementCenter(r uia.Rect) w32.POINT {
+	return w32.POINT{X: r.X + r.Width/2, Y: r.Y + r.Height/2}
+}
+
+// focusElement puts keyboard focus on a snapshot element: UIA SetFocus first,
+// then a posted click, confirming keyboard focus either way.
+func (c *Client) focusElement(snap uia.Snapshot, idx int) error {
+	e := snap.Elements[idx]
+	if e.Rect.Width <= 0 || e.Rect.Height <= 0 {
+		return fmt.Errorf("%q has no clickable area", e.Name)
+	}
+	if err := c.UIA.SetFocus(snap.Token, idx); err == nil && c.UIA.HasKeyboardFocus(snap.Token, idx) {
+		return nil
+	}
+	pos, err := w32.ScreenToClient(c.HWND, elementCenter(e.Rect))
+	if err != nil {
+		return err
+	}
+	if err := w32.PostMouseClick(c.HWND, pos.X, pos.Y, "left", false); err != nil {
+		return err
+	}
+	time.Sleep(120 * time.Millisecond)
+	if !c.UIA.HasKeyboardFocus(snap.Token, idx) {
+		// Never type into whatever happens to have focus instead.
+		return fmt.Errorf("could not focus %q", e.Name)
+	}
+	return nil
+}
+
+func (c *Client) statusFrom(snap uia.Snapshot) Status {
+	st := parseStatus(snap)
+	st.HWND = uint64(snap.HWND)
+	if idx := findOmnibox(snap.Elements); idx >= 0 && c.UIA.HasPattern(snap.Token, idx, uia.PatternValue) {
+		if v, err := c.UIA.Value(snap.Token, idx); err == nil {
+			st.URL = v
+		}
+	}
+	// SelectionItem is authoritative for the active tab: Edge's tab classes
+	// do not carry the selected state.
+	for _, tab := range parseTabs(snap.Elements) {
+		if c.UIA.HasPattern(snap.Token, tab.index, uia.PatternSelectionItem) && c.UIA.IsSelected(snap.Token, tab.index) {
+			st.ActiveTab = tab.Name
+			break
+		}
+	}
+	if st.PageTitle == "" {
+		st.PageTitle = st.ActiveTab // tab labels carry the page title
+	}
+	return st
+}
+
+// Status describes the window: title, active tab, omnibox text, page title and
+// any open dialog.
+func (c *Client) Status() (Status, error) {
+	snap, err := c.snapshot()
+	if err != nil {
+		return Status{}, err
+	}
+	return c.statusFrom(snap), nil
+}
+
+// Tabs lists the tab strip.
+func (c *Client) Tabs() ([]Tab, error) {
+	snap, err := c.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return parseTabs(snap.Elements), nil
+}
+
+// ActivateTab selects a tab by name (index is 1-based when > 0) and verifies it
+// became the selected tab.
+func (c *Client) ActivateTab(name string, index int) (Status, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+	snap, err := c.snapshot()
+	if err != nil {
+		return Status{}, err
+	}
+	tab, err := findTab(parseTabs(snap.Elements), name, index)
+	if err != nil {
+		return Status{}, err
+	}
+	selected := tab.Selected
+	if c.UIA.HasPattern(snap.Token, tab.index, uia.PatternSelectionItem) {
+		selected = c.UIA.IsSelected(snap.Token, tab.index)
+	}
+	if !selected {
+		if err := c.UIA.Select(snap.Token, tab.index); err != nil {
+			return Status{}, fmt.Errorf("activate tab %q: %w", tab.Name, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			time.Sleep(200 * time.Millisecond)
+			fresh, err := c.snapshot()
+			if err != nil {
+				continue
+			}
+			for _, tb := range parseTabs(fresh.Elements) {
+				if strings.EqualFold(tb.Name, tab.Name) &&
+					c.UIA.HasPattern(fresh.Token, tb.index, uia.PatternSelectionItem) &&
+					c.UIA.IsSelected(fresh.Token, tb.index) {
+					return c.statusFrom(fresh), nil
+				}
+			}
+			if time.Now().After(deadline) {
+				return Status{}, fmt.Errorf("tab %q was not selected", tab.Name)
+			}
+		}
+	}
+	return c.Status()
+}
+
+// Navigate puts url in the address bar and presses Enter, then waits for a
+// page-title change or for the omnibox to show something other than the typed
+// text (a commit or redirect). Repeating the current URL therefore times out.
+func (c *Client) Navigate(url string) (Status, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+	snap, err := c.snapshot()
+	if err != nil {
+		return Status{}, err
+	}
+	idx := findOmnibox(snap.Elements)
+	if idx < 0 {
+		return Status{}, errors.New("Edge address bar not found")
+	}
+	beforeURL, beforeTitle := "", ""
+	hasValue := c.UIA.HasPattern(snap.Token, idx, uia.PatternValue)
+	if hasValue {
+		beforeURL, _ = c.UIA.Value(snap.Token, idx)
+	}
+	beforeTitle = pageTitle(snap.Elements)
+
+	if err := c.focusElement(snap, idx); err != nil {
+		return Status{}, err
+	}
+	if hasValue {
+		if err := c.UIA.SetValue(snap.Token, idx, url); err != nil {
+			return Status{}, fmt.Errorf("set address bar: %w", err)
+		}
+	} else if err := w32.PostText(c.HWND, url, false); err != nil {
+		return Status{}, err
+	}
+	time.Sleep(120 * time.Millisecond)
+	if err := w32.SendKeyBackground(c.HWND, w32.VK_RETURN, false); err != nil {
+		return Status{}, err
+	}
+	target := strings.TrimSpace(url)
+	deadline := time.Now().Add(5 * time.Second)
+	var st Status
+	for time.Now().Before(deadline) {
+		time.Sleep(300 * time.Millisecond)
+		if st, err = c.Status(); err != nil {
+			continue
+		}
+		if (st.PageTitle != "" && !strings.EqualFold(st.PageTitle, beforeTitle)) ||
+			(st.URL != "" && !strings.EqualFold(st.URL, target) && !strings.EqualFold(st.URL, beforeURL)) {
+			return st, nil
+		}
+	}
+	return st, fmt.Errorf("navigation to %q was not verified", url)
+}
+
+// Dialog reads the open modal prompt, if any.
+func (c *Client) Dialog() (*Dialog, error) {
+	snap, err := c.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return parseDialog(snap.Elements), nil
+}
+
+// AnswerDialog fills fields by name and invokes a button. It re-reads the
+// dialog before every field and refuses security prompts (credentials,
+// certificates) at any step: those are returned for the user.
+func (c *Client) AnswerDialog(values map[string]string, button string) (Status, error) {
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+	names := make([]string, 0, len(values))
+	for k := range values {
+		names = append(names, k)
+	}
+	sort.Strings(names) // deterministic when names overlap
+
+	for _, name := range names {
+		snap, err := c.snapshot()
+		if err != nil {
+			return Status{}, err
+		}
+		d := parseDialog(snap.Elements)
+		if d == nil {
+			return Status{}, fmt.Errorf("no dialog is open to fill %q", name)
+		}
+		if d.Security {
+			return c.statusFrom(snap), securityError(d)
+		}
+		f, err := findField(d, name)
+		if err != nil {
+			return Status{}, err
+		}
+		if f.Type == "checkbox" {
+			if err := c.toggleCheckbox(snap, f, values[name]); err != nil {
+				return Status{}, err
+			}
+			continue
+		}
+		if c.UIA.HasPattern(snap.Token, f.index, uia.PatternValue) {
+			if err := c.UIA.SetValue(snap.Token, f.index, values[name]); err != nil {
+				return Status{}, fmt.Errorf("fill %q: %w", f.Name, err)
+			}
+		} else {
+			if err := c.focusElement(snap, f.index); err != nil {
+				return Status{}, err
+			}
+			if err := w32.PostText(c.HWND, values[name], false); err != nil {
+				return Status{}, err
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	if button != "" {
+		snap, err := c.snapshot()
+		if err != nil {
+			return Status{}, err
+		}
+		d := parseDialog(snap.Elements)
+		if d == nil {
+			return Status{}, fmt.Errorf("the dialog closed before pressing %q", button)
+		}
+		if d.Security {
+			return c.statusFrom(snap), securityError(d)
+		}
+		idx, err := findButton(d, button)
+		if err != nil {
+			return Status{}, err
+		}
+		if err := c.UIA.Invoke(snap.Token, idx); err != nil {
+			return Status{}, fmt.Errorf("press %q: %w", button, err)
+		}
+	}
+
+	time.Sleep(400 * time.Millisecond)
+	st, err := c.Status()
+	if err != nil {
+		return Status{}, err
+	}
+	if button != "" && st.Dialog != nil {
+		return st, fmt.Errorf("a dialog is still open after pressing %q", button)
+	}
+	return st, nil
+}
+
+func securityError(d *Dialog) error {
+	return fmt.Errorf("the prompt needs the user (%s): it asks for credentials or trust",
+		strings.TrimSpace(d.Title+" "+d.Text))
+}
+
+func (c *Client) toggleCheckbox(snap uia.Snapshot, f Field, value string) error {
+	var want int
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "on", "yes", "checked":
+		want = 1
+	case "false", "0", "off", "no", "unchecked":
+		want = 0
+	default:
+		return fmt.Errorf("checkbox %q wants true/false, got %q", f.Name, value)
+	}
+	state, err := c.UIA.ToggleState(snap.Token, f.index)
+	if err != nil {
+		return fmt.Errorf("read checkbox %q: %w", f.Name, err)
+	}
+	if state == want {
+		return nil
+	}
+	if err := c.UIA.Toggle(snap.Token, f.index); err != nil {
+		return fmt.Errorf("toggle checkbox %q: %w", f.Name, err)
+	}
+	return nil
+}
+
+func findField(d *Dialog, name string) (Field, error) {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return Field{}, errors.New("field name is required")
+	}
+	for _, f := range d.Fields {
+		if strings.EqualFold(f.Name, strings.TrimSpace(name)) {
+			return f, nil
+		}
+	}
+	var matches []Field
+	for _, f := range d.Fields {
+		if strings.Contains(strings.ToLower(f.Name), n) {
+			matches = append(matches, f)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return Field{}, fmt.Errorf("dialog has no field %q (fields: %s)", name, fieldNames(d))
+	default:
+		return Field{}, fmt.Errorf("field %q is ambiguous; use a more specific name (fields: %s)", name, fieldNames(d))
+	}
+}
+
+func fieldNames(d *Dialog) string {
+	names := make([]string, len(d.Fields))
+	for i, f := range d.Fields {
+		names[i] = f.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func findButton(d *Dialog, name string) (int, error) {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return -1, errors.New("button name is required")
+	}
+	for i, b := range d.Buttons {
+		if strings.EqualFold(b, strings.TrimSpace(name)) {
+			return d.buttonIdx[i], nil
+		}
+	}
+	var idx []int
+	for i, b := range d.Buttons {
+		if strings.Contains(strings.ToLower(b), n) {
+			idx = append(idx, d.buttonIdx[i])
+		}
+	}
+	switch len(idx) {
+	case 1:
+		return idx[0], nil
+	case 0:
+		return -1, fmt.Errorf("dialog has no button %q (buttons: %s)", name, strings.Join(d.Buttons, ", "))
+	default:
+		return -1, fmt.Errorf("button %q is ambiguous (buttons: %s)", name, strings.Join(d.Buttons, ", "))
+	}
+}

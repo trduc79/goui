@@ -241,6 +241,24 @@ edgeai (`goui remote edge`) is separate: it targets a profile/tab over CDP, not
 an hwnd. Edge windows living in a remote session are not visible to this local
 enumeration.
 
+Native control of Edge itself (browser chrome and dialogs, no CDP):
+
+```powershell
+goui edge status
+goui edge tabs
+goui edge navigate --url https://example.com
+goui edge activate-tab --name "Docs"
+goui edge dialog
+goui edge answer-dialog --field user=alice --button OK
+```
+
+`status` reads the active tab, omnibox URL, page title and any open dialog;
+`tabs`/`activate-tab` work the tab strip; `navigate` drives the address bar and
+verifies the change; `dialog`/`answer-dialog` read and fill modal prompts.
+Credential and certificate prompts are never answered: they are returned for
+the user (MCP: `goui_edge_status`, `goui_edge_tabs`, `goui_edge_navigate`,
+`goui_edge_activate_tab`, `goui_edge_answer_dialog`).
+
 ### Windows App support
 
 The Windows App (Windows 365 / Azure Virtual Desktop / remote desktop client)

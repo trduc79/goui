@@ -40,6 +40,9 @@ and not measured.
 | storageexplorer | status, nodes, properties, blobs, select, open-container | **background** | UI Automation | code |
 | storageexplorer | navigate, tree, filter, sort, break-lease | **background** | posted mouse clicks, characters and keys to the window | code |
 | windowsapp | status, devices | **background** | UI Automation reads | code |
+| edge | windows | **background** | enumerates top-level windows; never restores or activates | code |
+| edge | status, tabs, dialog | **background** | UI Automation reads | code |
+| edge | navigate, activate-tab, answer-dialog | **background** | UI Automation patterns and posted input to the Edge window | code |
 | windowsapp | open, connect | **brief** | UI Automation Invoke on buttons and menu items | code |
 | remotedesktop | status, recent, open, connect | **background** | Win32 messages (CB_*, WM_SETTEXT, BM_CLICK); the window is restored without activation | code |
 | act (any app, goui remote act) | invoke, select, toggle, expand, setvalue | **brief** | UI Automation patterns; Chromium apps may activate briefly | code |

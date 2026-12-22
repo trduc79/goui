@@ -136,7 +136,9 @@ AI / MCP:
                                read-thread, open-thread-window,
                                open-message-window, search, open-result, clear-search,
                                windows
-  edge windows                 list local Edge browser windows (UI Automation)
+  edge <subcommand>            native Edge (UI Automation) actions: windows,
+                               status, tabs, navigate, activate-tab, dialog,
+                               answer-dialog
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
                                open, read, scroll, windows, snapshot (read-only UI
                                tree to a JSON file; run inside a remote session)
@@ -641,17 +643,88 @@ func cmdSlack(args []string) error {
 
 func cmdEdge(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui edge windows")
+		return errors.New("usage: goui edge <windows|status|tabs|navigate|activate-tab|dialog|answer-dialog> [options]")
 	}
+	var hwnd uint64
+	var url, name, button string
+	var index int
+	var fields []string
 	sub := args[0]
 	rest := args[1:]
 	fs := newFlagSet("edge " + sub)
+	fs.Uint64Var(&hwnd, "hwnd", 0, "Edge window handle")
+	fs.StringVar(&url, "url", "", "navigate: URL or search text")
+	fs.StringVar(&name, "name", "", "activate-tab: tab name")
+	fs.IntVar(&index, "index", 0, "activate-tab: 1-based tab index")
+	fs.Func("field", "answer-dialog: name=value; repeatable", func(v string) error {
+		fields = append(fields, v)
+		return nil
+	})
+	fs.StringVar(&button, "button", "", "answer-dialog: button name")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	switch sub {
 	case "windows":
+		if hwnd != 0 {
+			return errors.New("--hwnd is not used by windows; it lists every Edge window")
+		}
 		return printJSON(edge.Windows())
+	}
+
+	client, err := edge.New(uintptr(hwnd))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	switch sub {
+	case "status":
+		v, err := client.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "tabs":
+		v, err := client.Tabs()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "navigate":
+		if url == "" {
+			return errors.New("--url is required")
+		}
+		v, err := client.Navigate(url)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "activate-tab":
+		v, err := client.ActivateTab(name, index)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "dialog":
+		v, err := client.Dialog()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "answer-dialog":
+		values := map[string]string{}
+		for _, f := range fields {
+			k, v, ok := strings.Cut(f, "=")
+			if !ok || k == "" {
+				return fmt.Errorf("--field wants name=value, got %q", f)
+			}
+			values[k] = v
+		}
+		v, err := client.AnswerDialog(values, button)
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown edge subcommand %q", sub)
 	}
