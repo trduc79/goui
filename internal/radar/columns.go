@@ -404,6 +404,129 @@ func (g *ColumnGraph) SQLColumns(body, proc string) int {
 	return n
 }
 
+// ---- ADF data flow scripts (src=def, conf=high) ----
+
+var (
+	dfTransformRe = regexp.MustCompile(`(?i)\b(derive|aggregate|join)\s*\(`)
+	dfStreamRe    = regexp.MustCompile(`(?is)~>\s*([A-Za-z_]\w*)`)
+	aggFnRe       = regexp.MustCompile(`(?i)\b(sum|avg|count|min|max|countdistinct)\s*\(`)
+	groupByRe     = regexp.MustCompile(`(?is)groupBy\s*\(([^)]*)\)`)
+)
+
+// balanced returns the text inside the parentheses that open at open, and the
+// index after the closing one (-1 when it never closes). Quotes are respected.
+func balanced(s string, open int) (string, int) {
+	depth := 0
+	inQuote := false
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '\'':
+			inQuote = !inQuote
+		case '(':
+			if !inQuote {
+				depth++
+			}
+		case ')':
+			if !inQuote {
+				depth--
+				if depth == 0 {
+					return s[open+1 : i], i + 1
+				}
+			}
+		}
+	}
+	return "", -1
+}
+
+// exprCols is every column an expression reads (identifiers that are not
+// keywords or function names), without repeats.
+func exprCols(expr string) []string {
+	expr = sqlLiteralRe.ReplaceAllString(expr, " ")
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range sqlIdentRe.FindAllString(expr, -1) {
+		low := strings.ToLower(id)
+		if sqlKeywords[strings.ToUpper(id)] || seen[low] {
+			continue
+		}
+		if m, _ := regexp.MatchString(`(?i)\b`+regexp.QuoteMeta(id)+`\s*\(`, expr); m {
+			continue
+		}
+		seen[low] = true
+		out = append(out, low)
+	}
+	return out
+}
+
+// DataFlowColumns parses the derive, aggregate and join transformations of an
+// ADF data flow script. A transformation reads the previous stream and writes
+// the stream named after ~>, so the edges chain through the flow.
+func (g *ColumnGraph) DataFlowColumns(script, flow string) int {
+	n := 0
+	last := "source"
+	key := func(stream, col string) string { return "df:" + flow + "/" + stream + ":" + col }
+	for _, loc := range dfTransformRe.FindAllStringSubmatchIndex(script, -1) {
+		kind := strings.ToLower(script[loc[2]:loc[3]])
+		inside, end := balanced(script, loc[1]-1)
+		if end < 0 {
+			continue
+		}
+		out := kind
+		if m := dfStreamRe.FindStringSubmatch(script[end:]); m != nil {
+			out = m[1]
+		}
+		in := last
+		for _, as := range splitTop(sqlLiteralRe.ReplaceAllString(inside, " ")) {
+			lhs, rhs, ok := strings.Cut(as, "=")
+			if !ok {
+				continue
+			}
+			tgt := normCol(lhs)
+			if tgt == "" {
+				continue
+			}
+			k := ColExpr
+			switch {
+			case kind == "aggregate" && aggFnRe.MatchString(rhs):
+				k = ColAgg
+			case kind == "join":
+				k = ColFilter
+			}
+			for _, sc := range exprCols(rhs) {
+				g.AddEdge(ColEdge{From: key(in, sc), To: key(out, tgt), Kind: k, Expr: cutStr(strings.TrimSpace(rhs), 120), Src: "def", Conf: "high"})
+				n++
+			}
+		}
+		if kind == "aggregate" {
+			if m := groupByRe.FindStringSubmatch(inside); m != nil {
+				for _, gc := range exprCols(m[1]) {
+					g.AddEdge(ColEdge{From: key(in, gc), To: key(out, gc), Kind: ColCopy, Src: "def", Conf: "high"})
+					n++
+				}
+			}
+		}
+		if kind == "join" {
+			for _, part := range splitTop(sqlLiteralRe.ReplaceAllString(inside, " ")) {
+				if !strings.Contains(part, "==") {
+					continue
+				}
+				seenSide := map[string]bool{}
+				for _, side := range strings.Split(part, "==") {
+					sc := sourceCol(side)
+					if sc == "" || seenSide[sc] {
+						continue
+					}
+					seenSide[sc] = true
+					g.AddEdge(ColEdge{From: key(in, sc), To: key(out, sc), Kind: ColFilter, Src: "def", Conf: "high"})
+					n++
+				}
+			}
+		}
+		last = out
+	}
+	return n
+}
+
 // copyOrExpr is copy when the expression is just the column (maybe qualified).
 func copyOrExpr(expr, col string) string {
 	e := strings.ToLower(strings.TrimSpace(expr))
