@@ -24,6 +24,19 @@ func SetStrict(on bool) { strictMode.Store(on) }
 // StrictEnabled reports whether the strict input guard is on.
 func StrictEnabled() bool { return strictMode.Load() }
 
+// postedFirstPieceGate reports whether the piece at index needs a fresh black
+// sighting before it is sent. In posted mode the leading Enter of the first
+// piece must never go out blind; in foreground mode the existing focus checks
+// already cover it.
+func postedFirstPieceGate(index int, posted bool) bool {
+	return posted && index == 0
+}
+
+// retryWaitsForFocus reports whether a focus loss in the middle of a line may
+// use the foreground wait (and its real click). In posted mode it must not:
+// the line is given up and the link retries it.
+func retryWaitsForFocus(posted bool) bool { return !posted }
+
 // strictEnterActionFor is strictEnterAction including the input mode. In
 // posted (background) mode nothing is ever typed into another app, so the
 // automatic Ctrl+Z revert does not apply (the plan withdraws it): only a fresh
