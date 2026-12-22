@@ -319,7 +319,7 @@ Legend: [x] merged and verified, [ ] still to do (bold = next), (!) needs the us
 
 Read side
 - [x] R1 capture while the session is behind another window
-- [ ] R2 partly off-screen capture
+- [x] R2 partly off-screen capture (window at left=-1507: the full 1936x1119 image was captured and the code decoded)
 - [ ] R3 minimized: restore with SW_SHOWNOACTIVATE or refuse (ConnectHost refuses today)
 - [ ] R4 other virtual desktop
 - [ ] R5 locked workstation: pause instead of failing
