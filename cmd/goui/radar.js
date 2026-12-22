@@ -222,17 +222,53 @@ async function loadIssues() {
   }
 }
 
+let mapRequest = 0;
+
+async function flowAt(node, at) {
+  const base = "?node=" + encodeURIComponent(node) + at;
+  const [up, down] = await Promise.all([
+    api("/api/radar/map/lineage" + base + "&dir=up"),
+    api("/api/radar/map/lineage" + base + "&dir=down"),
+  ]);
+  return { up: up || [], down: down || [] };
+}
+
+// The lineage response is transitive. Depth-one queries supply the real
+// connections among the visible nodes without inventing root-to-leaf edges.
+async function flowEdges(nodes, at) {
+  const visible = new Set(nodes);
+  const edges = [];
+  for (let i = 0; i < nodes.length; i += 8) {
+    const batch = await Promise.all(nodes.slice(i, i + 8).map(async (from) => {
+      const down = await api("/api/radar/map/lineage?node=" + encodeURIComponent(from) + at + "&dir=down&depth=1");
+      return (down || []).filter((to) => visible.has(to)).map((to) => ({ from, to }));
+    }));
+    edges.push(...batch.flat());
+  }
+  return edges;
+}
+
+function flowNodes(node, up, down, cap) {
+  const nodes = [node], seen = new Set(nodes);
+  for (let i = 0; nodes.length < cap && (i < up.length || i < down.length); i++) {
+    for (const k of [up[i], down[i]]) {
+      if (k !== undefined && !seen.has(k) && nodes.length < cap) {
+        seen.add(k);
+        nodes.push(k);
+      }
+    }
+  }
+  return nodes;
+}
+
 $("#mapGo").onclick = async () => {
+  const request = ++mapRequest;
   const n = $("#mapNode").value.trim();
   if (!n) return;
   try {
     const v = $("#mapAt").value;
     const at = v ? "&at=" + encodeURIComponent(new Date(v).toISOString()) : "";
-    const base = "?node=" + encodeURIComponent(n) + at;
-    let [up, down] = await Promise.all([
-      api("/api/radar/map/lineage" + base + "&dir=up"),
-      api("/api/radar/map/lineage" + base + "&dir=down"),
-    ]);
+    let { up, down } = await flowAt(n, at);
     // Group lens: keep only the boxes that match one of the group's members.
     const grp = $("#mapGroup").value;
     if (grp) {
@@ -243,76 +279,114 @@ $("#mapGo").onclick = async () => {
       down = down.filter(keep);
     }
     // A/B compare: what appeared (new) or disappeared (gone) since A.
-    let changed = null;
+    const cap = 60;
+    const nodesA = flowNodes(n, up, down, cap);
+    let nodes = nodesA;
+    let truncated = new Set([n, ...up, ...down]).size > cap;
+    let changed = null, edgeChanges = null;
     const b = $("#mapAtB").value;
+    let edges;
     if (b) {
       const atB = "&at=" + encodeURIComponent(new Date(b).toISOString());
-      const [upB, downB] = await Promise.all([
-        api("/api/radar/map/lineage?node=" + encodeURIComponent(n) + atB + "&dir=up"),
-        api("/api/radar/map/lineage?node=" + encodeURIComponent(n) + atB + "&dir=down"),
-      ]);
+      let { up: upB, down: downB } = await flowAt(n, atB);
+      if (grp) {
+        const groups = await api("/api/radar/config/groups");
+        const members = (groups[grp] && groups[grp].members) || [];
+        const keep = (k) => k === n || inGroup(k, members);
+        upB = upB.filter(keep);
+        downB = downB.filter(keep);
+      }
       const A = new Set([...up, ...down]);
       const B = new Set([...upB, ...downB]);
       changed = new Map();
       for (const k of B) if (!A.has(k)) changed.set(k, "new");
       for (const k of A) if (!B.has(k)) changed.set(k, "gone");
+      const nodesB = flowNodes(n, upB, downB, cap);
+      nodes = flowNodes(n, nodesA.slice(1), nodesB.slice(1), cap);
+      truncated = new Set([n, ...up, ...down, ...upB, ...downB]).size > cap;
+      const visible = new Set(nodes);
+      const [edgesA, edgesB] = await Promise.all([
+        flowEdges(nodesA.filter((k) => visible.has(k)), at),
+        flowEdges(nodesB.filter((k) => visible.has(k)), atB),
+      ]);
+      edges = [...edgesA];
+      const key = (e) => JSON.stringify([e.from, e.to]);
+      const aKeys = new Set(edgesA.map(key)), bKeys = new Set(edgesB.map(key));
+      edgeChanges = new Map();
+      for (const e of edgesB) if (!aKeys.has(key(e))) edgeChanges.set(key(e), "new");
+      for (const e of edgesA) if (!bKeys.has(key(e))) edgeChanges.set(key(e), "gone");
+      edges.push(...edgesB.filter((e) => !aKeys.has(key(e))));
+    } else {
+      edges = await flowEdges(nodes, at);
     }
+    if (request !== mapRequest) return;
     $("#mapOut").innerHTML =
-      svgLayered(n, up, down, changed) +
-      `<p class="note">${up.length} upstream · ${down.length} downstream${at ? " · as of " + esc(new Date(v).toLocaleString()) : ""}${changed ? " · " + changed.size + " changed" : ""}</p>`;
+      svgFlow(n, nodes, edges, up, down, changed, edgeChanges) +
+      `<p class="note">${up.length} upstream · ${down.length} downstream · ${edges.length} visible edges${truncated ? " · showing up to " + cap + " nodes" : ""}${at ? " · as of " + esc(new Date(v).toLocaleString()) : ""}${changed ? " · " + changed.size + " nodes changed, " + edgeChanges.size + " edges changed" : ""}</p>`;
   } catch (e) {
-    $("#status").textContent = e.message;
+    if (request === mapRequest) $("#status").textContent = e.message;
   }
 };
-
-// The plan's layers, left to right.
-const LAYERS = ["Sources", "Raw", "Staging", "Curated", "Semantic", "Reports"];
-
-// layerOf guesses a map node's layer from its key (the hub knows the real one).
-function layerOf(k) {
-  if (/^(api|file):/.test(k)) return 0;
-  if (/^blob:/.test(k)) return 1;
-  if (/^delta:/.test(k)) return 3;
-  if (/^sql:/.test(k)) return /(^|[/.])stg\./.test(k) ? 2 : 3;
-  if (/^pbi:model:/.test(k)) return 4;
-  if (/^pbi:(report|dashboard|ws):/.test(k)) return 5;
-  if (/^adf:/.test(k)) return 2;
-  return 3;
-}
 
 function inGroup(k, members) {
   return members.some((m) => (m.endsWith("*") ? k.startsWith(m.slice(0, -1)) : k === m));
 }
 
-// svgLayered draws every box in its layer's column, with an arrow from each
-// upstream box to the node and from the node to each downstream box.
-function svgLayered(node, up, down, changed) {
-  const cap = 60;
-  const all = [...new Set([...up, node, ...down])].slice(0, cap);
-  const cols = LAYERS.map(() => []);
-  for (const k of all) cols[layerOf(k)].push(k);
+function svgFlow(node, nodes, edges, up, down, changed, edgeChanges) {
+  const bw = 190, bh = 28, gapX = 90, gapY = 12, pad = 20, head = 26;
+  const rank = new Map([[node, 0]]);
+  const neighbors = (k, upstream) => edges
+    .filter((e) => (upstream ? e.to : e.from) === k)
+    .map((e) => upstream ? e.from : e.to);
+  for (const upstream of [true, false]) {
+    let level = [node];
+    for (let d = 1; level.length && d <= nodes.length; d++) {
+      const next = [];
+      for (const k of level) {
+        for (const v of neighbors(k, upstream)) {
+          if (!rank.has(v)) {
+            rank.set(v, upstream ? -d : d);
+            next.push(v);
+          }
+        }
+      }
+      level = next;
+    }
+  }
+  const upstream = new Set(up);
+  for (const k of nodes) if (!rank.has(k)) rank.set(k, upstream.has(k) ? -1 : 1);
+  const min = Math.min(...rank.values()), max = Math.max(...rank.values());
+  const cols = Array.from({ length: max - min + 1 }, () => []);
+  for (const k of nodes) cols[rank.get(k) - min].push(k);
   for (const c of cols) c.sort();
-  const bw = 170, bh = 26, gapX = 30, gapY = 8, pad = 20, head = 22;
   const maxRows = Math.max(...cols.map((c) => c.length), 1);
-  const w = LAYERS.length * bw + (LAYERS.length - 1) * gapX + 2 * pad;
+  const w = cols.length * bw + (cols.length - 1) * gapX + 2 * pad;
   const h = head + maxRows * (bh + gapY) + pad;
-  const pos = {};
-  cols.forEach((c, ci) => c.forEach((k, i) => (pos[k] = { x: pad + ci * (bw + gapX), y: head + i * (bh + gapY) })));
-  const Y = (k) => pos[k].y + bh / 2;
-  const line = (a, b) => {
-    const x1 = pos[a].x + bw, y1 = Y(a), x2 = pos[b].x, y2 = Y(b);
-    if (x2 <= x1) return "";
-    return `<line class="arrow" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#ah)"/>`;
-  };
-  let g = `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="layered lineage">`;
+  const pos = new Map();
+  cols.forEach((c, ci) => c.forEach((k, i) => pos.set(k, { x: pad + ci * (bw + gapX), y: head + i * (bh + gapY) })));
+  let g = `<svg viewBox="0 0 ${w} ${h}" width="${w}" role="img" aria-label="directed lineage of ${esc(node)}">`;
   g += `<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker></defs>`;
-  LAYERS.forEach((l, i) => (g += `<text class="lbl" x="${pad + i * (bw + gapX)}" y="14">${esc(l)}</text>`));
-  for (const u of up) if (pos[u]) g += line(u, node);
-  for (const d of down) if (pos[d]) g += line(node, d);
-  for (const k of all) {
-    const p = pos[k];
+  cols.forEach((_, i) => {
+    const d = i + min;
+    g += `<text class="lbl" x="${pad + i * (bw + gapX)}" y="15">${d < 0 ? "Upstream " + -d : d > 0 ? "Downstream " + d : "Selected"}</text>`;
+  });
+  for (const e of edges) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) continue;
+    const forward = b.x > a.x, same = b.x === a.x;
+    const x1 = a.x + (forward || same ? bw : 0), x2 = b.x + (forward ? 0 : bw);
+    const y1 = a.y + bh / 2, y2 = b.y + bh / 2;
+    const bend = same ? x1 + gapX / 2 : (x1 + x2) / 2;
+    const path = e.from === e.to
+      ? `M${x1} ${y1} C${bend} ${y1 - bh}, ${bend} ${y1 + bh}, ${x2} ${y2}`
+      : `M${x1} ${y1} C${bend} ${y1}, ${bend} ${y2}, ${x2} ${y2}`;
+    const cls = edgeChanges && edgeChanges.get(JSON.stringify([e.from, e.to])) || "";
+    g += `<path class="arrow ${cls}" d="${path}" marker-end="url(#ah)"><title>${esc(e.from)} → ${esc(e.to)}</title></path>`;
+  }
+  for (const k of nodes) {
+    const p = pos.get(k);
     const cls = changed && changed.get(k) ? changed.get(k) : "";
-    g += `<g class="n ${cls}"><rect class="box" x="${p.x}" y="${p.y}" width="${bw}" height="${bh}" rx="5"/><text x="${p.x + 8}" y="${p.y + 17}">${esc(k.length > 26 ? k.slice(0, 25) + "…" : k)}</text></g>`;
+    g += `<g class="n ${cls}"><title>${esc(k)}</title><rect class="box" x="${p.x}" y="${p.y}" width="${bw}" height="${bh}" rx="5"/><text x="${p.x + 8}" y="${p.y + 18}">${esc(k.length > 29 ? k.slice(0, 28) + "…" : k)}</text></g>`;
   }
   return g + "</svg>";
 }
@@ -331,39 +405,6 @@ async function loadGroups() {
   } catch (e) {
     /* no groups yet: the lens stays empty */
   }
-}
-
-// svgMap draws three columns: upstream, the node, downstream. Edges are drawn
-// from every box of a column to every box of the next (the list is transitive).
-function svgMap(node, up, down) {
-  const cap = 8;
-  const U = up.slice(0, cap).reverse();
-  const D = down.slice(0, cap);
-  const cols = [U, [node], D];
-  const bw = 190, bh = 28, gapX = 80, gapY = 10, pad = 12;
-  const rows = Math.max(U.length, 1, D.length);
-  const h = rows * (bh + gapY) - gapY + 2 * pad;
-  const w = cols.length * bw + (cols.length - 1) * gapX + 2 * pad;
-  const X = (i) => pad + i * (bw + gapX);
-  const Y = (i, n) => pad + ((rows - n) * (bh + gapY)) / 2 + i * (bh + gapY);
-  const mid = (arr, i) => Y(i, arr.length) + bh / 2;
-  const label = (k) => (k.length > 28 ? k.slice(0, 27) + "…" : k);
-  let g = `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="lineage of ${esc(node)}">`;
-  g += `<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker></defs>`;
-  for (let ci = 0; ci < 2; ci++) {
-    cols[ci].forEach((_, fi) =>
-      cols[ci + 1].forEach((_, ti) => {
-        g += `<line class="arrow" x1="${X(ci) + bw}" y1="${mid(cols[ci], fi)}" x2="${X(ci + 1)}" y2="${mid(cols[ci + 1], ti)}" marker-end="url(#ah)"/>`;
-      }),
-    );
-  }
-  cols.forEach((arr, ci) =>
-    arr.forEach((k, i) => {
-      const y = Y(i, arr.length);
-      g += `<g><rect class="box" x="${X(ci)}" y="${y}" width="${bw}" height="${bh}" rx="5"/><text x="${X(ci) + 8}" y="${y + 18}">${esc(label(k))}</text></g>`;
-    }),
-  );
-  return g + "</svg>";
 }
 
 $("#etaGo").onclick = async () => {

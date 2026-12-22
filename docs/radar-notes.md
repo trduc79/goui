@@ -29,9 +29,8 @@ the event-file write succeeds. A later successful run emits a `recovered`
 event instead of repeating an already-delivered failed packet.
 
 Focused tests cover packet shape/byte bound/redaction, repeat suppression,
-untrusted Databricks URLs and sink-write acknowledgement. **Remaining:**
-no automatic drive-to-host transport exists yet; the host ingestion endpoint
-is described below.
+untrusted Databricks URLs and sink-write acknowledgement. The sealed disk
+transport is described below; live link latency and byte measurements remain.
 The watch still scans at most ten failed runs per tick, with no production
 latency/byte measurement. Validate all identifiers and the six real failure
 types against sanitized remote fixtures before relying on follow-up coverage.
@@ -53,9 +52,9 @@ an already-delivered failure, torn-tail repair and rejection of corrupt
 complete lines.
 
 This cursor means **written to the helper event file**, not delivered to the
-host. The drive collector, host ingest acknowledgement and cross-device
-deduplication remain open. Deliberate removal of the local log loses this
-cursor; keep the file until transport has independently acknowledged it.
+host. The separate hub-applied acknowledgement is described below. Deliberate
+removal of the local log loses this cursor; keep the file until transport has
+independently acknowledged it.
 
 ## Host packet ingestion (2026-12-22)
 
@@ -73,12 +72,46 @@ kinds are retained for future consumers and counted as ignored, not
 mistaken for triage packets. Fresh alerts use the existing notification
 routing; historical batches do not produce old desktop toasts.
 
-The host can receive and acknowledge a batch, **but no disktalk Radar
-sender/collector handoff invokes this endpoint yet**. A stable source id
-must be assigned by that handoff, and it must retain/retry each sealed
-batch until the hub's `upto` advances; the drive transfer's own ACK means
-only that bytes arrived, not that Radar applied them. The idle-pull fallback
-is also not wired. No production remote-to-host test has been run.
+The host can receive and acknowledge a batch from HTTP or a verified disk
+transfer. The idle-pull fallback is not wired. No production remote-to-host
+test has been run.
+
+## Sealed disk event delivery (2026-12-22)
+
+With `-radar <radar.json> -disk <redirected-share>` on the helper, the watch
+sender reads at most 100 complete records after the last Radar-applied
+sequence and exports them as a sealed disktalk text transfer. Its source is
+the helper's stable key-derived disk namespace. A sender keeps one batch in
+flight and does not advance on the disk byte ACK alone. With
+`goui radar serve -disk-dir <host-share>` on the host (same `GOUI_LINK_KEY`),
+the collector verifies the transfer SHA, reads bounded gzip JSON lines,
+checks the source against the namespace, and feeds the same one-writer
+`IngestBatch` path used by `POST /api/radar/events`. It persists each applied
+transfer and sends the hub's `upto` in the sealed ACK. Failed hub ingestion
+leaves the transfer pending; the collector retries it, including after
+restart. A failed disk transfer can be re-exported, while a helper restart
+may export an overlapping batch; host cursor deduplication handles it.
+`-disk-dir` must have one exclusive collector (do not simultaneously run
+the hub disk collector on that share). No foreground typing is added.
+
+Tests cover invalid and retried batches, full helper-to-hub sealed transfer,
+disk-received-before-hub-applied acknowledgement, and collector restart.
+**Remaining:** production drive/locked-session acceptance, explicit source
+and transfer retention/compaction policy, large-backlog performance, and
+the approved idle-pull/config-delivery fallback. The helper's event file is
+not yet compacted, so it must be monitored for disk usage. Neither disk ACK
+nor synthetic end-to-end tests prove the morning packet deadline.
+
+## Flow map edge rendering (2026-12-22)
+
+The dashboard Flow view now requests depth-one lineage for displayed nodes
+and draws directed, actual graph edges instead of visually connecting all
+transitively reachable nodes. It places nodes by graph distance, highlights
+A/B node and edge differences, caps the visible graph at 60 nodes, and ignores
+stale asynchronous responses after a selection change. The graph scrolls
+horizontally when needed. This is a bounded R5 visual improvement, not the
+complete report/column/pipeline ancestry experience; edge-kind metadata and
+the other dashboard workflows remain open.
 
 ## Reviewed helper classifier rules (2026-12-22)
 

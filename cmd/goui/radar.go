@@ -20,6 +20,7 @@ import (
 
 	"goui/internal/notify"
 	"goui/internal/radar"
+	"goui/internal/rdpbridge"
 	"goui/internal/shellx"
 )
 
@@ -39,6 +40,8 @@ func cmdRadar(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:8788", "listen address (localhost only)")
 	dir := fs.String("dir", "", "the Radar folder (default: %LOCALAPPDATA%\\goui\\radar)")
 	token := fs.String("token", "", "API token (default: random, printed at start)")
+	diskDir := fs.String("disk-dir", "", "receive sealed Radar events from this redirected drive (exclusive collector; requires GOUI_LINK_KEY)")
+	diskRecv := fs.String("disk-recv", "", "collector receive journal (default: host disk receive folder)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -71,6 +74,17 @@ func cmdRadar(args []string) error {
 	}
 	api.SetNotifier(notify.Toast{})
 	defer api.Close()
+	if *diskDir != "" {
+		key, err := linkKey()
+		if err != nil {
+			return err
+		}
+		collector, err := startRadarCollector(key, *diskDir, *diskRecv, api)
+		if err != nil {
+			return err
+		}
+		defer collector.Close()
+	}
 	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute}
@@ -103,6 +117,27 @@ func runRadarWatch(ctx context.Context, s *shellx.Service, radarJSON, eventsPath
 		return err
 	}
 	defer rw.Close()
+	if diskHelper != nil {
+		sender := &radarDiskSender{helper: diskHelper, watch: rw}
+		sendCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for {
+				if err := sender.Step(); err != nil {
+					rdpbridge.Logf("radar disk: %s", shellx.Redact(err.Error()))
+				}
+				select {
+				case <-sendCtx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	return rw.Loop(ctx, tick, control)
 }
 

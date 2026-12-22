@@ -26,11 +26,14 @@
   .issues .mark.bad { background:var(--bad); }
   svg .box { fill:var(--card); stroke:var(--line); }
   svg .arrow { stroke:var(--muted); fill:none; color:var(--muted); }
+  svg .arrow.new { stroke:var(--ok); color:var(--ok); stroke-width:2; }
+  svg .arrow.gone { stroke:var(--bad); color:var(--bad); stroke-dasharray:4 3; opacity:.7; }
   svg text { fill:var(--fg); font-size:12px; font-family:inherit; }
   svg .lbl { fill:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
   svg .n.new rect { stroke:var(--ok); stroke-width:2; }
   svg .n.gone { opacity:.45; }
   svg .n.gone text { text-decoration:line-through; }
+  #mapOut { overflow-x:auto; }
   .card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--muted); border-radius:8px; padding:10px 14px; margin-bottom:10px; }
   .card.open, .card.acknowledged { border-left-color:var(--warn); }
   .card.resolved { border-left-color:var(--ok); }

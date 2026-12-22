@@ -76,6 +76,11 @@ func (r *RadarWatch) Paused() bool { return r.Runner.Watch.Paused() }
 // Close closes the event log.
 func (r *RadarWatch) Close() error { return r.sink.Close() }
 
+// Pending returns events not yet acknowledged by the Radar hub.
+func (r *RadarWatch) Pending(after int64, limit int) ([]radar.Event, error) {
+	return r.sink.Pending(after, limit)
+}
+
 // RadarControl is what the host can do to a running watch.
 type RadarControl int
 

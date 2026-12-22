@@ -108,10 +108,10 @@ type Config struct {
 	QueueExec func(ctx context.Context, op uint8, arg string) ([]byte, error)
 	// Install replaces a target (goui, plugin:<name>) with a verified upload and
 	// says what it did. Nil: installing is refused.
-	Install func(target, path string) (string, error)
-	Retry       []time.Duration
-	FlushEvery  int // see CutterConfig
-	Streams     int // chunks written at once (1; at most 8)
+	Install    func(target, path string) (string, error)
+	Retry      []time.Duration
+	FlushEvery int // see CutterConfig
+	Streams    int // chunks written at once (1; at most 8)
 	// Yield reports that something more urgent than the transfer is running (a
 	// screen request): no new chunk starts, and no new block is written, while it
 	// is true and for YieldHold after (2 s). Nil means never yield.
@@ -211,6 +211,7 @@ type Helper struct {
 	hostFree  int64 // from the ack, -1 unknown
 	lastAck   time.Time
 	ackEpoch  string
+	radarAck  map[string]int64
 	ackAt     time.Time // when the ack file was last read
 	kick      chan struct{}
 	stop      chan struct{}
@@ -238,7 +239,8 @@ func NewHelper(cfg Config) (*Helper, error) {
 	}
 	cfg.Drive.Streams = cfg.Streams
 	h := &Helper{cfg: cfg, drive: NewDrive(cfg.FS, cfg.Drive), xfers: map[string]*Transfer{}, hostFree: -1,
-		kick: make(chan struct{}, 1), stop: make(chan struct{}), busy: make([]bool, cfg.Streams)}
+		radarAck: map[string]int64{},
+		kick:     make(chan struct{}, 1), stop: make(chan struct{}), busy: make([]bool, cfg.Streams)}
 	if cfg.Yield != nil {
 		h.drive.Gate = h.gate
 	}
@@ -257,6 +259,9 @@ func NewHelper(cfg Config) (*Helper, error) {
 
 // Drive is the helper's drive gate (for status and tests).
 func (h *Helper) Drive() *Drive { return h.drive }
+
+// Namespace is the stable, key-derived identity of this helper on the disk path.
+func (h *Helper) Namespace() string { return h.cfg.Namespace }
 
 func (h *Helper) stageRoot() string          { return join(h.cfg.StateDir, "disk", "stage") }
 func (h *Helper) xferDir() string            { return join(h.cfg.StateDir, "disk", "xfer") }
@@ -1095,6 +1100,15 @@ type ackFile struct {
 	T     string             `json:"t"`
 	Free  int64              `json:"free"`
 	X     map[string]ackXfer `json:"x"`
+	Radar map[string]int64   `json:"radar,omitempty"`
+}
+
+// RadarAck returns the hub-applied sequence, not the disk transfer position.
+func (h *Helper) RadarAck(source string) int64 {
+	h.readAck()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.radarAck[source]
 }
 
 type ackXfer struct {
@@ -1134,6 +1148,11 @@ func (h *Helper) applyAck(a ackFile) {
 	defer h.mu.Unlock()
 	now := h.cfg.Now()
 	h.hostFree, h.lastAck, h.ackEpoch = a.Free, now, a.Epoch
+	for source, upto := range a.Radar {
+		if upto > h.radarAck[source] {
+			h.radarAck[source] = upto
+		}
+	}
 	for xs, ax := range a.X {
 		t := h.xfers[xs]
 		if t == nil || t.State == XCancel || t.State == XExpired {

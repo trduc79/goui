@@ -116,14 +116,14 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   snowflake/feed execution, stability and completeness semantics need work;
   `RunProbes` currently skips an unavailable prober. Obtain approvals before
   network or production-count probes.
-- [~] The host now validates and acknowledges bounded batches at
-  `/api/radar/events`, with a durable per-source cursor, packet-to-incident
-  mapping and recovery handling. Still connect remote `events.jsonl` over a
-  sealed disktalk Radar stream to that endpoint, retaining and retrying
-  transfers until **Radar** (not only the disk collector) acknowledges the
-  sequence. Implement the approved idle-pull fallback and config delivery
-  if needed. The helper sequence and delivered-to-file cursor survive
-  restarts; the automatic handoff and partial-delivery retry do not yet exist.
+- [~] The host validates bounded event batches, persists a per-source cursor,
+  maps packets to incidents, and now ingests verified sealed disktalk Radar
+  transfers with a separate hub-applied `upto` ACK. The helper sends batches
+  from `events.jsonl` without advancing on the disk byte ACK; failed hub
+  ingestion retries after collector restart. See `radar-notes.md` for the
+  invocation and tests. Still implement approved idle-pull/config delivery,
+  bounded event-file retention, large-backlog and offline-drive acceptance,
+  and real remote-to-host verification.
 - [ ] Evaluate commitments every minute even **without a new failure**;
   merge dependency symptoms, recovery and recurring incidents, report impact,
   heartbeat-blind/missed/at-risk/landed alerts, quiet hours/holiday routing,
@@ -134,8 +134,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 ### 5. Finish user-facing workflows (R5/R6)
 
-- [ ] Replace the dashboard's simplified transitive-node SVG with actual
-  edge-aware flow, pipeline ancestry/lens, model tables, badges and interactive
+- [~] The Flow SVG now draws directed edges from depth-one lineage rather than
+  inferred transitive links, with A/B changes and stale-request protection.
+  Complete pipeline ancestry/lens, model tables, badges and interactive
   column trace. Finish per-group filters across pages, run/update Timeline,
   Explorer/History, commitment editor/suggestions/on-time rates, alert bell and
   historical issue/alert strip; validate accessibility and five working-day

@@ -2,6 +2,7 @@ package radar
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -66,6 +67,14 @@ func LoadEventIngest(st *Store) (*EventIngest, error) {
 
 var radarSource = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+var ErrInvalidEventBatch = errors.New("invalid Radar event batch")
+
+type EventReceipt struct {
+	Upto     int64 `json:"upto"`
+	Accepted int   `json:"accepted"`
+	Ignored  int   `json:"ignored"`
+}
+
 func validWatchEvent(e WatchEvent) (watchPacket, error) {
 	if e.Seq <= 0 || e.At.IsZero() || len(e.Ref) > 128 || len(e.Line) > 1300 {
 		return watchPacket{}, fmt.Errorf("event %d: invalid sequence, time or size", e.Seq)
@@ -111,37 +120,48 @@ func (a *API) ingestEvents(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	if !radarSource.MatchString(body.Source) || len(body.Events) == 0 || len(body.Events) > 100 {
-		fail(w, http.StatusBadRequest, "source must be a stable short id and events must contain 1..100 records")
+	receipt, err := a.IngestBatch(body.Source, body.Events)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, ErrInvalidEventBatch) {
+			code = http.StatusBadRequest
+		}
+		fail(w, code, "%v", err)
 		return
 	}
-	packets := make([]watchPacket, len(body.Events))
+	writeJSON(w, http.StatusOK, receipt)
+}
+
+// IngestBatch is shared by the token-guarded API and verified disk transfers.
+// Each accepted sequence is durable before it can be acknowledged to a sender.
+func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, error) {
+	if !radarSource.MatchString(source) || len(events) == 0 || len(events) > 100 {
+		return EventReceipt{}, fmt.Errorf("%w: source must be a stable short id and events must contain 1..100 records", ErrInvalidEventBatch)
+	}
+	packets := make([]watchPacket, len(events))
 	var previous int64
-	for i, e := range body.Events {
+	for i, e := range events {
 		if e.Seq <= previous {
-			fail(w, http.StatusBadRequest, "event sequence must increase within the batch")
-			return
+			return EventReceipt{}, fmt.Errorf("%w: event sequence must increase within the batch", ErrInvalidEventBatch)
 		}
 		p, err := validWatchEvent(e)
 		if err != nil {
-			fail(w, http.StatusBadRequest, "%v", err)
-			return
+			return EventReceipt{}, fmt.Errorf("%w: %v", ErrInvalidEventBatch, err)
 		}
 		packets[i], previous = p, e.Seq
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	accepted, ignored := 0, 0
-	for i, e := range body.Events {
-		if e.Seq <= a.ingest.cursors[body.Source] {
+	for i, e := range events {
+		if e.Seq <= a.ingest.cursors[source] {
 			continue
 		}
 		if _, err := a.store.Append("radar-events", e.At, struct {
 			Source string `json:"source"`
 			WatchEvent
-		}{body.Source, e}); err != nil {
-			fail(w, http.StatusInternalServerError, "saving event %d: %v", e.Seq, err)
-			return
+		}{source, e}); err != nil {
+			return EventReceipt{}, fmt.Errorf("saving event %d: %w", e.Seq, err)
 		}
 		state := ""
 		run := ""
@@ -153,23 +173,20 @@ func (a *API) ingestEvents(w http.ResponseWriter, r *http.Request) {
 			run, state = p.Run, p.State
 			notification, err = a.applyWatchPacket(p, e.At)
 			if err != nil {
-				fail(w, http.StatusInternalServerError, "applying packet %d: %v", e.Seq, err)
-				return
+				return EventReceipt{}, fmt.Errorf("applying packet %d: %w", e.Seq, err)
 			}
 		case "recovered":
 			run, state = e.Ref, "recovered"
 			if err := a.recoverRun(run, e.At); err != nil {
-				fail(w, http.StatusInternalServerError, "recovering run %d: %v", e.Seq, err)
-				return
+				return EventReceipt{}, fmt.Errorf("recovering run %d: %w", e.Seq, err)
 			}
 		default:
 			ignored++ // preserved in radar-events for later consumers
 		}
-		if _, err := a.store.Append("radar-ingest", e.At, ingestCursor{body.Source, e.Seq, run, state}); err != nil {
-			fail(w, http.StatusInternalServerError, "acknowledging event %d: %v", e.Seq, err)
-			return
+		if _, err := a.store.Append("radar-ingest", e.At, ingestCursor{source, e.Seq, run, state}); err != nil {
+			return EventReceipt{}, fmt.Errorf("acknowledging event %d: %w", e.Seq, err)
 		}
-		a.ingest.cursors[body.Source] = e.Seq
+		a.ingest.cursors[source] = e.Seq
 		if run != "" {
 			a.ingest.runs[run] = state
 		}
@@ -178,7 +195,7 @@ func (a *API) ingestEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		accepted++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"upto": a.ingest.cursors[body.Source], "accepted": accepted, "ignored": ignored})
+	return EventReceipt{Upto: a.ingest.cursors[source], Accepted: accepted, Ignored: ignored}, nil
 }
 
 type watchNotification struct {

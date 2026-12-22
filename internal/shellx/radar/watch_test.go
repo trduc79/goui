@@ -189,3 +189,36 @@ func TestFileSink(t *testing.T) {
 		t.Errorf("second line = %+v, %v", e, err)
 	}
 }
+
+func TestFileSinkPendingRespectsHubCursorAndBatchLimit(t *testing.T) {
+	sink, err := NewFileSink(filepath.Join(t.TempDir(), "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	for i := int64(1); i <= 4; i++ {
+		if err := sink.Write(Event{Seq: i, Kind: "run", Ref: "run"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		after int64
+		want  []int64
+	}{{0, []int64{1, 2}}, {2, []int64{3, 4}}, {4, nil}} {
+		batch, err := sink.Pending(tc.after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch) != len(tc.want) {
+			t.Fatalf("after %d: %+v", tc.after, batch)
+		}
+		for i, event := range batch {
+			if event.Seq != tc.want[i] {
+				t.Fatalf("after %d: %+v", tc.after, batch)
+			}
+		}
+	}
+	if _, err := sink.Pending(0, 101); err == nil {
+		t.Fatal("oversized batch was accepted")
+	}
+}

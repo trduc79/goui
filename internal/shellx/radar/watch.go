@@ -149,6 +149,44 @@ func (s *FileSink) Replay(accept func(Event) error) (int64, error) {
 	return last, nil
 }
 
+// Pending returns at most limit complete events after the hub-applied
+// sequence. The same lock as Write keeps the reader away from a partial line.
+func (s *FileSink) Pending(after int64, limit int) ([]Event, error) {
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("events.jsonl: batch limit must be 1..100")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReaderSize(s.f, 64<<10)
+	var out []Event
+	var offset, previous int64
+	for len(out) < limit {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("events.jsonl at byte %d: %w", offset, err)
+		}
+		var event Event
+		if err := json.Unmarshal(line, &event); err != nil {
+			return nil, fmt.Errorf("events.jsonl at byte %d: %w", offset, err)
+		}
+		if event.Seq <= previous {
+			return nil, fmt.Errorf("events.jsonl at byte %d: sequence %d follows %d", offset, event.Seq, previous)
+		}
+		previous = event.Seq
+		offset += int64(len(line))
+		if event.Seq > after {
+			out = append(out, event)
+		}
+	}
+	return out, nil
+}
+
 // Write appends one event line and flushes it.
 func (s *FileSink) Write(e Event) error {
 	b, err := json.Marshal(e)
