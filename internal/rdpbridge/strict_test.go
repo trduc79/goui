@@ -25,6 +25,21 @@ func TestStrictEnterAction(t *testing.T) {
 	}
 }
 
+func TestPostedPolicy(t *testing.T) {
+	if !postedFirstPieceGate(0, true) {
+		t.Error("posted mode must gate the first piece")
+	}
+	if postedFirstPieceGate(1, true) || postedFirstPieceGate(0, false) {
+		t.Error("only the first posted piece needs the extra gate")
+	}
+	if retryWaitsForFocus(true) {
+		t.Error("posted mode must not fall back to the foreground click")
+	}
+	if !retryWaitsForFocus(false) {
+		t.Error("foreground mode keeps its focus wait")
+	}
+}
+
 func TestInputModeName(t *testing.T) {
 	if got := inputModeName(true); got != "background" {
 		t.Fatalf("posted mode label = %q", got)

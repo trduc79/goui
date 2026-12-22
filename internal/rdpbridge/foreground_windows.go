@@ -214,7 +214,7 @@ func (f *ForegroundTyper) typeChunks(ctx context.Context, s string) (bool, error
 				return false, nil
 			}
 		}
-		if i == 0 && PostedInput() {
+		if postedFirstPieceGate(i, PostedInput()) {
 			// Never post the leading Enter blind: require a fresh black
 			// sighting before the first piece too.
 			w0 := time.Now()
@@ -613,7 +613,7 @@ func (f *ForegroundTyper) typeLine(ctx context.Context, line string) error {
 		}
 		Stats.Inc("type.retypes", 1)
 		Logf("host: the billboard lost focus while typing; ending the partial line and typing it again")
-		if PostedInput() {
+		if !retryWaitsForFocus(PostedInput()) {
 			// Never fall back to the real click (and the real mouse) in
 			// background mode: let the link retry the frame instead.
 			return ErrBillboardNotFocused
