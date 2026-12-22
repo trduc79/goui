@@ -365,11 +365,24 @@ func TestProcessTreeIsKilled(t *testing.T) {
 			`(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '-n 60 127.0.0.1' } | Measure-Object).Count`).Output()
 		return strings.TrimSpace(string(out))
 	}
-	// Prove the child exists while the script runs, so "0 left" below means something.
+	// Prove the child exists while the script runs, so "0 left" below means
+	// something. Poll instead of checking once: a slow machine may need a while
+	// to start the child.
 	alive := make(chan string, 1)
 	go func() {
-		time.Sleep(2500 * time.Millisecond)
-		alive <- countPings()
+		deadline := time.Now().Add(3500 * time.Millisecond)
+		for {
+			n := countPings()
+			if n != "0" && n != "" {
+				alive <- n
+				return
+			}
+			if time.Now().After(deadline) {
+				alive <- n
+				return
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
 	}()
 	t0 := time.Now()
 	// The child is a ping with a recognisable arguments list, started from the script.
