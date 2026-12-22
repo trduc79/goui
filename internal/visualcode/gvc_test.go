@@ -205,3 +205,59 @@ func flipModule(img *image.Gray, p Params, r, c int) {
 		}
 	}
 }
+
+func TestParseResistance(t *testing.T) {
+	for in, want := range map[string]Resistance{"": ResistanceLow, "low": ResistanceLow, "MEDIUM": ResistanceMedium, "3": ResistanceHigh, "high": ResistanceHigh} {
+		got, err := ParseResistance(in)
+		if err != nil || got != want {
+			t.Errorf("ParseResistance(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := ParseResistance("extreme"); err == nil {
+		t.Error("ParseResistance(extreme) accepted")
+	}
+}
+
+func TestResistanceCapacity(t *testing.T) {
+	low, med, high := Default(), Default(), Default()
+	med.Resistance = ResistanceMedium
+	high.Resistance = ResistanceHigh
+	if !(low.CapacityBytes() > med.CapacityBytes() && med.CapacityBytes() > high.CapacityBytes()) {
+		t.Fatalf("capacities low=%d medium=%d high=%d", low.CapacityBytes(), med.CapacityBytes(), high.CapacityBytes())
+	}
+}
+
+// occlude blacks out the top-left corner of the code's interior, like a mouse
+// cursor or a small window over the board.
+func occlude(img *image.Gray, p Params) {
+	x0 := (p.Quiet + 1) * p.Module
+	y0 := (p.Quiet + 1) * p.Module
+	w := (p.N / 3) * p.Module
+	for y := y0; y < y0+w; y++ {
+		for x := x0; x < x0+w; x++ {
+			img.SetGray(x, y, color.Gray{Y: 0x00})
+		}
+	}
+}
+
+func TestResistanceSurvivesOcclusion(t *testing.T) {
+	payload := []byte("hello resistance")
+	h := Header{Ver: 1, Seq: 3, Chunk: 1, Total: 2}
+	for _, res := range []Resistance{ResistanceLow, ResistanceMedium, ResistanceHigh} {
+		p := Default()
+		p.Resistance = res
+		img, err := p.Encode(h, payload)
+		if err != nil {
+			t.Fatalf("%v: %v", res, err)
+		}
+		occlude(img, p)
+		gotH, got, err := p.Decode(img)
+		if res == ResistanceLow {
+			t.Logf("low with the occlusion: err=%v", err) // may or may not decode
+			continue
+		}
+		if err != nil || string(got) != string(payload) || gotH.Seq != h.Seq {
+			t.Errorf("%v: decode = %q %+v, %v", res, got, gotH, err)
+		}
+	}
+}

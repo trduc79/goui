@@ -137,10 +137,10 @@ func NewHelperTransport(scr ScreenWriter, lines LineReader, o OpticalOptions) Tr
 }
 
 type helperOptical struct {
-	scr     ScreenWriter
-	lines   LineReader
-	opt     OpticalOptions
-	counter uint16 // GVC render counter; only the Link's serialized writer touches it
+	scr        ScreenWriter
+	lines      LineReader
+	opt        OpticalOptions
+	counter    uint16 // GVC render counter; only the Link's serialized writer touches it
 	lastRender time.Time
 }
 
@@ -209,10 +209,11 @@ func blankBillboard() *image.Gray {
 // grid with the given module size and quiet zone, in pixels and modules. Both
 // ends must use the same values. The grid size itself is fixed, because the
 // payload capacity and the protocol depend on it.
-func CodeParams(module, quiet int) (visualcode.Params, error) {
+func CodeParams(module, quiet int, resistance visualcode.Resistance) (visualcode.Params, error) {
 	p := visualcode.Default()
 	p.Module = module
 	p.Quiet = quiet
+	p.Resistance = resistance
 	if module < 3 {
 		return p, fmt.Errorf("rdpbridge: code module must be at least 3 px, got %d", module)
 	}
