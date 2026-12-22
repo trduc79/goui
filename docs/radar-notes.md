@@ -131,6 +131,35 @@ silently losing lineage. This does not yet include all SQL/Databricks harvest
 paths, incremental versions, column lineage, run/update history or the three
 owner-reviewed pilot reports.
 
+## Watched run timing (2026-12-22)
+
+The ADF and Databricks watch jobs now emit bounded structured run records
+with stable run ID, source node, start, duration-derived end and normalized
+status. Unknown statuses or malformed timestamps fail explicitly. The hub
+validates those records, appends them to the run history before acknowledging
+the helper sequence, and the timing model loads them for duration statistics
+and ETA. Older compact `run` events remain retained but do not masquerade
+as timing evidence. Tests cover a persisted successful run and its 90-second
+median, malformed IDs and helper serialization. Source-specific completion
+timestamps and live ETA accuracy still need real acceptance.
+
+## Dataset updates and local commitments (2026-12-22)
+
+The hub validates watched `update` records with dataset, event and observation
+times, period, provenance and precision, persists them before acknowledging the
+source sequence, and replays them into dataset state. The opt-in
+`goui radar serve -evaluate -zone <IANA time zone>` evaluates commitments at
+startup and every minute using locally ingested update evidence, without
+starting remote reads or sending notifications. It persists missed and critical
+at-risk transitions, and one landed transition after a previously raised
+miss/at-risk, keyed by commitment, period and kind to suppress repeats across
+ticks and restarts. A dataset with no update evidence does not produce a
+confirmed miss. Tests cover no-evidence behavior, deduplication, late arrival
+and local-zone due/grace boundaries. This does not establish that the source
+was actually observed on time: production probe configuration, evidence
+quality, watch integration, owner-approved routing and observed-day acceptance
+remain open.
+
 ## MCP incident context (2026-12-22)
 
 The read-only `radar_incident` tool now retrieves a current incident with

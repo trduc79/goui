@@ -172,7 +172,9 @@ func TestRadarJobsAdapter(t *testing.T) {
 		t.Errorf("map = %+v, %v", res, err)
 	}
 	res, err = j.Run(context.Background(), radar.JobDbx)
-	if err != nil || len(res) != 1 || res[0].Kind != "run" || !strings.Contains(res[0].Line, "FAILED") {
+	if err != nil || len(res) != 1 || res[0].Kind != "run" ||
+		!strings.Contains(res[0].Line, `"status":"Failed"`) ||
+		!strings.Contains(res[0].Line, `"node":"dbx:prod/job:j1"`) {
 		t.Errorf("dbx = %+v, %v", res, err)
 	}
 	if _, err := j.Run(context.Background(), "nope"); err == nil {
@@ -197,5 +199,28 @@ func TestRadarMapEventCarriesIngestibleBoundedRow(t *testing.T) {
 	if _, err := mapJobResult("adf", []string{"node", "name"},
 		[]any{"adf:f1/pl:Load", strings.Repeat("x", 1400)}); err == nil {
 		t.Fatal("oversized map event was silently truncated")
+	}
+}
+
+func TestRadarRunEventCarriesTiming(t *testing.T) {
+	event, err := runJobResult("adf:f1/pl:Load", "run-1", "Succeeded",
+		"2026-12-21T05:00:00Z", int64(90))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		ID     string `json:"id"`
+		Node   string `json:"node"`
+		End    string `json:"end"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(event.Line), &body); err != nil ||
+		event.Ref != "run-1" || body.ID != "run-1" ||
+		body.End != "2026-12-21T05:01:30Z" || body.Status != "Succeeded" {
+		t.Fatalf("run event = %+v, %v", event, err)
+	}
+	if _, err := runJobResult("adf:f1/pl:Load", "run-2", "Unknown",
+		"2026-12-21T05:00:00Z", 5); err == nil {
+		t.Fatal("unknown run status was invented")
 	}
 }

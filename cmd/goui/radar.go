@@ -42,8 +42,21 @@ func cmdRadar(args []string) error {
 	token := fs.String("token", "", "API token (default: random, printed at start)")
 	diskDir := fs.String("disk-dir", "", "receive sealed Radar events from this redirected drive (exclusive collector; requires GOUI_LINK_KEY)")
 	diskRecv := fs.String("disk-recv", "", "collector receive journal (default: host disk receive folder)")
+	evaluate := fs.Bool("evaluate", false, "evaluate local Radar commitments every minute without remote reads or notifications")
+	zone := fs.String("zone", "", "IANA business time zone for -evaluate (required when enabled)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	var loc *time.Location
+	if *evaluate {
+		if *zone == "" {
+			return errors.New("radar: -evaluate requires -zone <business IANA time zone>")
+		}
+		var err error
+		loc, err = time.LoadLocation(*zone)
+		if err != nil {
+			return fmt.Errorf("radar: business time zone: %w", err)
+		}
 	}
 	if *dir == "" {
 		base, err := os.UserCacheDir()
@@ -84,6 +97,33 @@ func cmdRadar(args []string) error {
 			return err
 		}
 		defer collector.Close()
+	}
+	if *evaluate {
+		done := make(chan struct{})
+		stopped := make(chan struct{})
+		defer func() {
+			close(done)
+			<-stopped
+		}()
+		go func() {
+			defer close(stopped)
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			run := func(at time.Time) {
+				if _, err := api.EvaluateCommitments(at, loc); err != nil {
+					fmt.Fprintln(os.Stderr, "radar: evaluating commitments:", err)
+				}
+			}
+			run(time.Now())
+			for {
+				select {
+				case <-done:
+					return
+				case at := <-tick.C:
+					run(at)
+				}
+			}
+		}()
 	}
 	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,

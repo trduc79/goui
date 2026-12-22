@@ -3,6 +3,7 @@ package radar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -100,6 +101,21 @@ func TestWatchEventIngestAcknowledgesAndRecoversAfterRestart(t *testing.T) {
 	if code, body := post("remote-a", "tok", WatchEvent{Seq: 12, At: at, Kind: "run", Ref: "run-3"}); code != 200 || !strings.Contains(body, `"ignored":1`) {
 		t.Fatalf("unhandled run event = %d %s", code, body)
 	}
+	runLine, err := json.Marshal(Run{ID: "run-4", Node: "adf:f1/pl:Load",
+		Start: at, End: at.Add(90 * time.Second), Status: "Succeeded"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := post("remote-a", "tok", WatchEvent{Seq: 13, At: at, Kind: "run", Ref: "run-4", Line: string(runLine)}); code != 200 || !strings.Contains(body, `"upto":13`) {
+		t.Fatalf("structured run event = %d %s", code, body)
+	}
+	sess, err = api.session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats := sess.Timing.Stats("adf:f1/pl:Load"); stats.N != 1 || stats.P50 != 90 {
+		t.Fatalf("run history not persisted: %+v", stats)
+	}
 }
 
 func TestWatchEventIngestRejectsInvalidBatchBeforeWriting(t *testing.T) {
@@ -128,5 +144,47 @@ func TestWatchEventIngestRejectsInvalidBatchBeforeWriting(t *testing.T) {
 	api.Handler().ServeHTTP(res, req)
 	if res.Code != http.StatusBadRequest || api.ingest.cursors["remote-a"] != 0 {
 		t.Fatalf("invalid map advanced cursor: %d %s", res.Code, res.Body.String())
+	}
+	body, _ = json.Marshal(map[string]any{"source": "remote-a", "events": []WatchEvent{{
+		Seq: 1, At: time.Now(), Kind: "run", Ref: "run-1",
+		Line: `{"id":"run-2","node":"adf:f1/pl:Load","start":"2026-12-21T05:00:00Z","status":"Succeeded"}`,
+	}}})
+	req = httptest.NewRequest("POST", "/api/radar/events", bytes.NewReader(body))
+	req.Header.Set("X-Radar-Token", "tok")
+	res = httptest.NewRecorder()
+	api.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest || api.ingest.cursors["remote-a"] != 0 {
+		t.Fatalf("mismatched run advanced cursor: %d %s", res.Code, res.Body.String())
+	}
+}
+
+func TestWatchDatasetUpdatePersistsOnlyValidatedEvidence(t *testing.T) {
+	api, err := NewAPI(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	at := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	update := Event{DS: "sql:dw/orders", T: at.Add(-time.Minute), Seen: at,
+		Period: "2026-12-21", Kind: EvUpdate, How: "probe.fs", Prec: "m", N: 100}
+	line, err := json.Marshal(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := WatchEvent{Seq: 1, At: at, Kind: "update", Ref: "sql:dw/other", Line: string(line)}
+	if _, err := api.IngestBatch("remote-a", []WatchEvent{invalid}); !errors.Is(err, ErrInvalidEventBatch) {
+		t.Fatalf("mismatched update accepted: %v", err)
+	}
+	valid := WatchEvent{Seq: 1, At: at, Kind: "update", Ref: update.DS, Line: string(line)}
+	if receipt, err := api.IngestBatch("remote-a", []WatchEvent{valid}); err != nil || receipt.Upto != 1 {
+		t.Fatalf("update ingest = %+v, %v", receipt, err)
+	}
+	sess, err := api.session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := sess.Updates[update.DS]
+	if len(events) != 1 || events[0].Period != update.Period || events[0].How != update.How || events[0].N != 100 {
+		t.Fatalf("update evidence = %+v", events)
 	}
 }

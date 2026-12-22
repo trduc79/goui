@@ -117,7 +117,39 @@ func validWatchEvent(e WatchEvent) (watchPacket, error) {
 				return watchPacket{}, fmt.Errorf("event %d: map node metadata is invalid", e.Seq)
 			}
 		}
-	case "run", "refresh", "late", "failure", "error":
+	case "run":
+		if strings.HasPrefix(e.Line, "{") {
+			var run Run
+			if err := json.Unmarshal([]byte(e.Line), &run); err != nil ||
+				run.ID != e.Ref || run.Node == "" || run.Start.IsZero() ||
+				(!run.End.IsZero() && run.End.Before(run.Start)) {
+				return watchPacket{}, fmt.Errorf("event %d: invalid run record", e.Seq)
+			}
+			switch run.Status {
+			case "Succeeded", "Failed", "Cancelled", "Running":
+			default:
+				return watchPacket{}, fmt.Errorf("event %d: invalid run status", e.Seq)
+			}
+		}
+	case "update":
+		var update Event
+		if err := json.Unmarshal([]byte(e.Line), &update); err != nil ||
+			update.DS != e.Ref || update.DS == "" || update.T.IsZero() ||
+			update.Seen.IsZero() || update.Period == "" || update.How == "" ||
+			update.T.After(update.Seen) || update.Rows < 0 || update.N < 0 {
+			return watchPacket{}, fmt.Errorf("event %d: invalid dataset update", e.Seq)
+		}
+		switch update.kind() {
+		case EvUpdate, EvRestate, EvFail, EvSkip:
+		default:
+			return watchPacket{}, fmt.Errorf("event %d: invalid dataset update kind", e.Seq)
+		}
+		switch update.Prec {
+		case "s", "m", "d":
+		default:
+			return watchPacket{}, fmt.Errorf("event %d: invalid dataset precision", e.Seq)
+		}
+	case "refresh", "late", "failure", "error":
 	default:
 		return watchPacket{}, fmt.Errorf("event %d: unknown kind %q", e.Seq, e.Kind)
 	}
@@ -163,6 +195,8 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 	}
 	packets := make([]watchPacket, len(events))
 	maps := make([]watchMap, len(events))
+	runs := make([]Run, len(events))
+	updates := make([]Event, len(events))
 	var previous int64
 	for i, e := range events {
 		if e.Seq <= previous {
@@ -175,6 +209,16 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 		packets[i], previous = p, e.Seq
 		if e.Kind == "map" {
 			if err := json.Unmarshal([]byte(e.Line), &maps[i]); err != nil {
+				return EventReceipt{}, fmt.Errorf("%w: event %d: %v", ErrInvalidEventBatch, e.Seq, err)
+			}
+		}
+		if e.Kind == "run" && strings.HasPrefix(e.Line, "{") {
+			if err := json.Unmarshal([]byte(e.Line), &runs[i]); err != nil {
+				return EventReceipt{}, fmt.Errorf("%w: event %d: %v", ErrInvalidEventBatch, e.Seq, err)
+			}
+		}
+		if e.Kind == "update" {
+			if err := json.Unmarshal([]byte(e.Line), &updates[i]); err != nil {
 				return EventReceipt{}, fmt.Errorf("%w: event %d: %v", ErrInvalidEventBatch, e.Seq, err)
 			}
 		}
@@ -212,6 +256,16 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 		case "map":
 			if err := a.applyWatchMap(maps[i], e.At); err != nil {
 				return EventReceipt{}, fmt.Errorf("applying map event %d: %w", e.Seq, err)
+			}
+		case "run":
+			if runs[i].ID == "" {
+				ignored++ // older compact helper events
+			} else if _, err := a.store.Append("runs", e.At, runs[i]); err != nil {
+				return EventReceipt{}, fmt.Errorf("saving run event %d: %w", e.Seq, err)
+			}
+		case "update":
+			if _, err := a.store.Append("updates", e.At, updates[i]); err != nil {
+				return EventReceipt{}, fmt.Errorf("saving dataset update %d: %w", e.Seq, err)
 			}
 		default:
 			ignored++ // preserved in radar-events for later consumers

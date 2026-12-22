@@ -92,10 +92,12 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   definitions in `internal/radar/columns.go` and `report.go`) to authorized
   harvest and persistent ingestion; add Snowflake `ACCESS_HISTORY` when
   available. Verify column-to-visual walks with real metadata.
-- [ ] Populate update/run events with period, `t`, `seen`, `how`, `prec`, `n`
-  and probe evidence; implement period inference, agreement/quality checks,
-  restatement and compaction/retention. Connect state/commitment evaluation
-  to those events and versions as of T; prove report freshness, needed-by
+- [~] Structured watched ADF/Databricks runs and validated dataset update
+  events now persist before source acknowledgement. Opt-in local commitment
+  evaluation (`serve -evaluate -zone`) records deduplicated missed, critical
+  at-risk and landed transitions from update evidence without remote reads or
+  notifications. Wire probes to those updates; implement period inference,
+  agreement/quality checks, restatement and compaction/retention. Prove report freshness, needed-by
   propagation, normal/volume/runtime warnings and ETA against the three pilots.
 - [ ] Expose/configure the planned `goui radar config export|import`,
   `map up|down`, `find`, `eta` CLI flows (today `cmd/goui/radar.go` only accepts
@@ -123,8 +125,9 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   invocation and tests. Still implement approved idle-pull/config delivery,
   bounded event-file retention, large-backlog and offline-drive acceptance,
   and real remote-to-host verification.
-- [ ] Evaluate commitments every minute even **without a new failure**;
-  merge dependency symptoms, recovery and recurring incidents, report impact,
+- [~] Opt-in local evaluation runs at startup and every minute independently
+  of new failures and disk transport; it does not yet route notifications.
+  Merge dependency symptoms, recovery and recurring incidents, report impact,
   heartbeat-blind/missed/at-risk/landed alerts, quiet hours/holiday routing,
   dedup and human-reviewed message drafts. Validate the R4 thresholds: packet
   on host by 08:00, daily update detected <=10 min from actual arrival, and

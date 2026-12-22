@@ -37,6 +37,9 @@ type Event struct {
 	Period string    `json:"period"`
 	Kind   string    `json:"kind,omitempty"` // update (default), restate, fail, skip
 	Rows   int64     `json:"rows,omitempty"` // volume, when the source gives it
+	How    string    `json:"how,omitempty"`  // the source of the observation
+	Prec   string    `json:"prec,omitempty"` // s, m or d
+	N      int64     `json:"n,omitempty"`    // source count, when approved
 }
 
 // DatasetState is one dataset at one time.
