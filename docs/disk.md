@@ -87,7 +87,11 @@ number is the transfer's number for `disk status`, `disk ls` and `disk get`.
 ### Updating goui or a plugin (host -> remote)
 The share can also carry files the other way, but only when the helper allows it with
 `-disk-update` (off by default: the disk path alone never brings code to the remote).
+The usual way to update the helper is `goui remote update` (MCP `goui_remote_update`),
+which wraps `put -install goui` with the checks around it: see "Updating the helper" in
+[operations.md](operations.md). The steps below are what it runs.
 ```
+goui remote update [file]                              the same as put -install goui, checked (default: this goui.exe)
 goui remote disk put goui.exe -install goui            replace the helper itself, then restart it
 goui remote disk put edgeai.exe -install plugin:edge   replace a configured plugin exe
 goui remote disk put data.zip                          only stage the file on the remote
@@ -209,6 +213,9 @@ Host: `goui remote hub -disk-dir DIR [-disk-recv DIR]`, `goui disk collect|ls|ge
 `goui_disk_received` (list, get, drop on this machine) run the same `goui remote disk` and
 `goui disk` commands. They never return the data: `get` names the local gzip file and the model
 opens it with its own tools. The export tool needs `-disk` on the helper.
+`goui_remote_update` (check, install) runs `goui remote update`: it compares the helper's goui
+build with this one and, with the user's OK, installs this build (or a given file) there. It
+needs `-disk` and `-disk-update` on the helper.
 
 ## Not built yet
 - **D0** measurements on the real drive: `goui disk bench` is built, but it has not run on the real

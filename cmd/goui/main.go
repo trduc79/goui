@@ -166,6 +166,10 @@ AI / MCP:
                                -ep picks the profile when there are several),
                                plugin <name> [--] <args> for any other plugin;
                                needs GOUI_LINK_KEY
+  remote update [-check] [file] bring the helper in the session to this goui build (or
+                               file's) over the disk path, then wait until it answers
+                               on that build; -check only compares the two builds
+                               (the helper needs -disk and -disk-update; docs/disk.md)
   remote paste [-hotkey Ctrl+Alt+Shift+V] [-limit 1000] [-delay 5ms]
                                local listener: the hotkey types the clipboard
                                text into the foreground remote session (for

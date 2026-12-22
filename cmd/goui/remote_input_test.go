@@ -53,7 +53,7 @@ func TestAddInputFlagsReadsTheEnvironment(t *testing.T) {
 // connects.
 func TestShellCommandsTakeTheInputFlags(t *testing.T) {
 	t.Setenv("GOUI_REMOTE_INPUT", "")
-	for _, sub := range []string{"az", "ps", "cmd", "ctx", "adf", "sql", "recipe", "job", "disk"} {
+	for _, sub := range []string{"az", "ps", "cmd", "ctx", "adf", "sql", "recipe", "job", "disk", "update"} {
 		for _, c := range []struct{ flag, want string }{
 			{"-input", "-input: unknown input mode"},
 			{"-technique", "-technique: unknown input technique"},

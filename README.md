@@ -542,6 +542,10 @@ gitignored). The host and the remote must use the same key.
 .\goui.exe helper serve -shell az,sql    # leave it running; add -disk <path> for big results
 ```
 
+Copy `goui.exe` by hand only this first time: start the helper with
+`-disk <path> -disk-update` and later builds reach it from this PC with
+`goui remote update` (step 7 below).
+
 **4. Back on this PC** - check the link (the first command starts the hub by itself):
 
 ```powershell
@@ -555,7 +559,8 @@ types into it, and pressing **Insert five times** stops the host or helper at on
 server (`scripts\Start-GouiMCP.cmd` runs `bin\goui.exe mcp`). Build first, open the
 repo folder in Claude Code (or reload MCP), and the `goui_*` tools appear. After you
 rebuild, restart the MCP server and the hub (`goui.exe` processes started from `bin\`),
-because a running process keeps the old binary.
+because a running process keeps the old binary, then update the helper in the session
+with `goui remote update` (MCP `goui_remote_update`).
 
 ### The steps in detail
 
@@ -574,6 +579,12 @@ because a running process keeps the old binary.
    `-disk-dir`).
 6. **Optional**: `goui dashboard` (http://localhost:8787) shows the link and disk performance,
    `goui help` lists every command, and the guides are in `docs\` (shell.md, disk.md, ...).
+7. **Keep the helper up to date** - the helper should run the same goui build as this PC.
+   `goui remote update -check` compares the two; `goui remote update` sends this `goui.exe`
+   over the redirected drive, swaps it in (the old exe stays as `.old`), restarts the helper
+   and waits until it answers on the new build. The helper needs `-disk <path> -disk-update`
+   and this PC `GOUI_DISK_DIR`. A remote command whose helper runs another build says so.
+   From an AI client the same is the `goui_remote_update` tool. See docs\operations.md.
 
 ## CLI
 

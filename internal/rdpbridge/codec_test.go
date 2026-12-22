@@ -26,6 +26,36 @@ func TestCompactRoundTrip(t *testing.T) {
 	}
 }
 
+// TestHelloBuild: the helper's build rides at the end of the hello, so a hello
+// from an older helper (none) still decodes, and an older host reading a newer
+// hello gets every field it knows.
+func TestHelloBuild(t *testing.T) {
+	h := Hello{Host: "RDP-HOST-01", User: "edwin", Caps: 0b1011, Ver: 1, Token: "t0k", Build: "32c050b2"}
+	got, err := DecodeHello(h.Encode())
+	if err != nil || got != h {
+		t.Fatalf("hello with a build: %+v err=%v", got, err)
+	}
+
+	old := h
+	old.Build = ""
+	if !bytes.Equal(h.Encode()[:len(old.Encode())], old.Encode()) {
+		t.Fatal("the build must come after every older field")
+	}
+	got, err = DecodeHello(old.Encode())
+	if err != nil || got != old {
+		t.Fatalf("hello from an older helper: %+v err=%v", got, err)
+	}
+
+	// An older host's decoder stops after the token: what it reads is the same
+	// with or without the build.
+	r := reader{b: h.Encode()[1:]}
+	r.byte()
+	r.uint16()
+	if host, user, token := r.str(), r.str(), r.str(); r.err != nil || host != h.Host || user != h.User || token != h.Token {
+		t.Fatalf("older fields: %q %q %q err=%v", host, user, token, r.err)
+	}
+}
+
 func TestPackUnpack(t *testing.T) {
 	for _, msg := range [][]byte{
 		Exec{ID: 1, Op: ExecReadFile, Arg: `C:\logs\deploy.log`}.Encode(),

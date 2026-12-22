@@ -9,6 +9,25 @@ Instructions for agents working in this repository.
   `%TEMP%`) for the rest - in logs, errors, docs, tests and the web UI alike.
   It keeps a person's name out of everything we share.
 
+## The helper in the remote session
+
+- The goui helper inside the RDP session must run the same goui build as the
+  host. Update it yourself; never ask the user to copy `goui.exe` into the
+  session. Use the MCP tool `goui_remote_update` (or `goui remote update`):
+  `check` compares the builds, `install` sends a goui.exe over the redirected
+  drive, restarts the helper and waits until it answers on the new build.
+- When: after a change merges that alters code the helper runs (the helper
+  side of `cmd/goui`, `internal/rdpbridge`, `internal/shellx`,
+  `internal/disktalk`, the plugins), before a live check of such a change (send
+  a release-style build of your branch with `file`, then the merged build), and
+  whenever a remote reply says the helper runs another goui build.
+- `install` replaces the program running on the remote machine: show the user
+  what you will install (file, build) and ask before you run it.
+- It needs the helper started with `-disk <path> -disk-update` and
+  `GOUI_DISK_DIR` on the host; if either is missing the tool says so, and only
+  then does the user need to restart the helper by hand, once. Details:
+  docs/operations.md, "Updating the helper".
+
 ## Branches and pull requests
 
 - Always use `origin/main` (the fetched remote ref) as the reference - for

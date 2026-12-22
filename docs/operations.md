@@ -16,7 +16,9 @@
    names and sources.
 2. Build with `.\build.ps1` (vet, tests, `bin\goui.exe`).
 3. Copy the **same** exe to the remote session and run `goui helper serve`.
-   Stop any running hub first (`goui remote hub -stop`).
+   Stop any running hub first (`goui remote hub -stop`). Copy it by hand only
+   this once: start the helper with `-disk <path> -disk-update`, and every later
+   build reaches it with `goui remote update` (below).
 
 ## Helper (`goui helper serve`)
 | Flag | Default | Meaning |
@@ -63,6 +65,38 @@ Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-stop-key`.
 `goui remote paste` types clipboard text into the foreground remote session
 (hotkey Ctrl+Alt+Shift+V) when clipboard sharing is unavailable; no helper.
+
+## Updating the helper (`goui remote update`)
+The helper should run the same goui build as the host. Every helper says its
+build in its hello (the commit, the one on its billboard), and the host compares
+it with its own:
+
+- `goui remote update -check` (MCP `goui_remote_update`, action `check`) pings
+  the helper and prints both builds. It changes nothing.
+- A remote command whose helper runs another build prints a line saying so
+  (with `-stats`, the default), and an error from such a helper ends with the
+  same note, so a model calling the MCP tools sees it too. A helper from before
+  builds were reported is "an older goui build".
+- `goui remote update [file]` (MCP action `install`) brings the helper to this
+  goui build, or to `file`'s:
+  1. it pings the helper for its build, and stops if the helper already runs
+     that one (`-force` sends it anyway);
+  2. it asks `file` for `goui version`: a file that does not answer like goui
+     is not installed as the helper;
+  3. it sends the file over the disk path and installs it
+     (`disk put -install goui`, [disk.md](disk.md)): the helper renames its exe to
+     `goui.exe.<time>.old`, puts the new one in its place and restarts;
+  4. it waits (`-restart-wait`, 2m) until the helper answers on the new build,
+     and prints it. If the helper does not come back, start it again in the
+     session; the `.old` file is the previous build, to go back to.
+- It needs the helper started with `-disk <path> -disk-update` (once, by hand)
+  and `GOUI_DISK_DIR` on this PC; without them it stops and says which is missing.
+- `-target plugin:<name> file` replaces a plugin's exe in the session the same
+  way (no build check; it takes effect when the plugin restarts).
+- When: after rebuilding goui here (restart the hub and the MCP server too, they
+  keep the old binary), after a merge that changes code the helper runs, or when
+  a note says the builds differ. It replaces the program running on the remote
+  machine, so an agent asks the user before it installs.
 
 ## Safe typing
 Typing goes to the remote session only while the billboard is seen focused
