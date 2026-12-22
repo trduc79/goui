@@ -246,6 +246,8 @@ func recipeList() []*recipe {
 		{Name: "map.sql", Doc: "reads/writes edges of the procedures the pipelines call (sql.refs), one row per edge", Needs: factoryNeeds,
 			Params: sqlHostParams(), run: mapSQL},
 		{Name: "map.pbi", Doc: "Power BI workspaces, models, reports and their lineage rows (a datasource feeds a model, a model serves a report)", run: mapPBI},
+		{Name: "map.dbx", Doc: "one explicitly selected Databricks job and its task dependencies: map.dbx <job id> [ws=alias]",
+			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}, {Name: "ws", Kind: "alias"}}, run: mapDbx},
 	}
 }
 

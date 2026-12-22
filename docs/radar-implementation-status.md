@@ -66,7 +66,7 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 - [~] The helper watch now emits bounded, redacted failure packets with
   read-only rule follow-ups (details in `radar-notes.md`). Still add mapped
   SSIS output prefixes, upstream dependency status, robust real-environment
-  identifier extraction and host packet ingestion. Restart replay now restores
+  identifier extraction and live host packet verification. Restart replay now restores
   the helper-side cursor/sequence (see `radar-notes.md`).
 - [~] The named read-only MCP triage tools (`adf_copy`, `dbx_run/runs`,
   `ssis_errors`, `blob_show/leased`, `sql_dups`) now forward to the existing
@@ -84,7 +84,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   SQL procedure read/write edges from an approved SQL host, and the hub
   applies them before advancing its source cursor. ADF references now
   distinguish nested input reads from output writes, with a fallback for
-  older rows. Still connect Databricks and other harvesters, incremental
+  older rows. A manual `map.dbx <job-id> [ws=alias]` recipe now maps one
+  configured Databricks job and its task dependencies without enumerating
+  a workspace or sending notebook paths. Still connect scheduled Databricks
+  and other harvesters, incremental
   hashes/cursors, schedules and run history with consistent dataset IDs.
 - [ ] Finish pipeline tree: nested activities, `dependsOn` order, run-derived
   dynamic calls, parameterized child instances, shared children and rolled-up
@@ -132,6 +135,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   from `events.jsonl` without advancing on the disk byte ACK; failed hub
   ingestion retries after collector restart. Pending reads use sparse offsets,
   rebuilt on replay, rather than rescanning the entire acknowledged prefix.
+  Background recipe results already spool locally under the helper's
+  `~/goui/shell/jobs` by default; `goui remote job export <id>` sends a
+  selected result over disktalk only when requested. A separate host-side
+  cache under `~/goui`, if intended, still needs a precise placement and
+  synchronization design.
   See `radar-notes.md` for the invocation and tests. Still implement approved
   idle-pull/config delivery, bounded event-file retention and offline-drive acceptance,
   and real remote-to-host verification.

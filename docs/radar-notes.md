@@ -147,6 +147,22 @@ factory context and SQL metadata access must be configured on the helper.
 This does not imply that all procedure calls, dynamic SQL, Databricks lineage
 or production report links are mapped.
 
+`map.dbx <job-id> [ws=alias]` is a manual read-only recipe for one explicitly
+selected job in a configured Databricks profile. It uses the existing checked
+`jobs get` path, emits an observed Map job node, task nodes, `calls` links and
+prerequisite-to-dependent `depends` links; notebook source paths stay on the
+helper. The helper rejects duplicate/unknown task keys and jobs over 100
+tasks instead of emitting a misleading partial graph. A fake-CLI test checks
+one job read, durable-ingest-compatible rows and edge direction. It does not
+enumerate jobs, run unattended, infer data-table lineage or prove UC access.
+
+Background shell recipes already spool their results locally in the remote
+helper's `~/goui/shell/jobs` by default (or under its configured state
+directory). `goui remote job export <id>` explicitly stages a selected
+finished result for disktalk; an ordinary background run does not write its
+whole result to that slow drive. A distinct host-side `~/goui` cache was
+requested but needs its result format and synchronization semantics settled.
+
 ## Watched run timing (2026-12-22)
 
 The ADF and Databricks watch jobs now emit bounded structured run records

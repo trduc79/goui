@@ -34,6 +34,7 @@ const (
 	EdgeReads   = "reads" // dataset -> dataset through a transform
 	EdgeWrites  = "writes"
 	EdgeCalls   = "calls"   // parent pipeline -> leaf pipeline
+	EdgeDepends = "depends" // prerequisite task -> dependent task
 	EdgeChecks  = "checks"  // a dependency check -> what it waits for
 	EdgeServes  = "serves"  // report -> audience
 	EdgeTrigger = "trigger" // trigger -> container
