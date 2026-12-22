@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/hex"
@@ -17,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"goui/internal/notify"
 	"goui/internal/radar"
+	"goui/internal/shellx"
 )
 
 //go:embed radar.html
@@ -66,6 +69,7 @@ func cmdRadar(args []string) error {
 	if err != nil {
 		return err
 	}
+	api.SetNotifier(notify.Toast{})
 	defer api.Close()
 	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
@@ -88,6 +92,18 @@ func randomToken() (string, error) {
 		return "", fmt.Errorf("radar: no random source for the token: %w", err)
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// runRadarWatch is the helper-side entry point: it builds the watch from
+// radar.json, opens events.jsonl and runs the loop until ctx ends. control
+// carries the host's pause/resume/now. It returns nil on a normal stop.
+func runRadarWatch(ctx context.Context, s *shellx.Service, radarJSON, eventsPath string, tick time.Duration, control <-chan shellx.RadarControl) error {
+	rw, err := shellx.StartRadarWatch(s, radarJSON, eventsPath, nil)
+	if err != nil {
+		return err
+	}
+	defer rw.Close()
+	return rw.Loop(ctx, tick, control)
 }
 
 // radarMux serves the API and the dashboard page on one localhost origin.

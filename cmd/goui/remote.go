@@ -369,6 +369,18 @@ func cmdHelper(args []string) error {
 	fs.IntVar(&shellCfg.MaxBytes, "shell-max-bytes", 6<<10, "default size budget of a shell reply in bytes; a call can ask for more (at most 256 KB) but the screen link carries a few hundred bytes a second")
 	fs.IntVar(&shellCfg.MaxRows, "shell-max-rows", 200, "default row limit of a shell reply")
 	fs.BoolVar(&shellCfg.ADFWrite, "shell-adf-write", false, "allow the adf write actions (rerun, cancel): two steps, a preview and a confirm token; needs -shell az and the REST path")
+	var radarJSON string
+	fs.StringVar(&radarJSON, "radar", "", "run the Radar watch from this radar.json inside the helper (the schedule is read only from this file; the host can only pause, resume or force it once): see docs/plan-radar.md")
+	fs.Func("fix", "enable fixes: lease (break a blob lease on GOUI_FIX_LEASE_ALLOW, preview then confirm)", func(v string) error {
+		switch v {
+		case "lease":
+			shellCfg.FixLease = true
+			return nil
+		case "":
+			return nil
+		}
+		return fmt.Errorf("-fix: %q is not a fix (lease)", v)
+	})
 	var diskCfg diskFlags
 	diskCfg.register(fs)
 	fs.IntVar(&shellCfg.ScriptCache, "shell-script-cache", 32, "ps scripts kept in memory so the host can run them again by hash (0 = none)")
@@ -440,6 +452,23 @@ func cmdHelper(args []string) error {
 	fmt.Fprintln(os.Stderr, "goui helper: billboard shown, waiting for the host (Ctrl+C to stop)")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	// The Radar watch runs beside the helper. Its schedule comes only from
+	// radar.json; the control channel is where the host's pause, resume and
+	// now requests will arrive.
+	if radarJSON != "" {
+		if shellSvc == nil {
+			rdpbridge.Logf("radar: -radar needs -shell (the watch runs the shell recipes)")
+		} else {
+			control := make(chan shellx.RadarControl)
+			shellSvc.SetRadarControl(control) // the host's pause/resume/now path
+			go func() {
+				events := filepath.Join(filepath.Dir(radarJSON), "events.jsonl")
+				if err := runRadarWatch(ctx, shellSvc, radarJSON, events, 30*time.Second, control); err != nil {
+					rdpbridge.Logf("radar watch stopped: %v", err)
+				}
+			}()
+		}
+	}
 	// Stop and Restart buttons on the billboard, for when the helper must be
 	// controlled from inside the session.
 	bb.SetButtons(func() {

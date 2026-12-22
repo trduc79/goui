@@ -49,6 +49,7 @@ type Triage struct {
 	Incidents   *Incidents
 	Commitments []Commit
 	Graph       *Graph
+	Calendar    *Holidays
 	raised      map[string]bool
 	impacted    map[string]map[string]float64 // incident -> commitment id -> weight
 }
@@ -184,7 +185,16 @@ func (t *Triage) Apply(p TriagePacket, now time.Time, loc *time.Location) (Incid
 		if c.Grace != "" {
 			grace, _ = time.ParseDuration(c.Grace)
 		}
-		if due, ok := c.DueOn(now, loc); ok && !now.Before(due.Add(grace)) {
+		due, dueOK := c.DueOnWith(now, loc, t.Calendar)
+		if !dueOK {
+			// Not due today, but the promise for the required period may
+			// already be missed (a holiday or a non-matching day).
+			d, ok := c.dueForPeriod(c.requiredPeriod(now, loc), loc, t.Calendar)
+			if !ok || now.Before(d.Add(grace)) {
+				continue
+			}
+			kind = "missed"
+		} else if !now.Before(due.Add(grace)) {
 			kind = "missed"
 		}
 		if kind == "at-risk" && c.Tier != "critical" {

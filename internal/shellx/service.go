@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"goui/internal/shellreq"
@@ -44,6 +45,9 @@ type Config struct {
 
 	// Blob: the account/container[/prefix] the blob family may read.
 	BlobAllow []BlobScope
+	// The lease fix: off by default, with its own, narrower allowlist.
+	FixLease      bool
+	FixLeaseAllow []BlobScope
 
 	// ScriptCache is how many PowerShell scripts the helper keeps in memory for the
 	// host to run again by hash. Zero: none.
@@ -134,6 +138,9 @@ type Service struct {
 	pbiBase string // tests point this at a local Power BI server
 	azLoc   azLocator
 	dbxExec dbxExec // tests replace the Databricks CLI
+
+	radarMu  sync.Mutex
+	radarCtl chan<- RadarControl // the running watch's control channel
 }
 
 // New validates cfg, fills in defaults and opens the state folder.
@@ -215,6 +222,13 @@ func New(cfg Config) (*Service, error) {
 	}
 	if err := blobAllowFromEnv(&cfg); err != nil {
 		return nil, err
+	}
+	if cfg.FixLeaseAllow == nil {
+		scopes, err := LoadBlobAllowNamed(os.Environ(), "GOUI_FIX_LEASE_ALLOW")
+		if err != nil {
+			return nil, err
+		}
+		cfg.FixLeaseAllow = scopes
 	}
 	s := &Service{
 		cfg:   cfg,

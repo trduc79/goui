@@ -31,9 +31,12 @@ const (
 
 // Event is one update-log record (6.6), the fields the state engine needs.
 type Event struct {
-	T      time.Time `json:"t"`
+	DS     string    `json:"ds,omitempty"`   // the dataset it is about
+	T      time.Time `json:"t"`              // event time: when the data was there
+	Seen   time.Time `json:"seen,omitempty"` // observation time: when Radar knew
 	Period string    `json:"period"`
 	Kind   string    `json:"kind,omitempty"` // update (default), restate, fail, skip
+	Rows   int64     `json:"rows,omitempty"` // volume, when the source gives it
 }
 
 // DatasetState is one dataset at one time.
@@ -272,6 +275,19 @@ func missingOf(d time.Time, c Cadence, loc *time.Location) time.Time {
 		return lateOf(d, c, loc).Add(72 * time.Hour)
 	}
 	return time.Date(l.Year(), l.Month(), l.Day(), 23, 59, 0, 0, loc)
+}
+
+// StateAtAsKnown decides the state with what Radar knew at now, not what was
+// true then: each event is placed at its seen time (its t when seen is not
+// recorded). It is for post-mortems and for checking Radar itself.
+func StateAtAsKnown(events []Event, c Cadence, now time.Time, loc *time.Location) DatasetState {
+	ev := append([]Event(nil), events...)
+	for i := range ev {
+		if !ev[i].Seen.IsZero() {
+			ev[i].T = ev[i].Seen
+		}
+	}
+	return StateAt(ev, c, now, loc)
 }
 
 // newerFail says whether the newest fail for period p (or a later one) is after

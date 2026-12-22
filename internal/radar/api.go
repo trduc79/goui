@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"goui/internal/notify"
 )
 
 // The hub is the one writer of a Radar folder. Everything else (the dashboard,
@@ -23,11 +25,16 @@ import (
 
 // API is the hub.
 type API struct {
-	store *Store
-	token string
-	mu    sync.Mutex
-	inc   *Incidents
+	store    *Store
+	token    string
+	mu       sync.Mutex
+	inc      *Incidents
+	notifier notify.Notifier
 }
+
+// SetNotifier sets where alerts are pushed (the Windows toast in the command,
+// a Fake in tests).
+func (a *API) SetNotifier(n notify.Notifier) { a.notifier = n }
 
 // NewAPI takes the folder's lock and loads the incident set.
 func NewAPI(dir, token string) (*API, error) {
@@ -65,6 +72,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
 	mux.HandleFunc("GET /api/radar/brief", a.brief)
 	mux.HandleFunc("GET /api/radar/alerts", a.listAlerts)
+	mux.HandleFunc("GET /api/radar/warnings", a.listWarnings)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("POST /api/radar/triage", a.triage)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
@@ -440,8 +448,10 @@ func (a *API) triage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	tg.Calendar = sess.Holidays
 	now := time.Now()
 	inc, alerts := tg.Apply(p, now, time.UTC)
+	prev, _ := LoadAlerts(a.store) // before this batch is written, for the de-dup
 	if _, err := SaveIncident(a.store, now, inc); err != nil {
 		fail(w, http.StatusInternalServerError, "saving the incident: %v", err)
 		return
@@ -450,7 +460,47 @@ func (a *API) triage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "saving the alerts: %v", err)
 		return
 	}
+	a.pushAlerts(alerts, cf.Commitments, prev, now)
 	writeJSON(w, http.StatusOK, map[string]any{"incident": inc, "alerts": alerts})
+}
+
+// alertRoutesFile is the part of alerts.json the hub needs.
+type alertRoutesFile struct {
+	Routes map[string]struct {
+		Quiet string `json:"quiet"`
+	} `json:"routes"`
+}
+
+// pushAlerts shows the new alerts as desktop toasts: the tier rule and the
+// de-duplication are the Notifier's, and quiet hours come from the routes of
+// the commitment the alert is about.
+func (a *API) pushAlerts(alerts []Alert, commits []Commit, prev []Alert, now time.Time) {
+	if a.notifier == nil || len(alerts) == 0 {
+		return
+	}
+	var routes alertRoutesFile
+	_ = LoadConfig(filepath.Join(a.store.Dir(), "config", "alerts.json"), &routes)
+	var quietFree []Alert
+	for _, al := range alerts {
+		quiet := false
+		for _, c := range commits {
+			if c.ID != al.Commit {
+				continue
+			}
+			for _, rn := range c.Notify {
+				if r, ok := routes.Routes[rn]; ok && InQuiet(r.Quiet, now, time.UTC) {
+					quiet = true
+				}
+			}
+		}
+		if !quiet {
+			quietFree = append(quietFree, al)
+		}
+	}
+	n := NewNotifier(prev)
+	for _, al := range n.Take(quietFree, now, time.UTC) {
+		_ = a.notifier.Notify(notify.Message{Title: "Radar · " + strings.ToUpper(al.Kind), Text: NotificationText(al)})
+	}
 }
 
 // listAlerts is GET /alerts: every alert raised, newest first.
@@ -465,6 +515,22 @@ func (a *API) listAlerts(w http.ResponseWriter, r *http.Request) {
 		list[i], list[j] = list[j], list[i]
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// listWarnings is GET /warnings: run-time warnings from the timing runs and
+// volume warnings from the update log.
+func (a *API) listWarnings(w http.ResponseWriter, r *http.Request) {
+	sess, err := a.session()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	vol, err := sess.VolumeWarnings()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runtime": sess.RuntimeWarnings(time.Now()), "volume": vol})
 }
 
 // brief is GET /brief?day=: the morning brief as text.

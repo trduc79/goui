@@ -191,7 +191,7 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		arg, err := marshalArg(shellreq.AzReq{Args: args, Query: c.query, Opts: opts})
 		return remoteCall{op: rdpbridge.ExecAz, arg: arg, render: render}, err
 
-	case "adf", "dbx", "blob", "recipe":
+	case "adf", "dbx", "blob", "radar", "fix", "recipe":
 		if len(args) == 0 {
 			return remoteCall{}, errors.New("usage: goui remote adf|dbx <recipe> [name=value ...]   e.g. goui remote adf runs since=24h status=Failed   (goui remote adf -list shows the recipes)")
 		}
@@ -205,6 +205,21 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			}
 			if sub == "blob" {
 				name = "blob." + name
+			}
+			if sub == "radar" {
+				switch name {
+				case "pause", "resume", "now":
+					args = append([]string{name}, args[1:]...)
+					name = "radar.control"
+				default:
+					name = "radar." + name
+				}
+			}
+			if sub == "fix" {
+				if name != "lease" {
+					return remoteCall{}, errors.New("usage: goui remote fix lease <account/container/blob>")
+				}
+				name = "fix.lease"
 			}
 		}
 		if err := shellx.CheckRecipe(name, args[1:]); err != nil {

@@ -17,6 +17,7 @@ type Run struct {
 	End    time.Time `json:"end"`
 	Status string    `json:"status"` // Succeeded, Failed, Cancelled, Running
 	Queue  int64     `json:"queue_s,omitempty"`
+	Rows   int64     `json:"rows,omitempty"`
 }
 
 // Dur is the run's duration in seconds (0 while it runs or if unknown).
@@ -140,6 +141,34 @@ func percentile(v []int64, p int) int64 {
 		rank = len(s)
 	}
 	return s[rank-1]
+}
+
+// Nodes lists the nodes that have runs, sorted.
+func (t *Timing) Nodes() []string {
+	out := make([]string, 0, len(t.runs))
+	for n := range t.runs {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Runs returns a node's runs (oldest first, as they were added).
+func (t *Timing) Runs(node string) []Run { return t.runs[node] }
+
+// NormalRows is the median row count of a node's runs that have one.
+func (t *Timing) NormalRows(node string) float64 {
+	var rows []float64
+	for _, r := range t.runs[node] {
+		if r.Rows > 0 {
+			rows = append(rows, float64(r.Rows))
+		}
+	}
+	if len(rows) == 0 {
+		return 0
+	}
+	sort.Float64s(rows)
+	return medianOf(rows)
 }
 
 // dur is the expected duration of a node: its p50, or nothing when it has no
