@@ -113,6 +113,33 @@ horizontally when needed. This is a bounded R5 visual improvement, not the
 complete report/column/pipeline ancestry experience; edge-kind metadata and
 the other dashboard workflows remain open.
 
+## ADF direction and watched Map rows (2026-12-22)
+
+`map.adf` now reports separate `reads` and `writes` alongside its legacy
+`datasets` column. It walks nested ForEach/If/Switch/Until activities up to
+the existing ADF depth limit, retaining static child calls and dataset
+references; unresolved expression references are not invented as nodes.
+The host draws input dataset -> pipeline `reads` and pipeline -> output
+dataset `writes` edges. Old `datasets`-only rows still ingest as conservative
+reads. Tests cover nested references, output direction and legacy rows.
+
+The watch now emits bounded, redacted JSON map rows rather than a shortened
+description. The hub validates them before writing and applies each ADF or
+Power BI node/edge to its persistent graph before advancing the same durable
+source cursor. Oversized rows fail the watch job explicitly rather than
+silently losing lineage. This does not yet include all SQL/Databricks harvest
+paths, incremental versions, column lineage, run/update history or the three
+owner-reviewed pilot reports.
+
+## MCP incident context (2026-12-22)
+
+The read-only `radar_incident` tool now retrieves a current incident with
+its notes, earlier incidents sharing its signature, mapped downstream nodes
+and matching commitments. Tests exercise current and unknown IDs, missing
+configuration, an active hub writer lock, and replay of an updated incident.
+This is context retrieval only: it does not refresh stale remote data, perform
+actions, invent runbook links or complete the remaining R6 triage workflows.
+
 ## Reviewed helper classifier rules (2026-12-22)
 
 The helper accepts `-radar-rules <path-to-rules.json>` when started with

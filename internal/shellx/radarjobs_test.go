@@ -179,3 +179,23 @@ func TestRadarJobsAdapter(t *testing.T) {
 		t.Error("an unknown job was accepted")
 	}
 }
+
+func TestRadarMapEventCarriesIngestibleBoundedRow(t *testing.T) {
+	event, err := mapJobResult("adf", []string{"node", "reads", "writes"},
+		[]any{"adf:f1/pl:Load", "ds_in", "ds_out"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Kind string            `json:"kind"`
+		Row  map[string]string `json:"row"`
+	}
+	if err := json.Unmarshal([]byte(event.Line), &body); err != nil ||
+		event.Ref != "adf:f1/pl:Load" || body.Row["writes"] != "ds_out" {
+		t.Fatalf("map event = %+v, %v", event, err)
+	}
+	if _, err := mapJobResult("adf", []string{"node", "name"},
+		[]any{"adf:f1/pl:Load", strings.Repeat("x", 1400)}); err == nil {
+		t.Fatal("oversized map event was silently truncated")
+	}
+}

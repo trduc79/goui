@@ -32,6 +32,11 @@ type watchPacket struct {
 	Out      string   `json:"out"`
 }
 
+type watchMap struct {
+	Kind string `json:"kind"`
+	Row  MapRow `json:"row"`
+}
+
 type ingestCursor struct {
 	Source string `json:"source"`
 	Seq    int64  `json:"seq"`
@@ -94,7 +99,25 @@ func validWatchEvent(e WatchEvent) (watchPacket, error) {
 		if e.Ref == "" {
 			return watchPacket{}, fmt.Errorf("event %d: recovered run is empty", e.Seq)
 		}
-	case "run", "map", "refresh", "late", "failure", "error":
+	case "map":
+		var m watchMap
+		if err := json.Unmarshal([]byte(e.Line), &m); err != nil {
+			return watchPacket{}, fmt.Errorf("event %d: map: %w", e.Seq, err)
+		}
+		if (m.Kind != "adf" && m.Kind != "observed") || m.Row == nil ||
+			(m.Kind == "adf" && m.Row.str("node") != e.Ref) ||
+			(m.Kind == "observed" && m.Row.str("from") != e.Ref) {
+			return watchPacket{}, fmt.Errorf("event %d: invalid map row", e.Seq)
+		}
+		if m.Kind == "observed" {
+			if m.Row.str("kind") != "node" && m.Row.str("to") == "" {
+				return watchPacket{}, fmt.Errorf("event %d: map edge is missing its target", e.Seq)
+			}
+			if meta := m.Row.str("meta"); meta != "" && !json.Valid([]byte(meta)) {
+				return watchPacket{}, fmt.Errorf("event %d: map node metadata is invalid", e.Seq)
+			}
+		}
+	case "run", "refresh", "late", "failure", "error":
 	default:
 		return watchPacket{}, fmt.Errorf("event %d: unknown kind %q", e.Seq, e.Kind)
 	}
@@ -139,6 +162,7 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 		return EventReceipt{}, fmt.Errorf("%w: source must be a stable short id and events must contain 1..100 records", ErrInvalidEventBatch)
 	}
 	packets := make([]watchPacket, len(events))
+	maps := make([]watchMap, len(events))
 	var previous int64
 	for i, e := range events {
 		if e.Seq <= previous {
@@ -149,6 +173,11 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 			return EventReceipt{}, fmt.Errorf("%w: %v", ErrInvalidEventBatch, err)
 		}
 		packets[i], previous = p, e.Seq
+		if e.Kind == "map" {
+			if err := json.Unmarshal([]byte(e.Line), &maps[i]); err != nil {
+				return EventReceipt{}, fmt.Errorf("%w: event %d: %v", ErrInvalidEventBatch, e.Seq, err)
+			}
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -180,9 +209,14 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 			if err := a.recoverRun(run, e.At); err != nil {
 				return EventReceipt{}, fmt.Errorf("recovering run %d: %w", e.Seq, err)
 			}
+		case "map":
+			if err := a.applyWatchMap(maps[i], e.At); err != nil {
+				return EventReceipt{}, fmt.Errorf("applying map event %d: %w", e.Seq, err)
+			}
 		default:
 			ignored++ // preserved in radar-events for later consumers
 		}
+
 		if _, err := a.store.Append("radar-ingest", e.At, ingestCursor{source, e.Seq, run, state}); err != nil {
 			return EventReceipt{}, fmt.Errorf("acknowledging event %d: %w", e.Seq, err)
 		}
@@ -196,6 +230,23 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 		accepted++
 	}
 	return EventReceipt{Upto: a.ingest.cursors[source], Accepted: accepted, Ignored: ignored}, nil
+}
+
+func (a *API) applyWatchMap(m watchMap, at time.Time) error {
+	sess, err := a.session()
+	if err != nil {
+		return err
+	}
+	var used int
+	if m.Kind == "adf" {
+		used = IngestADF(sess.Graph, []MapRow{m.Row}, at)
+	} else {
+		used = IngestObserved(sess.Graph, []MapRow{m.Row}, at)
+	}
+	if used != 1 {
+		return fmt.Errorf("map row has no usable node or edge")
+	}
+	return SaveGraph(a.store, sess.Graph, at)
 }
 
 type watchNotification struct {

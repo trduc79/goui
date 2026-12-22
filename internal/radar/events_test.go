@@ -85,8 +85,20 @@ func TestWatchEventIngestAcknowledgesAndRecoversAfterRestart(t *testing.T) {
 	if state := api.inc.List("")[0].State; state != IncRecovered {
 		t.Fatalf("incident not recovered: %s", state)
 	}
-	if code, body := post("remote-a", "tok", WatchEvent{Seq: 11, At: at, Kind: "map", Ref: "map-1", Line: "changed"}); code != 200 || !strings.Contains(body, `"ignored":1`) {
-		t.Fatalf("unhandled event = %d %s", code, body)
+	if code, body := post("remote-a", "tok", WatchEvent{Seq: 11, At: at, Kind: "map", Ref: "adf:f1/pl:Load",
+		Line: `{"kind":"adf","row":{"kind":"pipeline","node":"adf:f1/pl:Load","reads":"source","writes":"target"}}`}); code != 200 || !strings.Contains(body, `"accepted":1`) {
+		t.Fatalf("map event = %d %s", code, body)
+	}
+	sess, err := api.session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sess.Graph.HasEdge("adf:f1/ds:source", EdgeReads, "adf:f1/pl:Load") ||
+		!sess.Graph.HasEdge("adf:f1/pl:Load", EdgeWrites, "adf:f1/ds:target") {
+		t.Fatalf("map event did not update graph: %+v", sess.Graph.Edges())
+	}
+	if code, body := post("remote-a", "tok", WatchEvent{Seq: 12, At: at, Kind: "run", Ref: "run-3"}); code != 200 || !strings.Contains(body, `"ignored":1`) {
+		t.Fatalf("unhandled run event = %d %s", code, body)
 	}
 }
 
@@ -105,5 +117,16 @@ func TestWatchEventIngestRejectsInvalidBatchBeforeWriting(t *testing.T) {
 	api.Handler().ServeHTTP(res, req)
 	if res.Code != http.StatusBadRequest || api.ingest.cursors["remote-a"] != 0 || len(api.inc.List("")) != 0 {
 		t.Fatalf("invalid packet changed state: %d %s", res.Code, res.Body.String())
+	}
+	body, _ = json.Marshal(map[string]any{"source": "remote-a", "events": []WatchEvent{{
+		Seq: 1, At: time.Now(), Kind: "map", Ref: "node-1",
+		Line: `{"kind":"observed","row":{"from":"node-1","kind":"reads"}}`,
+	}}})
+	req = httptest.NewRequest("POST", "/api/radar/events", bytes.NewReader(body))
+	req.Header.Set("X-Radar-Token", "tok")
+	res = httptest.NewRecorder()
+	api.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest || api.ingest.cursors["remote-a"] != 0 {
+		t.Fatalf("invalid map advanced cursor: %d %s", res.Code, res.Body.String())
 	}
 }

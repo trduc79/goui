@@ -146,8 +146,11 @@ func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, err
 		}
 		var out []radar.JobResult
 		for _, row := range tt.Rows {
-			out = append(out, radar.JobResult{Kind: "map", Ref: fmt.Sprint(row[2]),
-				Line: shorten(fmt.Sprintf("%v %v", row[0], row[1]), 200)})
+			event, err := mapJobResult("adf", tt.Cols, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, event)
 		}
 		return out, nil
 	case radar.JobPbi:
@@ -157,12 +160,45 @@ func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, err
 		}
 		var out []radar.JobResult
 		for _, row := range tt.Rows {
-			out = append(out, radar.JobResult{Kind: "map", Ref: fmt.Sprint(row[0]),
-				Line: shorten(fmt.Sprintf("%v %v", row[2], row[6]), 200)})
+			event, err := mapJobResult("observed", tt.Cols, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, event)
 		}
 		return out, nil
 	}
 	return nil, fmt.Errorf("dbx: unknown watch job %q", job)
+}
+
+func mapJobResult(kind string, cols []string, row []any) (radar.JobResult, error) {
+	if len(cols) != len(row) {
+		return radar.JobResult{}, fmt.Errorf("map %s: row has %d cells for %d columns", kind, len(row), len(cols))
+	}
+	data := make(map[string]string, len(cols))
+	for i, cell := range row {
+		if cell != nil {
+			data[cols[i]] = Redact(fmt.Sprint(cell))
+		}
+	}
+	ref := data["node"]
+	if kind == "observed" {
+		ref = data["from"]
+	}
+	if ref == "" || len(ref) > 128 {
+		return radar.JobResult{}, fmt.Errorf("map %s: invalid node identifier", kind)
+	}
+	b, err := json.Marshal(struct {
+		Kind string            `json:"kind"`
+		Row  map[string]string `json:"row"`
+	}{kind, data})
+	if err != nil {
+		return radar.JobResult{}, err
+	}
+	if len(b) > 1300 {
+		return radar.JobResult{}, fmt.Errorf("map %s: event is larger than 1300 bytes", kind)
+	}
+	return radar.JobResult{Kind: "map", Ref: ref, Line: string(b)}, nil
 }
 
 // Delivered advances the in-memory cursor only after the sink wrote the

@@ -1,0 +1,119 @@
+package mcp
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"goui/internal/radar"
+)
+
+func incidentTool(t *testing.T) tool {
+	t.Helper()
+	for _, tool := range radarTools() {
+		if tool.Name == "radar_incident" {
+			return tool
+		}
+	}
+	t.Fatal("radar_incident not registered")
+	return tool{}
+}
+
+func TestRadarIncidentRead(t *testing.T) {
+	dir, err := os.MkdirTemp(".", "radar-incident-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("GOUI_RADAR_DIR", dir)
+	st, err := radar.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	at := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	old := radar.Incident{ID: "sig-2026-12-21", Day: "2026-12-21", Sig: "sig", State: radar.IncResolved, Root: "source", First: at.Add(-24 * time.Hour)}
+	cur := radar.Incident{ID: "sig-2026-12-22", Day: "2026-12-22", Sig: "sig", Category: "copy", State: radar.IncOpen, Root: "source", Impact: 3, Members: []string{"run-1"}, First: at, Last: at}
+	for _, inc := range []radar.Incident{old, cur} {
+		if _, err := radar.SaveIncident(st, at, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	graph := radar.NewGraph()
+	graph.UpsertNode(radar.Node{Key: "source"}, at)
+	graph.UpsertNode(radar.Node{Key: "report"}, at)
+	graph.AddEdge(radar.Edge{From: "source", To: "report", Kind: radar.EdgeReads}, at)
+	if err := radar.SaveGraph(st, graph, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(radar.CommitFile{Commitments: []radar.Commit{{ID: "report-due", DS: "report", Tier: "critical"}}})
+	if err := os.WriteFile(filepath.Join(dir, "config", "commitments.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := incidentTool(t)
+	if got := tool.InputSchema["required"].([]string); len(got) != 1 || got[0] != "incident" {
+		t.Fatalf("required input = %v", got)
+	}
+	read := func() map[string]any {
+		t.Helper()
+		result, err := tool.call(args{"incident": cur.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.(map[string]any)
+	}
+	packet := read() // OpenRead must work while the hub holds the writer lock.
+	if got := packet["incident"].(radar.Incident); got.State != radar.IncOpen || got.Members[0] != "run-1" {
+		t.Fatalf("incident = %+v", got)
+	}
+	if got := packet["history"].([]radar.Incident); len(got) != 1 || got[0].ID != old.ID {
+		t.Fatalf("signature history = %+v", got)
+	}
+	if got := packet["downstream"].([]string); len(got) != 2 || got[0] != "source" || got[1] != "report" {
+		t.Fatalf("downstream = %v", got)
+	}
+	if got := packet["commitments"].([]radar.Commit); len(got) != 1 || got[0].ID != "report-due" {
+		t.Fatalf("commitments = %+v", got)
+	}
+
+	cur.State = radar.IncAcked
+	cur.Notes = []radar.Note{{At: at.Add(time.Minute), Who: "operator", Kind: "ack"}}
+	if _, err := radar.SaveIncident(st, at.Add(time.Minute), cur); err != nil {
+		t.Fatal(err)
+	}
+	if got := read()["incident"].(radar.Incident); got.State != radar.IncAcked || len(got.Notes) != 1 {
+		t.Fatalf("read returned stale incident = %+v", got)
+	}
+}
+
+func TestRadarIncidentUnknownAndUnavailable(t *testing.T) {
+	tool := incidentTool(t)
+	t.Setenv("GOUI_RADAR_DIR", "")
+	for _, tc := range []struct {
+		input args
+		want  string
+	}{
+		{args{}, "incident: give the id"},
+		{args{"incident": "missing"}, "set GOUI_RADAR_DIR"},
+	} {
+		if _, err := tool.call(tc.input); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("call(%v) error = %v, want %q", tc.input, err, tc.want)
+		}
+	}
+	dir, err := os.MkdirTemp(".", "radar-incident-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("GOUI_RADAR_DIR", dir)
+	if _, err := tool.call(args{"incident": "missing"}); err == nil || !strings.Contains(err.Error(), `no incident "missing"`) {
+		t.Fatalf("unknown incident error = %v", err)
+	}
+}

@@ -106,6 +106,9 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("missing Word tool %s", want)
 		}
 	}
+	if !names["radar_incident"] {
+		t.Error("missing tool radar_incident")
+	}
 	rpcErr, _ := res[3]["error"].(map[string]any)
 	if rpcErr == nil || rpcErr["code"].(float64) != -32601 {
 		t.Errorf("unknown method error = %v", res[3])

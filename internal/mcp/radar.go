@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"goui/internal/radar"
@@ -114,6 +115,75 @@ func radarTools() []tool {
 					day = time.Now().Format("2006-01-02")
 				}
 				return inc.List(day), nil
+			},
+		},
+		{
+			Name:        "radar_incident",
+			Description: "Read one Radar incident by id, with its current state, notes, prior incidents sharing its signature, and mapped downstream impact. Reads the host folder without taking the hub's writer lock.",
+			InputSchema: schema(map[string]any{
+				"incident": desc(pStr, "The incident id from radar_today."),
+			}, "incident"),
+			run: func(a args) (any, error) {
+				id := a.str("incident")
+				if id == "" {
+					return nil, fmt.Errorf("incident: give the id")
+				}
+				dir := os.Getenv("GOUI_RADAR_DIR")
+				if dir == "" {
+					return nil, fmt.Errorf("radar: set GOUI_RADAR_DIR to the Radar folder on this machine")
+				}
+				st, err := radar.OpenRead(dir)
+				if err != nil {
+					return nil, err
+				}
+				incs, err := radar.LoadIncidents(st)
+				if err != nil {
+					return nil, err
+				}
+				cur, ok := incs.Get(id)
+				if !ok {
+					return nil, fmt.Errorf("no incident %q", id)
+				}
+				history := []radar.Incident{}
+				if cur.Sig != "" {
+					for _, prev := range incs.List("") {
+						if prev.ID != id && prev.Sig == cur.Sig {
+							history = append(history, prev)
+						}
+					}
+					sort.Slice(history, func(i, j int) bool {
+						return history[i].First.After(history[j].First)
+					})
+				}
+				graph, err := radar.LoadGraph(st)
+				if err != nil {
+					return nil, err
+				}
+				var cf radar.CommitFile
+				if err := radar.LoadConfig(filepath.Join(dir, "config", "commitments.json"), &cf); err != nil {
+					return nil, err
+				}
+				down := []string{}
+				commits := []radar.Commit{}
+				if cur.Root != "" {
+					if _, ok := graph.Node(cur.Root); ok {
+						down = append(down, cur.Root)
+						down = append(down, graph.Downstream(cur.Root, 0)...)
+					}
+					affected := map[string]bool{}
+					for _, key := range down {
+						affected[key] = true
+					}
+					for _, c := range cf.Commitments {
+						if affected[c.DS] {
+							commits = append(commits, c)
+						}
+					}
+				}
+				return map[string]any{
+					"incident": cur, "history": history, "downstream": down,
+					"commitments": commits,
+				}, nil
 			},
 		},
 		{

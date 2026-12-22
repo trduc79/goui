@@ -78,12 +78,11 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 ### 3. Complete and feed the Map (R3)
 
-- [ ] Wire harvest -> host ingest for all sources. The API accepts only `adf`
-  and `observed` map rows; the watch emits shortened `map` lines instead of
-  ingestible rows. Add Databricks harvester, incremental hashes/cursors,
-  schedules and run history with consistent dataset IDs. ADF ingest currently
-  treats every referenced dataset as an input, not distinct reads/writes
-  (`internal/radar/ingest.go`).
+- [~] The sealed watch transports ingestible ADF/PBI map rows and the hub
+  applies them before advancing its source cursor. ADF references now
+  distinguish nested input reads from output writes, with a fallback for
+  older rows. Still connect SQL/Databricks and other harvesters, incremental
+  hashes/cursors, schedules and run history with consistent dataset IDs.
 - [ ] Finish pipeline tree: nested activities, `dependsOn` order, run-derived
   dynamic calls, parameterized child instances, shared children and rolled-up
   status. Complete PBI model tables/partitions/measures and table-level report
@@ -141,8 +140,10 @@ real-environment "done when" criteria complete on unit-test evidence alone.
   Explorer/History, commitment editor/suggestions/on-time rates, alert bell and
   historical issue/alert strip; validate accessibility and five working-day
   dashboard-only morning check. Existing tabs are not proof of these behaviors.
-- [ ] Complete MCP `radar_incident` and planned triage/lease/probe-test tools;
-  `radar_today` currently reads the folder without a stale-data pull or
+- [~] The read-only MCP `radar_incident` now retrieves incident history,
+  downstream context and matching commitments. Complete planned
+  triage/lease/probe-test tools; `radar_today` currently reads the folder
+  without a stale-data pull or
   commitment states (`internal/mcp/radar.go`). Align MCP writes with the hub
   writer/API, confirm drafts before sending, and keep AI proposals out of impact
   until reviewed. Finish category runbooks and the discovery skill's

@@ -36,10 +36,8 @@ func (r MapRow) str(key string) string {
 	}
 }
 
-// IngestADF lands map.adf rows: a node per ADF object, a calls edge for each
-// child pipeline, and a reads edge from each dataset the pipeline touches (the
-// harvester does not say yet whether it reads or writes it, so the dependency
-// direction is the safe one). It returns how many rows were used.
+// IngestADF lands map.adf rows: a node per ADF object, calls edges, dataset
+// input -> pipeline reads edges and pipeline -> output writes edges.
 func IngestADF(g *Graph, rows []MapRow, at time.Time) int {
 	used := 0
 	for _, r := range rows {
@@ -58,10 +56,20 @@ func IngestADF(g *Graph, rows []MapRow, at time.Time) int {
 			g.UpsertNode(Node{Key: ck, Kind: "pipeline", Src: "def", Conf: "high"}, at)
 			g.AddEdge(Edge{From: key, To: ck, Kind: EdgeCalls, Src: "def", Conf: "high"}, at)
 		}
-		for _, ds := range splitList(r.str("datasets")) {
+		reads := splitList(r.str("reads"))
+		writes := splitList(r.str("writes"))
+		if _, directional := r["reads"]; !directional {
+			reads = splitList(r.str("datasets")) // older helper rows
+		}
+		for _, ds := range reads {
 			dk := base + "/ds:" + ds
 			g.UpsertNode(Node{Key: dk, Kind: "dataset", Src: "def", Conf: "high"}, at)
 			g.AddEdge(Edge{From: dk, To: key, Kind: EdgeReads, Src: "def", Conf: "high"}, at)
+		}
+		for _, ds := range writes {
+			dk := base + "/ds:" + ds
+			g.UpsertNode(Node{Key: dk, Kind: "dataset", Src: "def", Conf: "high"}, at)
+			g.AddEdge(Edge{From: key, To: dk, Kind: EdgeWrites, Src: "def", Conf: "high"}, at)
 		}
 	}
 	return used
