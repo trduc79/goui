@@ -320,7 +320,7 @@ Legend: [x] merged and verified, [ ] still to do (bold = next), (!) needs the us
 Read side
 - [x] R1 capture while the session is behind another window
 - [x] R2 partly off-screen capture (window at left=-1507: the full 1936x1119 image was captured and the code decoded)
-- [ ] R3 minimized: restore with SW_SHOWNOACTIVATE or refuse (ConnectHost refuses today)
+- [x] R3 minimized is unusable: the capture is a 160x28 placeholder with no code; ConnectHost refuses in background mode (restore without activating first)
 - [ ] R4 other virtual desktop
 - [ ] R5 locked workstation: pause instead of failing
 
