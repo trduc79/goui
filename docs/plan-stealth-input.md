@@ -1,9 +1,10 @@
 # Plan: stealth (background) control of a Remote Desktop session
 
 Status: probe done for mstsc (section 11). Background typing works with
-`-direct -technique focus` while the session is behind another window. The
-hub (and so every MCP remote tool) carries the technique too since #79; that
-path still needs its live check. Section 12 lists what blocked the work,
+`-direct -technique focus` while the session is behind another window, and
+through the hub too (and so every MCP remote tool): the hub carries the
+technique since #79, checked live on 2026-12-22. Steps 1 and 2 of the order
+of work are merged; step 3 is next. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
@@ -338,6 +339,32 @@ synchronous send that could hang). `attach` is kept as a fallback technique;
 | #12 | local capture (new) | not run | does the client take the user's local keys while it believes it has focus? (13.7) |
 | 7b | posted click while red (new) | not run | decides whether background mode ever clicks (13.3) |
 
+### Live check through the hub (2026-12-22, after #84 and #85)
+
+Same mstsc session (window 1842648), with a hub started from a build of
+`main` that includes #85, and `goui remote ping` without `-direct`.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| foreground | **works**: `pong`, connect 3.2 s | hub log: `click code` before every line |
+| background, session behind (VS Code in front, checked right before) | **works**: `pong`, connect 2.8 s | the foreground window sampled every 100 ms for 26 s, through the ping and the hub's goodbye: the session was in front in 0 of 237 samples. Hub log: only `posted click`, no real click and no bring |
+| live tests (`GOUI_OPTICAL_LIVE=1`) on #85 | **pass**: loopback, billboard buttons, hub | the foreground delivery through the new `lineTyper` |
+
+A first background attempt was not counted. The session had come forward
+5 s before it, so it ran with the session in front. The hub log showed why,
+and it is a finding of its own:
+
+- **The foreground goodbye takes the foreground later.** When the hub's reuse
+  window (`-reuse`, 15 s) runs out after a foreground command, the hub closes
+  the session and types the goodbye the foreground way: it brings the session
+  forward and clicks with the real mouse, 15 s after the user got their
+  window back. If the window the user had is gone by then, focus is not
+  given back and the session stays in front. Proposed fix: type the goodbye
+  with posted input whenever the helper decodes lower-case lines
+  (`HelloCapLowerLines`, every helper since #65). It is the one line the hub
+  types while no command runs, so nothing is lost by not taking the
+  foreground for it.
+
 ## 12. Why we are stuck
 
 The probe proved the mechanism. What was built around it works only under the
@@ -413,7 +440,7 @@ Fix it before it joins the ladder (13.5). **Fixed** in #81.
 **B7. Watcher and typer are one struct.** Sighting, focus waiting and line
 pacing all live in `ForegroundTyper`, with seven `PostedInput()` branches in
 `TypeLine`, `typeLine` and `typeChunks`. Each fix above would add more. Fix:
-13.6, first, because the others land on it.
+13.6, first, because the others land on it. **Fixed** in #85.
 
 ## 13. Design for the remaining work
 
@@ -631,6 +658,21 @@ Rules:
   `codeVisible` with stale and fresh sightings; idle payloads with and
   without echo.
 
+**As built (#85).** Two differences from the sketch above:
+
+- The interface follows what the typer does today: `posted`, `bring`,
+  `focus`, `refocus`, `send` and `sessionForeground`. The hooks for steps 3
+  and 4 (`beforePiece`, the background wait for black) are added there.
+- The delivery is still picked once per line from the input mode. Since #84
+  a hub session is reused only with the same input settings, so in practice
+  a session keeps its mode. Fixing it at connect comes with step 4
+  (`HostOptions`).
+
+The watcher file has no build tag and makes no Win32 calls, but the package
+still builds only on Windows, because the untagged `record.go` calls the
+Windows-only `Logf`. So "tests that run anywhere" holds for the watcher
+code, not yet for the package.
+
 ### 13.7 Probes #10, #11, #12 without the user's hands
 
 With the echo, these become a step of `goui remote probe-input` that uses a
@@ -730,8 +772,8 @@ default throughout.
 
 | # | PR | Contents | Done when |
 | --- | --- | --- | --- |
-| 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #84). Still to see live: `goui remote ping -input background` **without** `-direct`, session behind another window, answers `pong` (the running hub must be restarted to pick up the build) |
-| 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | watcher tests pass on any OS; live tests pass; foreground ping connects |
+| 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #84). Seen live on 2026-12-22: `goui remote ping -input background` without `-direct`, session behind another window, answers `pong` (section 11, live check through the hub) |
+| 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | **Merged** (#85): watcher tests pass; live tests pass; foreground ping connects (section 11, live check) |
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | a background command waits through a yellow code instead of failing; holding Shift pauses it |
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | payload tests pass; a live test posts a probe line to a local `Billboard` and reads the echo |
@@ -791,7 +833,7 @@ Hub and mode
 - [x] the hub carries the technique; package default `focus` (B1; #79)
 - [x] hub propagation test (#80)
 - [x] mode and technique in the hub's reuse key; an unknown or missing technique no longer keeps the previous request's (B4; #84)
-- [ ] live check through the hub: `goui remote ping -input background` with the session behind (step 1)
+- [x] live check through the hub: `goui remote ping -input background` with the session behind (step 1). `pong` in 2.8 s, the session never in front (2026-12-22, section 11)
 - [ ] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors"
 
 Typer
@@ -800,8 +842,9 @@ Typer
 - [x] target validation (session root, `IHWindowClass`, mstsc/msrdc) and click bounds
 - [x] helper `HelloCapLowerLines` check and minimized-session refusal
 - [x] delete `KeyTyper` and `NewWindowsHostTransport` (#82, #83)
-- [ ] **`codeWatcher` and `lineDelivery` split** (B7; step 2)
+- [x] **`codeWatcher` and `lineDelivery` split** (B7; step 2). Merged in #85
 - [ ] background: no click per line, wait for black, yellow waits (B3; step 3)
+- [ ] the hub types the idle goodbye with posted input when the helper has `HelloCapLowerLines`, so a foreground session does not come forward 15 s after its command (section 11, live check; with step 3)
 - [ ] gates: modifiers per key, session in front (13.8; step 3)
 - [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
 - [ ] technique ladder with memory (step 6)
@@ -825,6 +868,6 @@ Queue, metrics and docs
 Tests
 
 - [x] `strictEnterAction(For)`, `postedFirstPieceGate`, `retryWaitsForFocus`, `inputModeName`, key encoding, target validation
-- [ ] watcher tests (step 2)
+- [x] watcher tests (step 2). Merged in #85
 - [ ] connect step table (step 4)
 - [ ] echo payload and ladder order (steps 5 and 6)
