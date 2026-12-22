@@ -79,11 +79,13 @@ if ($az) {
     $defs = @{}
     $ssis = 0
     $databricks = 0
+    $types = @{}
     foreach ($d in @(JsonOf (az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null))) {
       $kids = @()
       $acts = @($d.properties.activities)
       if ($acts.Count -eq 0) { $acts = @($d.activities) } # the list form may be flat
       foreach ($a in $acts) {
+        $types[$a.type] = 1 + $types[$a.type]
         if ($a.type -eq 'ExecutePipeline') { $kids += $a.typeProperties.pipeline.referenceName }
         if ($a.type -eq 'ExecuteSSISPackage') { $ssis++ }
         if ($a.type -like 'Databricks*') { $databricks++ }
@@ -105,6 +107,7 @@ if ($az) {
     Say 'exec-depth-max' $max
     Say 'ssis-activities' $ssis
     Say 'dbx-activities' $databricks
+    Say 'activity-types' (($types.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { $_.Key + '=' + $_.Value }) -join ' ')
 
     # A week of failures: the leaf activity, its code and a safe message.
     $to = (Get-Date).ToUniversalTime()
