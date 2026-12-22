@@ -537,6 +537,10 @@ func (f *ForegroundTyper) checkClickTarget(x, y int32) error {
 func (f *ForegroundTyper) TypeLine(ctx context.Context, line string) error {
 	Stats.Inc("type.lines", 1)
 	err := f.typeLine(ctx, line)
+	if err == nil {
+		// Which input mode actually delivered the line (dashboard counter).
+		Stats.Inc("type.lines."+inputModeName(PostedInput()), 1)
+	}
 	if errors.Is(err, ErrBillboardNotVisible) || errors.Is(err, ErrBillboardNotFocused) || errors.Is(err, ErrBillboardBusy) {
 		Stats.Inc("type.refused", 1)
 		// Refused for now, nothing wrong with the link: the Link sends the frame
@@ -544,6 +548,14 @@ func (f *ForegroundTyper) TypeLine(ctx context.Context, line string) error {
 		return MarkRetryable(err)
 	}
 	return err
+}
+
+// inputModeName labels the input mode for metrics.
+func inputModeName(posted bool) string {
+	if posted {
+		return "background"
+	}
+	return "foreground"
 }
 
 func (f *ForegroundTyper) typeLine(ctx context.Context, line string) error {

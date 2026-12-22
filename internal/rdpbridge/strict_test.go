@@ -25,6 +25,15 @@ func TestStrictEnterAction(t *testing.T) {
 	}
 }
 
+func TestInputModeName(t *testing.T) {
+	if got := inputModeName(true); got != "background" {
+		t.Fatalf("posted mode label = %q", got)
+	}
+	if got := inputModeName(false); got != "foreground" {
+		t.Fatalf("foreground mode label = %q", got)
+	}
+}
+
 func TestStrictEnterActionFor(t *testing.T) {
 	// Posted mode never reverts, whatever the foreground state.
 	for _, fg := range []bool{false, true} {

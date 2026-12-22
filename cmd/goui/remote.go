@@ -932,6 +932,7 @@ func cmdRemote(args []string) error {
 		// Background input did not get through: fall back for the whole
 		// connection, as the plan says.
 		rdpbridge.Logf("host: background input failed (%v); retrying in the foreground", err)
+		rdpbridge.Stats.Inc("type.mode.fallback", 1)
 		rdpbridge.SetPostedInput(false)
 		err = executeRemote(call, conn)
 	}
