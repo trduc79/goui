@@ -8,16 +8,6 @@ import "sync/atomic"
 // went to whatever app is in front is undone with Ctrl+Z.
 var strictMode atomic.Bool
 
-// postedInput selects background input: key and mouse messages are posted to
-// the session input window instead of using SendInput.
-var postedInput atomic.Bool
-
-// SetPostedInput controls background input mode.
-func SetPostedInput(on bool) { postedInput.Store(on) }
-
-// PostedInput reports whether background input mode is on.
-func PostedInput() bool { return postedInput.Load() }
-
 // SetStrict turns the strict input guard on or off.
 func SetStrict(on bool) { strictMode.Store(on) }
 

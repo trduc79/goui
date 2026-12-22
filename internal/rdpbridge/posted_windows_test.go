@@ -30,7 +30,7 @@ func TestPostRefusesAStaleHandle(t *testing.T) {
 	if validInputTarget(42, 42) || validInputTarget(0, 0) {
 		t.Fatal("an invalid handle passed validation")
 	}
-	if err := postTextKeys(0, 42, "abc", 0); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if err := postTextKeys(0, 42, "abc", 0, InputFocusMessages); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("postTextKeys err = %v", err)
 	}
 	if err := postClick(0, 42, 1, 2); err == nil || !strings.Contains(err.Error(), "refusing") {
