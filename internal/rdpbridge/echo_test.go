@@ -34,6 +34,26 @@ func TestIdleEchoShowsOnlyProbeLines(t *testing.T) {
 
 func utf8Valid(s string) bool { return strings.ToValidUTF8(s, "?") == s }
 
+func TestCutBytesKeepsWholeCharacters(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		n    int
+		want string
+	}{
+		{"xjab", 10, "xjab"},
+		{"xjab", 4, "xjab"},
+		{"xjab", 3, "xja"},
+		{"xjé", 3, "xj"}, // é is two bytes: cutting at 3 would split it
+		{"xjé", 4, "xjé"},
+		{"xjab", 0, ""},
+		{"xjab", -1, ""},
+	} {
+		if got := cutBytes(c.s, c.n); got != c.want {
+			t.Errorf("cutBytes(%q, %d) = %q, want %q", c.s, c.n, got, c.want)
+		}
+	}
+}
+
 func TestIdlePayloadRoundTrip(t *testing.T) {
 	for _, echo := range []string{"", "xjbcde abc", "xj" + strings.Repeat("z", 46)} {
 		idle, echoes, got := parseIdlePayload(idleCodePayload(echo))

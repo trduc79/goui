@@ -432,9 +432,7 @@ const echoRedraw = 50 * time.Millisecond
 func echoIdle(ctx context.Context, bb *Billboard, p visualcode.Params) (stop func(), err error) {
 	max := p.CapacityBytes() - len(idlePayload) - 1
 	draw := func(echo string) error {
-		if len(echo) > max {
-			echo = echo[:max] // a code smaller than the default; echoMax fits the default
-		}
+		echo = cutBytes(echo, max) // a code smaller than the default; echoMax fits the default
 		img, err := p.Encode(visualcode.Header{Ver: 1, Seq: 0, Total: 1}, idleCodePayload(echo))
 		if err != nil {
 			return err

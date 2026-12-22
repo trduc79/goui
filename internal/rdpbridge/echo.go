@@ -44,14 +44,22 @@ func idleEcho(partial string) string {
 	if len(partial) < len(echoPrefix) || !strings.EqualFold(partial[:len(echoPrefix)], echoPrefix) {
 		return ""
 	}
-	if len(partial) <= echoMax {
-		return partial
+	return cutBytes(partial, echoMax)
+}
+
+// cutBytes cuts s to at most n bytes without splitting a character, such as
+// an é that a foreign layout produced.
+func cutBytes(s string, n int) string {
+	if n < 0 {
+		n = 0
 	}
-	cut := echoMax
-	for cut > 0 && !utf8.RuneStart(partial[cut]) {
-		cut-- // do not split a character a layout produced
+	if len(s) <= n {
+		return s
 	}
-	return partial[:cut]
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // idleCodePayload is the idle code of a helper that echoes, showing echo.
