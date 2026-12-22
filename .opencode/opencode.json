@@ -5,13 +5,11 @@
       "goui": {
         "type": "local",
         "command": [
-          "powershell.exe",
-          "-NoProfile",
-          "-NoLogo",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          "scripts\\Start-GouiMCP.ps1"
+          "cmd.exe",
+          "/d",
+          "/s",
+          "/c",
+          "scripts\\Start-GouiMCP.cmd"
         ],
         "cwd": ".",
         "protocol": "legacy"
