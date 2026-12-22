@@ -301,23 +301,30 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			return remoteCall{op: rdpbridge.ExecRecipe, arg: arg, render: render}, err
 		}
 		query := strings.Join(args, " ")
+		var fileRef string
 		if c.file != "" {
 			if query != "" {
 				return remoteCall{}, errors.New("sql: give the query as arguments or with -f, not both")
 			}
-			b, err := os.ReadFile(c.file)
-			if err != nil {
-				return remoteCall{}, err
+			if isUploadRef(c.file) {
+				// An upload on the remote: the helper reads it, nothing crosses
+				// the link.
+				fileRef = strings.TrimPrefix(c.file, "@")
+			} else {
+				b, err := os.ReadFile(c.file)
+				if err != nil {
+					return remoteCall{}, err
+				}
+				if !utf8.Valid(b) {
+					return remoteCall{}, fmt.Errorf("sql: %s is not UTF-8", c.file)
+				}
+				query = string(b)
 			}
-			if !utf8.Valid(b) {
-				return remoteCall{}, fmt.Errorf("sql: %s is not UTF-8", c.file)
-			}
-			query = string(b)
 		}
-		if strings.TrimSpace(query) == "" {
+		if strings.TrimSpace(query) == "" && fileRef == "" {
 			return remoteCall{}, errors.New("usage: goui remote sql [-host alias] [-db name] \"SELECT ...\"   or   goui remote sql hosts|dbs|tables|cols|count|top ...   (-p value binds @p1, @p2...)")
 		}
-		req := shellreq.SQLReq{Host: c.host, DB: c.db, Query: query, Params: c.params, Timeout: c.timeout, Opts: opts}
+		req := shellreq.SQLReq{Host: c.host, DB: c.db, Query: query, Params: c.params, Timeout: c.timeout, FileRef: fileRef, Opts: opts}
 		if err := shellx.CheckSQLRequest(req); err != nil {
 			return remoteCall{}, err
 		}
@@ -329,20 +336,25 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			return remoteCall{}, fmt.Errorf("ps: unexpected argument %q (give the script with -c or -f)", args[0])
 		}
 		script := c.script
+		var fileRef string
 		if c.file != "" {
 			if script != "" {
 				return remoteCall{}, errors.New("ps: give -c or -f, not both")
 			}
-			b, err := os.ReadFile(c.file)
-			if err != nil {
-				return remoteCall{}, err
+			if isUploadRef(c.file) {
+				fileRef = strings.TrimPrefix(c.file, "@") // an upload on the remote
+			} else {
+				b, err := os.ReadFile(c.file)
+				if err != nil {
+					return remoteCall{}, err
+				}
+				if !utf8.Valid(b) {
+					return remoteCall{}, fmt.Errorf("ps: %s is not UTF-8", c.file)
+				}
+				script = string(b)
 			}
-			if !utf8.Valid(b) {
-				return remoteCall{}, fmt.Errorf("ps: %s is not UTF-8", c.file)
-			}
-			script = string(b)
 		}
-		if strings.TrimSpace(script) == "" {
+		if strings.TrimSpace(script) == "" && fileRef == "" {
 			return remoteCall{}, errors.New("usage: goui remote ps -c \"<script>\"  or  -f script.ps1  [-p name=value ...] [-as text|table|json]")
 		}
 		if len(script) > shellreq.MaxScript {
@@ -357,7 +369,7 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 		default:
 			return remoteCall{}, fmt.Errorf("-as must be text, table or json, not %q", opts.As)
 		}
-		req := shellreq.PSReq{Script: script, Opts: opts}
+		req := shellreq.PSReq{Script: script, FileRef: fileRef, Opts: opts}
 		for _, p := range c.params {
 			k, v, ok := strings.Cut(p, "=")
 			if !ok || k == "" {

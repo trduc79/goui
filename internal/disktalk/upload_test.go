@@ -68,6 +68,62 @@ func diskCall(t *testing.T, h *Helper, r shellreq.DiskReq) (map[string]any, erro
 	return m, nil
 }
 
+// A staged upload is found by its id or a unique prefix, and only when it is
+// verified and unchanged.
+func TestStagedUpload(t *testing.T) {
+	root := t.TempDir()
+	uid := "0102030405060708"
+	dir := filepath.Join(root, uid)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("SELECT 1")
+	sum := sha256.Sum256(data)
+	if err := os.WriteFile(filepath.Join(dir, "q.sql"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(map[string]any{"name": "q.sql", "sha256": hex.EncodeToString(sum[:]), "bytes": len(data)})
+	if err := os.WriteFile(filepath.Join(dir, "upload.json"), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := StagedUpload(root, uid); err != nil || string(b) != "SELECT 1" {
+		t.Errorf("%q %v", b, err)
+	}
+	if _, err := StagedUpload(root, "0102"); err != nil {
+		t.Errorf("a prefix: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "01029999aaaaaaaa"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StagedUpload(root, "0102"); err == nil {
+		t.Error("an ambiguous prefix was accepted")
+	}
+	if _, err := StagedUpload(root, "ffff"); err == nil {
+		t.Error("an unknown id was accepted")
+	}
+	if _, err := StagedUpload(root, "zz"); err == nil {
+		t.Error("a non-hex id was accepted")
+	}
+	// A folder without a record is not an upload.
+	d3 := filepath.Join(root, "aaaaaaaaaaaaaaaa")
+	if err := os.MkdirAll(d3, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d3, "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StagedUpload(root, "aaaa"); err == nil {
+		t.Error("an unverified folder was accepted")
+	}
+	// Changed content is refused.
+	if err := os.WriteFile(filepath.Join(dir, "q.sql"), []byte("DELETE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StagedUpload(root, uid); err == nil {
+		t.Error("tampered content was accepted")
+	}
+}
+
 // A host name can never leave the staging folder.
 func TestUploadName(t *testing.T) {
 	for in, want := range map[string]string{

@@ -102,6 +102,10 @@ goui remote disk put data.zip                          only stage the file on th
 - `install` is a second request: `goui` renames the running exe to a `.old` file, puts the upload in its
   place and restarts the helper; a plugin exe is replaced the same way (the old one kept as
   `.old`) and takes effect when the plugin restarts.
+- `sql -f @<uid>` and `ps -f @<uid>` use a staged upload as the query or script (a unique prefix
+  of its id is enough, at least 4 hex digits; `-f` is what marks it, so a script that merely starts
+  with `@deadbeef` still runs as written). The helper reads the file, so nothing of it crosses the
+  link; only a verified upload (its sha256 still matches) is accepted.
 - Both steps are audited on the helper (`disk.upload`, `disk.install`).
 
 ### Running requests with no session open (queue)
@@ -211,4 +215,3 @@ opens it with its own tools. The export tool needs `-disk` on the helper.
   remote, and the table is not in metrics-and-tuning.md yet. The defaults above are estimates from
   the plan. Antivirus and disconnect behaviour still need a person.
 - **D3** the long run test.
-- **D4** using an upload as a query or script file (`sql -f @u12`, `ps -f @u12`).

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"goui/internal/disktalk"
 	"goui/internal/rdpbridge"
@@ -836,6 +837,60 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 	}
 	fmt.Printf("%v: %v\n", m["target"], m["msg"])
 	return nil
+}
+
+// uploadRoot is where a pulled upload is staged on this machine.
+func uploadRoot() string {
+	dir := filepath.Join(goHome(), "goui", "shell")
+	if shellSvc != nil {
+		dir = shellSvc.Config().Dir
+	}
+	return filepath.Join(dir, "disk", "uploads")
+}
+
+// isUploadRef reports whether -f names an upload on the remote ("@<hex>", at
+// least 4 digits) rather than a file here.
+func isUploadRef(s string) bool {
+	if !strings.HasPrefix(s, "@") {
+		return false
+	}
+	ref := strings.ToLower(strings.TrimPrefix(s, "@"))
+	return len(ref) >= 4 && strings.Trim(ref, "0123456789abcdef") == ""
+}
+
+// resolveUploadRef replaces a file_ref (sql or ps) with the content of a
+// verified upload on this machine. Only the upload area is read, and only bytes
+// that still match the recorded sha256. A script or query that merely starts
+// with "@" is not a reference: the host marks a real one in file_ref.
+func resolveUploadRef(root string, op uint8, arg string) (string, error) {
+	var req map[string]json.RawMessage
+	if json.Unmarshal([]byte(arg), &req) != nil {
+		return arg, nil // not a JSON request: the family will say why
+	}
+	field := ""
+	switch op {
+	case rdpbridge.ExecSQL:
+		field = "query"
+	case rdpbridge.ExecPS, rdpbridge.ExecPSStream:
+		field = "script"
+	default:
+		return arg, nil
+	}
+	var ref string
+	if json.Unmarshal(req["file_ref"], &ref) != nil || ref == "" {
+		return arg, nil
+	}
+	b, err := disktalk.StagedUpload(root, ref)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.Valid(b) {
+		return "", fmt.Errorf("@%s is not UTF-8 text", ref)
+	}
+	req[field], _ = json.Marshal(string(b))
+	delete(req, "file_ref")
+	out, err := json.Marshal(req)
+	return string(out), err
 }
 
 // diskSend sends one disk request through the session and returns its reply.

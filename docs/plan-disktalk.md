@@ -934,8 +934,9 @@ confirmed or changed.
       (about 50 bytes in compact form). The helper reads them through the drive
       worker, checks the sha256 and stages them; `disk install` then replaces
       goui itself (the old exe kept, then a restart) or a plugin exe the helper
-      was configured with - never a path the host names. Using an upload as a
-      query or script file (`sql -f @u12`) is not built.
+      was configured with - never a path the host names. `sql -f @<uid>` and
+      `ps -f @<uid>` use an upload as the query or script (a unique prefix of
+      the id is enough).
 - [x] **Request queue (built, -disk-queue):** sealed `r<16hex>.gdk` requests and
       a fixed-name head `q.gdk`, read by name (no listing), with the same ops,
       families, allowlists and audit as the screen link (the helper calls the
