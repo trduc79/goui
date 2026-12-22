@@ -432,10 +432,15 @@ func (b *benchRun) cleanup() {
 		return
 	}
 	fails := 0
-	for i := len(b.made) - 1; i >= 0; i-- {
-		if err := b.call(func() error { return b.fs.Remove(b.made[i]) }); err != nil {
+	count := func(err error) {
+		// A file a measurement already removed (a delete or a rename) is gone,
+		// not left behind.
+		if err != nil && !IsPathNotFound(err) {
 			fails++
 		}
+	}
+	for i := len(b.made) - 1; i >= 0; i-- {
+		count(b.call(func() error { return b.fs.Remove(b.made[i]) }))
 	}
 	// Folders last, deepest first.
 	dirs := map[string]bool{b.rep.Root: true}
@@ -450,9 +455,7 @@ func (b *benchRun) cleanup() {
 	}
 	sort.Slice(list, func(i, j int) bool { return len(list[i]) > len(list[j]) })
 	for _, d := range list {
-		if err := b.call(func() error { return b.fs.Remove(d) }); err != nil {
-			fails++
-		}
+		count(b.call(func() error { return b.fs.Remove(d) }))
 	}
 	if fails > 0 {
 		b.rep.Notes = append(b.rep.Notes, fmt.Sprintf("%d paths could not be removed (the drive may be down); left behind: %s", fails, b.rep.Root))

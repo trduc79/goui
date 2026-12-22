@@ -43,6 +43,9 @@ latency of stat, create, close, read, rename, delete and listing, and throughput
 sizes, with FILE_FLAG_WRITE_THROUGH and with several files at once. It writes only in its own
 folder and deletes it, and prints a table for metrics-and-tuning.md. Run it inside the remote
 session; the end-to-end delay and a disconnect need the host and are printed as notes.
+`scripts\Measure-Disk.ps1` runs it for you (goui.exe next to the script), adds the environment facts
+(session, PowerShell, redirected drives, free space) and leaves the whole report on the share for the
+host: `.\Measure-Disk.ps1 -Share \\tsclient\G\goui-disk`.
 
 A job comes from any shell call that ran long (see "Jobs" in shell.md). `job export` sends what the
 job **kept** (up to 256 KB / 5000 rows: values are as the job shaped them, times and ids may be
