@@ -374,7 +374,50 @@ func (f *ForegroundTyper) clickCode() error {
 	margin := box.Dx() / 8
 	x := rect.Left + int32(box.Min.X-margin/2)
 	y := rect.Top + int32(box.Min.Y+box.Dy()/2)
+	if err := f.checkClickTarget(x, y); err != nil {
+		return err
+	}
 	return w32.MouseClick(x, y, "left", false)
+}
+
+// ErrClickOutsideSession is returned when the point the host would click is not
+// inside the session's screen area (for example the window moved or was resized
+// since the code was last seen, as it does when the client reconnects). The
+// click is refused, so it cannot hit the title bar's close button or another
+// window, and nothing is typed.
+var ErrClickOutsideSession = errors.New("rdpbridge: the code's position is no longer inside the remote session window " +
+	"(it moved, resized or is covered); nothing was clicked or typed")
+
+// pointInClient reports whether (x, y) lies inside client, with a margin of
+// inset pixels kept clear of its edges.
+func pointInClient(x, y int32, client w32.RECT, inset int32) bool {
+	return x >= client.Left+inset && x < client.Right-inset &&
+		y >= client.Top+inset && y < client.Bottom-inset
+}
+
+// checkClickTarget refuses a click that would not land in the session's client
+// area: not on the title bar, the connection bar or the caption buttons, and not
+// on another window that covers the session.
+func (f *ForegroundTyper) checkClickTarget(x, y int32) error {
+	if !w32.IsWindowVisible(f.Session) || w32.IsIconic(f.Session) {
+		return ErrClickOutsideSession
+	}
+	cr, err := w32.GetClientRect(f.Session)
+	if err != nil {
+		return err
+	}
+	tl, err := w32.ClientToScreen(f.Session, w32.POINT{})
+	if err != nil {
+		return err
+	}
+	client := w32.RECT{Left: tl.X, Top: tl.Y, Right: tl.X + cr.Width(), Bottom: tl.Y + cr.Height()}
+	if !pointInClient(x, y, client, 4) {
+		return ErrClickOutsideSession
+	}
+	if hit := w32.WindowFromPoint(w32.POINT{X: x, Y: y}); hit == 0 || w32.RootWindow(hit) != w32.RootWindow(f.Session) {
+		return ErrClickOutsideSession
+	}
+	return nil
 }
 
 // TypeLine brings the session forward if needed, clicks the code so the remote
