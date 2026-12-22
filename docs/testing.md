@@ -22,6 +22,7 @@ skips when Azure CLI is not installed. No Azure sign-in or network is needed.
 | Env var | Enables |
 |---|---|
 | `GOUI_OPTICAL_LIVE=1` | optical link over a real billboard on this PC (loopback) |
+| `GOUI_PROBE_LIVE=1` | `TestLiveDecoyRows`: the decoy probes (rows 10, 11, 12) against goui's own windows. It takes the foreground for a few seconds, presses Shift and types into those windows |
 | `GOUI_LIVE_TEAMS=1` | Teams steps (needs a Teams window already open) |
 | `GOUI_LIVE_FULL=1` | `TestLiveFullRounds` |
 | `GOUI_ROUNDS=N` | number of rounds |

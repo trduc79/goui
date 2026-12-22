@@ -114,9 +114,15 @@ func postTextKeys(session, hwnd uintptr, text string, delay time.Duration, techn
 }
 
 // postKeys posts text to hwnd with tech, as postTextKeys describes, without
-// checking that hwnd is a session's input window. Only postTextKeys and tests
-// that post to goui's own windows call it.
+// checking that hwnd is a session's input window. Only postTextKeys, the decoy
+// probes and tests that post to goui's own windows call it.
 func postKeys(hwnd uintptr, text string, delay time.Duration, tech InputTechnique) error {
+	return postKeysChecked(hwnd, text, delay, tech, true)
+}
+
+// postKeysChecked is postKeys; checkModifiers false posts even while a
+// modifier is held, which only the modifier-bleed probe (#10) does on purpose.
+func postKeysChecked(hwnd uintptr, text string, delay time.Duration, tech InputTechnique, checkModifiers bool) error {
 	if tech == InputTechniqueAuto {
 		tech = InputFocusMessages // auto is a request; the connect resolves it, this is a safety net
 	}
@@ -139,7 +145,7 @@ func postKeys(hwnd uintptr, text string, delay time.Duration, tech InputTechniqu
 			if r == '\r' {
 				continue
 			}
-			if w32.AnyModifierHeld() {
+			if checkModifiers && w32.AnyModifierHeld() {
 				return ErrModifierHeld
 			}
 			if !w32.PostMessage(hwnd, 0x0102 /* WM_CHAR */, uintptr(r), 0) {
@@ -159,7 +165,7 @@ func postKeys(hwnd uintptr, text string, delay time.Duration, tech InputTechniqu
 		if vk == 0 {
 			return fmt.Errorf("cannot post rune %q: only letters, digits, space and Enter are supported", r)
 		}
-		if w32.AnyModifierHeld() {
+		if checkModifiers && w32.AnyModifierHeld() {
 			return ErrModifierHeld
 		}
 		down, up := keyMessages(vk)

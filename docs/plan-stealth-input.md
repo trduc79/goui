@@ -6,10 +6,14 @@ through the hub too (and so every MCP remote tool): the hub carries the
 technique since #79, checked live on 2026-12-22. Steps 1 to 5 of the order
 of work are done (step 3 in #88, with the goodbye fix in #87; step 4, the
 mode decided at connect, in #90; step 5, the helper's echo, in #91). Step 6,
-the technique ladder, is built (#92) and waits for its first run against a
-redeployed helper in the RDP session. The shell commands take `-input` since
+the technique ladder, is built (#92) and ran live in mstsc on 2026-12-23 (the
+Windows App is still to run). The shell commands take `-input` since
 #93. The helper is now redeployed from the host with `goui remote update`
-(MCP `goui_remote_update`; operations.md), no longer by hand. Step 8, the read side, is built (#94): a locked workstation pauses, and
+(MCP `goui_remote_update`, #96; operations.md), no longer by hand. Step 7,
+the decoy probes, is built for rows #10, #11 and #12 (`goui remote
+probe-input`, #97) and ran in mstsc on 2026-12-23: #10 and #11 positive (their
+gates are in place), #12 clean, and `attach` brings the session to the front
+(section 11; decision 6). Step 8, the read side, is built (#94): a locked workstation pauses, and
 a minimized session is restored behind the user's windows; the lock and R4
 still need a run by hand. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
@@ -334,6 +338,9 @@ default for background mode is `focus` (least invasive: no thread attach, no
 synchronous send that could hang). `attach` is kept as a fallback technique;
 `sendtimeout` is the last resort.
 
+Revised 2026-12-23: in the decoy probes (below), `attach` brought the session
+to the front, and `sendtimeout` did not deliver a probe line.
+
 ### Remaining probe rows
 
 | Row | Technique | Status | Reason |
@@ -341,9 +348,9 @@ synchronous send that could hang). `attach` is kept as a fallback technique;
 | #2 | `WM_CHAR` per rune | **run, negative** (as expected) | `-technique char` while behind: no helper answer. Key messages stay the only text path. |
 | #8 | posted wheel | not run, **not needed** | the link only types. Revisit only if a background `remote act` scroll is wanted |
 | #9 | clipboard paste | **dropped** | overwrites the user's clipboard on both ends; key messages work |
-| #10 | modifier bleed | not run, **redesigned** | runs without the user's hands, with a decoy window and Shift only (13.7) |
-| #11 | user interleave | not run, **redesigned** | same decoy approach (13.7) |
-| #12 | local capture (new) | not run | does the client take the user's local keys while it believes it has focus? (13.7) |
+| #10 | modifier bleed | **run 2026-12-23, positive** | with a decoy window and Shift only (13.7); decoy probes, below |
+| #11 | user interleave | **run 2026-12-23, positive** | same decoy approach (13.7); decoy probes, below |
+| #12 | local capture (new) | **run 2026-12-23, clean** | the client does not take the user's local keys (13.7); decoy probes, below |
 | 7b | posted click while red (new) | not run | decides whether background mode ever clicks (13.3) |
 
 ### Live check through the hub (2026-12-22, after #84 and #85)
@@ -406,6 +413,41 @@ posts its goodbye with `focus`, and the re-run showed `goodbye sent`.
 
 Not run live: auto against a locked remote (the code is not seen, so auto
 fails without taking the window). `connectStepAction` covers it.
+
+### Decoy probes (2026-12-23, step 7)
+
+Same mstsc session (mstsc.exe 10.0.26100.10248), helper build 7c255690,
+Caps Lock off, the session behind VS Code. Command: `goui remote
+probe-input -hwnd <session> -json`, from a build of #97. The run took 12 s,
+and the user's window was in front again afterwards. `TestLiveDecoyRows` on
+goui's own windows gave the same three verdicts.
+
+| Row | Technique | Result | Evidence |
+| --- | --- | --- | --- |
+| baseline | `focus` | **delivers** | the probe line came back whole |
+| baseline | `sendtimeout` | **not delivered** | no echo within 1.5 s, though it answered a ping on 2026-12-22 (above). Not yet explained |
+| baseline | `attach` | **brings the session to the front** | its `SetFocus` activates the session's top-level window. The first run stopped there, and the session stayed in front for about 15 s, until `goui activate` gave the user's window back. Fixed in #97: such a technique is reported (`takes_foreground`) and left out, and the user's window is given back at once |
+| #10 modifier bleed | `focus` | **positive**: every posted key was shifted | `xjlili abcdefghijklmnopqrstuvwxyz234567` came back as `XJLILI ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%^&` |
+| #12 local capture | `focus` | **clean** | the decoy got all of `abc123`; the echo was exactly the probe line |
+| #11 remote interleave | plain post (session in front) | **positive**: the streams mix | `decoy` typed from 80 ms into the line: `xjlgfx abdcdefgehijklcmnopqorstuvywxyz234567` |
+
+What this means:
+
+- **#10:** mstsc combines the real Shift with posted keys; Ctrl, Alt and Win
+  are presumed to do the same. The per-key modifier check (13.8,
+  `ErrModifierHeld`) is therefore required. It is in place since #88.
+- **#11:** real keys typed into the session while a line is posted land
+  inside the line. The in-front gate (no posting while the session is in
+  front and the keyboard or mouse was used in the last 2 s, 13.8) is
+  therefore required. It is in place since #88.
+- **#12:** clean. `focus` does not take the user's local keys while it tells
+  the client it has focus, so it stays the first rung, with no extra idle
+  wait.
+- **`attach`** is not a background technique in mstsc. The ladder (13.5)
+  still tries it after `focus`: if `focus` ever failed, a connect would bring
+  the session forward and leave it there. Decision 6 in section 15.
+- **`sendtimeout`** did not deliver, so `focus` is the only technique seen
+  working behind the session in this run.
 
 ## 12. Why we are stuck
 
@@ -889,6 +931,40 @@ A bleed into the billboard cannot run anything: lines are sealed frames
 keys reach another remote window between the last black sighting and the
 key, or (#12) if the user's own keys go astray.
 
+**As built (step 7).** `goui remote probe-input [-rows 10,11,12]
+[-techniques focus,attach,sendtimeout]` (`internal/rdpbridge/probeinput*.go`):
+
+- It needs an idle helper that echoes; no link key and no session. It waits
+  up to 20 s for a hub's session to end, and refuses a helper that does not
+  echo (update it with `goui remote update`).
+- Baseline first: one probe line per technique, with every gate on and the
+  session behind. Only the techniques that deliver are measured.
+- The decoy is a small local `Billboard`. It and the session are brought
+  forward with `w32.ActivateWithoutKeys`, which is `Activate` without its Alt
+  tap and title-bar click, so no key reaches the user's app. A row is skipped
+  if Windows refuses, if the keyboard or mouse was used in the last second, or
+  if the helper's code is not black. The user's window is noted first and
+  given back after #11 and on every way out, errors included.
+- A technique whose baseline brings the session to the front by itself is
+  not a background technique: it is reported (`takes_foreground`), the
+  user's window is given back at once, and it is not measured.
+- #10 presses real Shift (the decoy in front), posts the probe line with the
+  modifier check off (`postKeysChecked`), and releases Shift whatever happens.
+  The stop key (Insert x5) and Ctrl+C release it too (`ReleaseProbeKeys`).
+  Case is read against Caps Lock's state.
+- #12 types `abc123` with real key presses into the decoy while the probe line
+  is posted, then compares what the decoy got and what the echo holds beyond
+  the probe line.
+- #11 brings the session forward and types `decoy` with real key presses,
+  80 ms after the probe line starts, so the line still starts with the probe
+  and is echoed. Keys after the whole line count as "extended, not mixed";
+  keys inside it as mixed.
+- Each row reports clean, positive, inconclusive (the probe line itself did not
+  come back whole) or skipped, with the probe, the echo and the keys sent.
+- `TestLiveDecoyRows` (`GOUI_PROBE_LIVE=1`) runs the three rows against goui's
+  own windows: it checks the mechanics, not a client's habits.
+- Row 7b needs a probe-only helper op and comes separately.
+
 ### 13.8 Gates on every posted piece
 
 In `postedDelivery.beforePiece` and inside `postTextKeys`:
@@ -1000,8 +1076,8 @@ default throughout.
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | **Merged** (#88; goodbye fix #87). A background ping answers without the posted click (section 11). Yellow waits and the modifier gate are unit-tested; holding Shift by hand is still to try |
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | **Merged** (#90). Pure table test passes; `auto -technique post` fell back at the hello step after 8 s and answered `pong` (section 11). The locked remote is covered by the table test, not run live |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | **Done** (#91). Payload tests pass; `TestLiveIdleEcho` posts a probe line to a local `Billboard` and reads the whole echo in 380-410 ms. Not yet sent at connect (step 6). The helper in the RDP session still has to be redeployed |
-| 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. Waiting: a run against a redeployed helper, in mstsc and then the Windows App (msrdc) |
-| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | results recorded in section 11 |
+| 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. **Ran live in mstsc** on 2026-12-23, on helpers updated with `goui remote update` (#96): "probe line with focus: delivered", "mstsc.exe 10.0.26100.10248 posts with focus", background input on every connect, 0 samples with the session in front. Waiting: the Windows App (msrdc) |
+| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | **Built** (#97) for #10, #11, #12 (13.7, "As built"); pure tests and `TestLiveDecoyRows` pass. **Ran in mstsc** on 2026-12-23 (section 11): #10 and #11 positive, their gates already in place (13.8); #12 clean; `attach` brings the session to the front (decision 6). 7b: to build (a probe-only helper op) |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | **Built** (#94): the lock pause and the restore behind are unit- and live-tested locally. By hand: lock the workstation during a background command, and R4 |
 | 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | a remote tool queued without a mode lands in the lane its input mode needs; two background jobs on the same app never overlap |
 | 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code |
@@ -1023,12 +1099,20 @@ default throughout.
    it is not yet confirmed by the owner. Changing it means changing one
    function, `idleEcho`.
 4. **Default mode.** `auto` needs #10 and #12 clean, the audit field, and a
-   named sign-off (section 6). Who signs off?
+   named sign-off (section 6). Who signs off? Measured in mstsc on
+   2026-12-23: #12 clean; #10 positive, with the per-key modifier check
+   (13.8) as its mitigation. Whether that counts as clean is the owner's call.
 5. **Layouts.** US-compatible only for the first version (the echo refuses
    the rest by measurement), or AZERTY and QWERTZ too (a scan-code table per
    layout, checked by the same echo)? #92 refuses the rest, with an error
    that names the keys and guesses the layout, and auto falls back to the
    foreground, which is not affected. Adding layouts stays open.
+6. **`attach` in the ladder (13.5).** In mstsc, `attach` brings the session
+   to the front (section 11, decoy probes). Options: A, drop it from the
+   automatic ladder (`focus`, then `sendtimeout`) and keep it for an explicit
+   `-technique attach` (recommended); B, keep it, and when a rung brings the
+   session forward, give the user's window back and count the rung as
+   failed. Open.
 
 ## 16. Implementation checklist
 
@@ -1052,7 +1136,8 @@ Probe rows
 - [x] #2 `WM_CHAR` negative
 - [x] #4 `WM_SETFOCUS`, #5 `AttachThreadInput` + `SetFocus`, #6 `SendMessageTimeout`: all work behind, measured with `-direct`
 - [x] #3a upper case not needed (case-insensitive helper)
-- [ ] #10, #11, #12 and 7b with the decoy, after the echo (step 7; decided: never real Ctrl, never into the user's app)
+- [x] #10, #11, #12 with the decoy (step 7; decided: never real Ctrl, never into the user's app). `goui remote probe-input` (#97), run in mstsc on 2026-12-23: #10 and #11 positive (gates in place), #12 clean (section 11)
+- [ ] 7b with the decoy, after its helper op (step 7)
 - won't do: #8 wheel (the link does not need it), #9 clipboard
 
 Hub and mode
@@ -1078,13 +1163,15 @@ Typer
 - [ ] by hand: hold Shift during a background ping; it pauses and goes on after release (step 3)
 - [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
 - [x] technique ladder with memory (step 6). Built in #92; the local live test passes
-- [ ] first run of the ladder against a redeployed helper: mstsc, then the Windows App (step 6)
+- [ ] first run of the ladder against a redeployed helper: mstsc (done 2026-12-23), then the Windows App (step 6)
+- [ ] (!) `attach` brings the session to the front in mstsc: drop it from the ladder or give the window back (decision 6)
+- [ ] find out why `sendtimeout` did not deliver a probe line in mstsc on 2026-12-23, though it answered a ping on 2026-12-22
 
 Helper
 
 - [x] case-insensitive lines and knock, `HelloCapLowerLines`
 - [x] idle-code echo of `xj` probe lines (step 5). Done in #91; the local live test passes
-- [ ] redeploy the helper in the RDP session so it echoes (`goui remote update`, MCP `goui_remote_update`)
+- [x] redeploy the helper in the RDP session so it echoes (`goui remote update`, MCP `goui_remote_update`; done 2026-12-23, build 7c255690)
 - [x] send the probe at connect and act on the result (step 4 of the connect table; step 6). Built in #92
 - [ ] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7)
 
