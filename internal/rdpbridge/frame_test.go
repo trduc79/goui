@@ -9,9 +9,9 @@ func TestFrameRoundTrip(t *testing.T) {
 	cases := []Frame{
 		{Ver: frameVersion, Flags: flagData, Seq: 1, Payload: []byte("hello")},
 		{Ver: frameVersion, Flags: flagData, Seq: 65535, Ack: 7, Payload: bytes.Repeat([]byte{0xAB}, 4096)},
-		{Ver: frameVersion, Flags: flagData, Seq: 2, Payload: nil},                                      // empty data payload
-		{Ver: frameVersion, Seq: 0, Ack: 42},                                                            // pure ack
-		{Ver: frameVersion},                                                                             // ack of nothing
+		{Ver: frameVersion, Flags: flagData, Seq: 2, Payload: nil}, // empty data payload
+		{Ver: frameVersion, Seq: 0, Ack: 42},                       // pure ack
+		{Ver: frameVersion},                                        // ack of nothing
 		{Ver: frameVersion, Flags: flagData | flagPoll, Seq: 1 << 27, Ack: 1 << 20, Payload: []byte{1}}, // big numbers, piggybacked ack
 	}
 	for i, in := range cases {
@@ -43,6 +43,7 @@ func TestFrameDecodeErrors(t *testing.T) {
 	if _, err := decodeFrame(badMagic); err != ErrBadMagic {
 		t.Fatalf("magic: got %v", err)
 	}
+
 
 	// A single bit flip anywhere in the payload must be caught by the CRC.
 	corrupt := append([]byte(nil), good...)
