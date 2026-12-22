@@ -1,6 +1,8 @@
 package radar
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -525,6 +527,100 @@ func (g *ColumnGraph) DataFlowColumns(script, flow string) int {
 		last = out
 	}
 	return n
+}
+
+// ---- dbt manifest + catalog (src=dbt) ----
+
+// dbtManifest is the part of manifest.json the column map needs.
+type dbtManifest struct {
+	Nodes map[string]struct {
+		Name         string `json:"name"`
+		ResourceType string `json:"resource_type"`
+		Schema       string `json:"schema"`
+		Database     string `json:"database"`
+		DependsOn    struct {
+			Nodes []string `json:"nodes"`
+		} `json:"depends_on"`
+	} `json:"nodes"`
+}
+
+// dbtCatalog is the part of catalog.json the column map needs.
+type dbtCatalog struct {
+	Nodes map[string]struct {
+		Metadata struct {
+			Schema   string `json:"schema"`
+			Name     string `json:"name"`
+			Database string `json:"database"`
+		} `json:"metadata"`
+		Columns map[string]struct {
+			Name string `json:"name"`
+		} `json:"columns"`
+	} `json:"nodes"`
+}
+
+// DBTColumns parses a dbt manifest and catalog into column edges. dbt does not
+// store column lineage itself, so a column a parent model also has is a copy
+// edge (src=dbt, conf=medium): the best signal without the compiled SQL.
+func (g *ColumnGraph) DBTColumns(manifest, catalog []byte) (int, error) {
+	var m dbtManifest
+	var cat dbtCatalog
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return 0, fmt.Errorf("manifest.json: %w", err)
+	}
+	if err := json.Unmarshal(catalog, &cat); err != nil {
+		return 0, fmt.Errorf("catalog.json: %w", err)
+	}
+	tableOf := map[string]string{}
+	colsOf := map[string][]string{}
+	for id, n := range cat.Nodes {
+		sch := n.Metadata.Schema
+		if sch == "" {
+			sch = m.Nodes[id].Schema
+		}
+		name := n.Metadata.Name
+		if name == "" {
+			name = m.Nodes[id].Name
+		}
+		if sch == "" || name == "" {
+			continue
+		}
+		key := strings.ToLower(sch + "." + name)
+		tableOf[id] = key
+		seen := map[string]bool{}
+		for _, col := range n.Columns {
+			cl := strings.ToLower(col.Name)
+			if cl == "" || seen[cl] {
+				continue
+			}
+			seen[cl] = true
+			colsOf[id] = append(colsOf[id], cl)
+			g.AddColumn(Column{ID: key + ":" + cl, DS: key, Name: cl, Kind: ColKindColumn})
+		}
+		sort.Strings(colsOf[id])
+	}
+	n := 0
+	for id, node := range m.Nodes {
+		child := tableOf[id]
+		if child == "" {
+			continue
+		}
+		for _, dep := range node.DependsOn.Nodes {
+			parent := tableOf[dep]
+			if parent == "" {
+				continue
+			}
+			for _, col := range colsOf[id] {
+				for _, pc := range colsOf[dep] {
+					if pc != col {
+						continue
+					}
+					g.AddEdge(ColEdge{From: parent + ":" + col, To: child + ":" + col, Kind: ColCopy, Src: "dbt", Conf: "medium"})
+					n++
+				}
+			}
+		}
+	}
+	return n, nil
 }
 
 // copyOrExpr is copy when the expression is just the column (maybe qualified).
