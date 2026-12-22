@@ -44,6 +44,7 @@ func parseTabs(elems []uia.Element) []Tab {
 		}
 		out = append(out, Tab{
 			Name:     name,
+			Position: len(out) + 1,
 			Selected: strings.Contains(strings.ToLower(e.ClassName), "selected"),
 			index:    i,
 		})

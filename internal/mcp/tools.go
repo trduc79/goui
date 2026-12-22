@@ -849,7 +849,7 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_edge_tabs",
-			Description: "List the native Edge tab strip (name, selected state).",
+			Description: "List the native Edge tab strip (1-based position, name, selected state); the position addresses goui_edge_activate_tab's index.",
 			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Edge window handle.")}),
 			run: func(a args) (any, error) {
 				hwnd, _, err := hwndArg(a, "hwnd")
