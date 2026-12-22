@@ -1,7 +1,6 @@
 package rdpbridge
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"image"
@@ -30,7 +29,12 @@ type codeWatcher struct {
 	seen  time.Time       // when the code was last found
 	tint  visualcode.Tint // colour of the code's dark modules in the last sighting
 	badAt time.Time       // when the code was last seen red or yellow
-	idle  bool            // the watcher's last own sighting was the helper's idle code
+	// What the watcher's last own sighting showed of the idle code: whether the
+	// helper was idle (waiting for a knock), whether it echoes probe lines
+	// (13.4), and the echo.
+	idle   bool
+	echoes bool
+	echo   string
 }
 
 // idlePayload is what the helper shows while it waits for a host knock. The
@@ -106,14 +110,18 @@ func (w *codeWatcher) look() {
 	if err != nil {
 		return
 	}
-	box, _, payload, err := w.params.DecodeNear(img, w.box())
+	box, hdr, payload, err := w.params.DecodeNear(img, w.box())
 	if err != nil {
 		return
 	}
 	w.SetTint(visualcode.DarkTint(img, box))
 	w.SetCode(box)
+	idle, echoes, echo := false, false, ""
+	if hdr.Seq == 0 && hdr.Total == 1 { // the idle code is one code, never a chunk
+		idle, echoes, echo = parseIdlePayload(payload)
+	}
 	w.mu.Lock()
-	w.idle = bytes.Equal(payload, idlePayload)
+	w.idle, w.echoes, w.echo = idle, echoes, echo
 	w.mu.Unlock()
 }
 
@@ -123,6 +131,43 @@ func (w *codeWatcher) helperIdle() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.idle
+}
+
+// helperEchoes reports whether the last sighting showed the idle code of a
+// helper that echoes probe lines.
+func (w *codeWatcher) helperEchoes() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.idle && w.echoes
+}
+
+// waitEcho looks at the session until the idle code echoes the whole probe
+// line, and returns the last echo that held the probe's prefix and nonce. ok is
+// false when none did within timeout: the probe was not delivered. An echo
+// that never grows to the whole line is returned when the time is up, for
+// classifyEcho to call incomplete.
+func (w *codeWatcher) waitEcho(ctx context.Context, probe string, timeout time.Duration) (echo string, ok bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		w.look()
+		w.mu.Lock()
+		got := w.echo
+		w.mu.Unlock()
+		if r, _ := classifyEcho(probe, got); r != echoNone {
+			echo, ok = got, true
+			if echoComplete(probe, got) {
+				return echo, true
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return echo, ok
+		}
+		select {
+		case <-ctx.Done():
+			return echo, ok
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // watch keeps capturing the session every 10 ms until stop is called, so
