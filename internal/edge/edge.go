@@ -11,9 +11,12 @@
 package edge
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"goui/internal/appwin"
+	"goui/internal/w32"
 )
 
 // browser selects msedge.exe content windows. Edge has no tray mode, so
@@ -24,10 +27,33 @@ var browser = appwin.Match{
 	Classes:   []string{"chrome_widgetwin_1"},
 }
 
-// FindWindow locates an Edge browser window (restoring it from the tray if
-// needed). hwnd may be zero to search.
+// FindWindow locates an Edge browser window. hwnd may be zero to search; an
+// explicit handle is validated as an Edge window. A hidden window is restored
+// without activation.
 func FindWindow(hwnd uintptr) (uintptr, error) {
-	return appwin.Resolve(hwnd, browser)
+	if hwnd != 0 {
+		if !w32.IsWindow(hwnd) {
+			return 0, fmt.Errorf("window %#x does not exist", hwnd)
+		}
+		h := w32.RootWindow(hwnd)
+		if !strings.EqualFold(w32.ProcessName(w32.WindowPID(h)), "msedge.exe") {
+			return 0, fmt.Errorf("window %#x is not Microsoft Edge", hwnd)
+		}
+		appwin.RestoreIfHidden(h)
+		return h, nil
+	}
+	all := appwin.List(browser)
+	for _, w := range all {
+		if browserWindow(w.Class, w.Visible, w.Title) {
+			return w.HWND, nil
+		}
+	}
+	if len(all) > 0 { // only hidden/helper windows: restore the best one
+		h := all[0].HWND
+		appwin.RestoreIfHidden(h)
+		return h, nil
+	}
+	return 0, errors.New("Microsoft Edge window not found")
 }
 
 // browserWindow reports whether a window is a usable Edge browser window:

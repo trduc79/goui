@@ -29,11 +29,13 @@ func findOmnibox(elems []uia.Element) int {
 	return -1
 }
 
-// parseTabs lists the tab strip items in order.
+// parseTabs lists the tab strip items in order. Selected comes from the class
+// name only as a hint; Edge marks the active tab through SelectionItem, so the
+// client refines it with IsSelected.
 func parseTabs(elems []uia.Element) []Tab {
 	out := []Tab{}
 	for i, e := range elems {
-		if e.Type != "tabitem" {
+		if e.Type != "tabitem" || e.Offscreen {
 			continue
 		}
 		name := strings.TrimSpace(e.Name)
@@ -49,14 +51,19 @@ func parseTabs(elems []uia.Element) []Tab {
 	return out
 }
 
-// pageTitle is the name of the main web-content document.
+// pageTitle is the name of the largest visible web-content document.
 func pageTitle(elems []uia.Element) string {
+	best := ""
+	bestWidth := int32(200)
 	for _, e := range elems {
-		if e.Type == "document" && strings.TrimSpace(e.Name) != "" && e.Rect.Width > 200 {
-			return strings.TrimSpace(e.Name)
+		if e.Type != "document" || e.Offscreen || strings.TrimSpace(e.Name) == "" {
+			continue
+		}
+		if e.Rect.Width > bestWidth {
+			best, bestWidth = strings.TrimSpace(e.Name), e.Rect.Width
 		}
 	}
-	return ""
+	return best
 }
 
 // securityHints mark prompts that must never be answered automatically.
@@ -65,13 +72,33 @@ var securityHints = []string{"password", "passkey", "certificate", "credential",
 // dialogHints identify a modal container in the tree.
 var dialogHints = []string{"dialog", "sign in", "authentication", "permission"}
 
+// rectWithin reports whether inner is inside outer. Unknown (zero-sized)
+// geometry never proves an element is outside.
+func rectWithin(inner, outer uia.Rect) bool {
+	if outer.Width <= 0 || outer.Height <= 0 || inner.Width <= 0 || inner.Height <= 0 {
+		return true
+	}
+	return inner.X >= outer.X && inner.Y >= outer.Y &&
+		inner.X+inner.Width <= outer.X+outer.Width &&
+		inner.Y+inner.Height <= outer.Y+outer.Height
+}
+
 // parseDialog finds an open modal prompt and reads its text, fields and
-// buttons. It never reads field values.
+// buttons. It never reads field values. The snapshot root (the browser window)
+// is never a dialog, and the scan stops when the flat pre-order list leaves the
+// dialog's rectangle.
 func parseDialog(elems []uia.Element) *Dialog {
 	start := -1
-	for i, e := range elems {
+	for i := 1; i < len(elems); i++ {
+		e := elems[i]
+		if e.Offscreen {
+			continue
+		}
 		if e.Type != "group" && e.Type != "window" {
 			continue
+		}
+		if e.Type == "window" && !strings.Contains(strings.ToLower(e.ClassName), "dialog") {
+			continue // only real dialog windows, never the browser frame
 		}
 		low := strings.ToLower(e.Name + " " + e.ClassName)
 		for _, hint := range dialogHints {
@@ -87,11 +114,15 @@ func parseDialog(elems []uia.Element) *Dialog {
 	if start < 0 {
 		return nil
 	}
-	d := &Dialog{Title: strings.TrimSpace(elems[start].Name)}
+	box := elems[start]
+	d := &Dialog{Title: strings.TrimSpace(box.Name)}
 	for i := start + 1; i < len(elems) && i < start+40; i++ {
 		e := elems[i]
-		if e.Type == "window" && i > start+1 {
-			break
+		if e.Offscreen {
+			continue
+		}
+		if !rectWithin(e.Rect, box.Rect) {
+			break // left the dialog subtree
 		}
 		switch e.Type {
 		case "text":
@@ -128,15 +159,11 @@ func parseStatus(snap uia.Snapshot) Status {
 	if len(snap.Elements) > 0 {
 		st.WindowTitle = snap.Elements[0].Name
 	}
-	tabs := parseTabs(snap.Elements)
-	for _, tab := range tabs {
+	for _, tab := range parseTabs(snap.Elements) {
 		if tab.Selected {
 			st.ActiveTab = tab.Name
 			break
 		}
-	}
-	if st.ActiveTab == "" && len(tabs) > 0 {
-		st.ActiveTab = tabs[0].Name
 	}
 	st.PageTitle = pageTitle(snap.Elements)
 	st.Dialog = parseDialog(snap.Elements)
@@ -169,10 +196,17 @@ func findTab(tabs []Tab, name string, index int) (Tab, error) {
 		}
 	}
 	lower := strings.ToLower(n)
+	var matches []Tab
 	for _, tab := range tabs {
 		if strings.Contains(strings.ToLower(tab.Name), lower) {
-			return tab, nil
+			matches = append(matches, tab)
 		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return Tab{}, fmt.Errorf("tab %q is ambiguous (%d matches); use --index", name, len(matches))
 	}
 	return Tab{}, errTabNotFound(name, index)
 }

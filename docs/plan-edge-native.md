@@ -1,6 +1,6 @@
 # Plan: native Edge application control (not edgeai/CDP)
 
-Status: draft. Goal: control Microsoft Edge as a normal Windows application -
+Status: milestone 1 implemented (`internal/edge` client + CLI/MCP tools); later milestones open. Goal: control Microsoft Edge as a normal Windows application -
 its browser chrome, popup windows, notification bubbles and native dialogs -
 through Win32 window discovery, UI Automation and posted input, with the
 foreground only as an explicit last resort.

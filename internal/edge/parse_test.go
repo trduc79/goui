@@ -26,12 +26,13 @@ func TestFindOmnibox(t *testing.T) {
 
 func TestParseTabs(t *testing.T) {
 	elems := []uia.Element{
-		{Type: "tabitem", Name: "Inbox - Mail", ClassName: "Tab Selected"},
-		{Type: "tabitem", Name: "Docs", ClassName: "Tab"},
-		{Type: "tabitem", Name: "", ClassName: "Tab"}, // skipped
+		{Type: "tabitem", Name: "Inbox - Mail", ClassName: "EdgeTab"},
+		{Type: "tabitem", Name: "Docs", ClassName: "EdgeTab"},
+		{Type: "tabitem", Name: "", ClassName: "EdgeTab"},                           // skipped
+		{Type: "tabitem", Name: "Offscreen", ClassName: "EdgeTab", Offscreen: true}, // skipped
 	}
 	tabs := parseTabs(elems)
-	if len(tabs) != 2 || !tabs[0].Selected || tabs[1].Selected || tabs[1].index != 1 {
+	if len(tabs) != 2 || tabs[0].Selected || tabs[1].Selected || tabs[1].index != 1 {
 		t.Fatalf("tabs = %+v", tabs)
 	}
 	if tab, err := findTab(tabs, "docs", 0); err != nil || tab.Name != "Docs" {
@@ -93,6 +94,7 @@ func TestParseDialogSecurity(t *testing.T) {
 
 func TestParseDialogPermission(t *testing.T) {
 	d := parseDialog([]uia.Element{
+		{Type: "window", Name: "Edge"},
 		{Type: "group", Name: "Permission", ClassName: "dialog"},
 		{Type: "text", Name: "example.com wants to use your microphone"},
 		{Type: "button", Name: "Allow"},
@@ -117,5 +119,69 @@ func TestStatusJSONHidesInternals(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"security":true`) || strings.Contains(string(b), "buttonIdx") {
 		t.Fatalf("JSON = %s", b)
+	}
+}
+
+func TestRootWindowIsNotADialog(t *testing.T) {
+	elems := []uia.Element{
+		{Type: "window", Name: "Sign in - Microsoft Edge", ClassName: "Chrome_WidgetWin_1"},
+		{Type: "edit", Name: "Address and search bar"},
+		{Type: "button", Name: "Close"},
+	}
+	if d := parseDialog(elems); d != nil {
+		t.Fatalf("the browser root matched as a dialog: %+v", d)
+	}
+}
+
+func TestDialogScanStaysInsideDialog(t *testing.T) {
+	elems := []uia.Element{
+		{Type: "window", Name: "Edge"},
+		{Type: "group", Name: "Permission", ClassName: "dialog", Rect: uia.Rect{X: 100, Y: 100, Width: 400, Height: 200}},
+		{Type: "text", Name: "example.com wants your location", Rect: uia.Rect{X: 110, Y: 110, Width: 200, Height: 20}},
+		{Type: "button", Name: "Allow", Rect: uia.Rect{X: 110, Y: 250, Width: 80, Height: 30}},
+		// Outside the dialog box: page content must not be collected.
+		{Type: "edit", Name: "Page search", Rect: uia.Rect{X: 100, Y: 900, Width: 300, Height: 30}},
+		{Type: "button", Name: "Page button", Rect: uia.Rect{X: 500, Y: 900, Width: 80, Height: 30}},
+	}
+	d := parseDialog(elems)
+	if d == nil || len(d.Fields) != 0 || len(d.Buttons) != 1 || d.Buttons[0] != "Allow" {
+		t.Fatalf("dialog = %+v", d)
+	}
+}
+
+func TestPageTitlePrefersLargestVisible(t *testing.T) {
+	elems := []uia.Element{
+		{Type: "document", Name: "Side panel", Rect: uia.Rect{Width: 300, Height: 600}},
+		{Type: "document", Name: "Main page", Rect: uia.Rect{Width: 1200, Height: 800}},
+		{Type: "document", Name: "Hidden", Rect: uia.Rect{Width: 2000, Height: 800}, Offscreen: true},
+	}
+	if got := pageTitle(elems); got != "Main page" {
+		t.Fatalf("pageTitle = %q", got)
+	}
+}
+
+func TestFieldAndButtonMatching(t *testing.T) {
+	d := &Dialog{
+		Fields:    []Field{{Name: "Email"}, {Name: "Email confirmation"}},
+		Buttons:   []string{"Allow", "Allow once"},
+		buttonIdx: []int{3, 4},
+	}
+	if f, err := findField(d, "email"); err != nil || f.Name != "Email" {
+		t.Fatalf("exact field = %+v, %v", f, err)
+	}
+	if _, err := findField(d, "mail"); err == nil {
+		t.Fatal("ambiguous field substring accepted")
+	}
+	if _, err := findField(d, " "); err == nil {
+		t.Fatal("empty field name accepted")
+	}
+	if idx, err := findButton(d, "Allow once"); err != nil || idx != 4 {
+		t.Fatalf("button = %d, %v", idx, err)
+	}
+	if _, err := findButton(d, "llo"); err == nil {
+		t.Fatal("ambiguous button substring accepted")
+	}
+	if _, err := findButton(d, ""); err == nil {
+		t.Fatal("empty button name accepted")
 	}
 }

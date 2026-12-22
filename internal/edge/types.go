@@ -27,7 +27,6 @@ type Dialog struct {
 	Fields    []Field  `json:"fields,omitempty"`
 	Buttons   []string `json:"buttons,omitempty"`
 	Security  bool     `json:"security"` // credential/certificate prompt: never answer it
-	hwnd      uintptr  // window that owns it (the client window for now)
 	buttonIdx []int
 }
 
