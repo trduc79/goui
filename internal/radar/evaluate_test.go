@@ -89,3 +89,71 @@ func TestEvaluateCommitmentsUsesBusinessZone(t *testing.T) {
 		t.Fatalf("after local due plus grace: %+v, %v", alerts, err)
 	}
 }
+
+func TestEvaluateCommitmentsTenWorkingDaysNoFalseMisses(t *testing.T) {
+	api, err := NewAPI(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	config := CommitFile{Commitments: []Commit{{ID: "orders-daily",
+		DS: "sql:dw/orders", Every: Cad1d, Days: "Mon-Fri", By: "06:00",
+		Grace: "10m", Tier: "critical"}}}
+	if err := SaveConfig(filepath.Join(api.store.Dir(), "config", "commitments.json"), config); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	seq := int64(0)
+	add := func(at time.Time) {
+		t.Helper()
+		u := Event{DS: "sql:dw/orders", T: at, Seen: at.Add(time.Minute),
+			Period: at.Format("2006-01-02"), Kind: EvUpdate, How: "probe.fs", Prec: "s"}
+		line, err := json.Marshal(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq++
+		if _, err := api.IngestBatch("remote-a", []WatchEvent{{
+			Seq: seq, At: u.Seen, Kind: "update", Ref: u.DS, Line: string(line),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(day.AddDate(0, 0, -3).Add(-5 * time.Minute))
+	misses := 0
+	for i, working := 0, 0; working < 10; i++ {
+		d := day.AddDate(0, 0, i)
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			continue
+		}
+		expectedMiss := working%3 == 0
+		if !expectedMiss {
+			add(d.Add(-5 * time.Minute))
+		}
+		at := d.Add(11 * time.Minute)
+		alerts, err := api.EvaluateCommitments(at, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotMiss := 0
+		for _, alert := range alerts {
+			if alert.Kind == "missed" {
+				gotMiss++
+				if alert.At.Sub(d.Add(10*time.Minute)) > 15*time.Minute {
+					t.Fatalf("miss for %s fired too late: %s", d, alert.At)
+				}
+			}
+		}
+		if (gotMiss == 1) != expectedMiss {
+			t.Fatalf("%s: expected miss %t, got %+v", d, expectedMiss, alerts)
+		}
+		if alerts, err := api.EvaluateCommitments(at.Add(time.Minute), time.UTC); err != nil || len(alerts) != 0 {
+			t.Fatalf("%s: duplicate transition %+v, %v", d, alerts, err)
+		}
+		misses += gotMiss
+		working++
+	}
+	if misses != 4 {
+		t.Fatalf("ten working days yielded %d misses, want 4", misses)
+	}
+}

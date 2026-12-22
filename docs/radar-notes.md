@@ -176,8 +176,10 @@ starting remote reads or sending notifications. It persists missed and critical
 at-risk transitions, and one landed transition after a previously raised
 miss/at-risk, keyed by commitment, period and kind to suppress repeats across
 ticks and restarts. A dataset with no update evidence does not produce a
-confirmed miss. Tests cover no-evidence behavior, deduplication, late arrival
-and local-zone due/grace boundaries. This does not establish that the source
+confirmed miss. Tests cover no-evidence behavior, deduplication, late arrival,
+local-zone due/grace boundaries and a simulated ten-working-day series with
+exactly one missed transition per missed day within the 15-minute window and
+no false miss for met days. This does not establish that the source
 was actually observed on time: production probe configuration, evidence
 quality, owner-approved routing and observed-day acceptance remain open.
 
