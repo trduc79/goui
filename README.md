@@ -682,6 +682,25 @@ previous topmost state. Pin and queue state live in the process running them —
 the MCP server is the intended long-lived home; standalone CLI `pin` blocks and
 `unpin` only affects that process.
 
+### Cleaning stale data
+
+```powershell
+goui clean                  # dry run: list stale goui/edgeai files
+goui clean --older-than 100h
+goui clean --what edgeai --apply
+goui clean --json
+```
+
+`clean` only considers a fixed allowlist under goui's and edgeai's data folders
+(`%USERPROFILE%\goui`, `%LOCALAPPDATA%\goui`, `%USERPROFILE%\.edgeai`,
+`%LOCALAPPDATA%\edgeai`): hub and orchestrator logs, edgeai cache and expired
+leases, old saved snapshots, disk results and metrics, and edgeai session
+files. Profiles and sign-ins, configuration (`orchestrator.json`,
+`profiles.json`, `com.edgeai.host.json`), `.env`, locks, sockets and the audit
+log are never deleted no matter how old they are. Nothing is deleted without
+`--apply`, symlinks/junctions are never followed, and a file in use is reported
+instead of being forced.
+
 ## MCP server
 
 `goui mcp` speaks MCP (JSON-RPC 2.0, newline-delimited) on stdin/stdout; logs
