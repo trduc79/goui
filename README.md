@@ -675,6 +675,11 @@ Example config for other MCP clients:
 }
 ```
 
+The repository ships `.mcp.json` in the same `mcpServers` format for clients
+that read it (Claude Code and others): it launches
+`scripts\Start-GouiMCP.ps1`, which resolves `bin\goui.exe` relative to the
+repository and keeps the protocol on stdio. Build first with `.\build.ps1`.
+
 Tools (all prefixed `goui_`):
 
 | Tool | Purpose |
