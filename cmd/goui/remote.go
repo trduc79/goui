@@ -371,6 +371,16 @@ func cmdHelper(args []string) error {
 	fs.BoolVar(&shellCfg.ADFWrite, "shell-adf-write", false, "allow the adf write actions (rerun, cancel): two steps, a preview and a confirm token; needs -shell az and the REST path")
 	var radarJSON string
 	fs.StringVar(&radarJSON, "radar", "", "run the Radar watch from this radar.json inside the helper (the schedule is read only from this file; the host can only pause, resume or force it once): see docs/plan-radar.md")
+	fs.Func("fix", "enable fixes: lease (break a blob lease on GOUI_FIX_LEASE_ALLOW, preview then confirm)", func(v string) error {
+		switch v {
+		case "lease":
+			shellCfg.FixLease = true
+			return nil
+		case "":
+			return nil
+		}
+		return fmt.Errorf("-fix: %q is not a fix (lease)", v)
+	})
 	var diskCfg diskFlags
 	diskCfg.register(fs)
 	fs.IntVar(&shellCfg.ScriptCache, "shell-script-cache", 32, "ps scripts kept in memory so the host can run them again by hash (0 = none)")

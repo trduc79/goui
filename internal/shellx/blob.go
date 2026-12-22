@@ -34,9 +34,15 @@ var (
 
 // LoadBlobAllow reads GOUI_BLOB_ALLOW ("acct/container[/prefix],...").
 func LoadBlobAllow(environ []string) ([]BlobScope, error) {
+	return LoadBlobAllowNamed(environ, "GOUI_BLOB_ALLOW")
+}
+
+// LoadBlobAllowNamed reads one allowlist variable (the blob family and the
+// lease fix have separate ones).
+func LoadBlobAllowNamed(environ []string, key string) ([]BlobScope, error) {
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !strings.EqualFold(k, "GOUI_BLOB_ALLOW") {
+		if !ok || !strings.EqualFold(k, key) {
 			continue
 		}
 		var out []BlobScope
@@ -47,20 +53,20 @@ func LoadBlobAllow(environ []string) ([]BlobScope, error) {
 			}
 			parts := strings.SplitN(strings.Trim(item, "/"), "/", 3)
 			if len(parts) < 2 {
-				return nil, fmt.Errorf("GOUI_BLOB_ALLOW: %q is not account/container[/prefix]", shorten(item, 40))
+				return nil, fmt.Errorf("%s: %q is not account/container[/prefix]", key, shorten(item, 40))
 			}
 			sc := BlobScope{Account: parts[0], Container: parts[1]}
 			if len(parts) == 3 {
 				sc.Prefix = strings.Trim(parts[2], "/")
 			}
 			if !blobAccountRe.MatchString(sc.Account) {
-				return nil, fmt.Errorf("GOUI_BLOB_ALLOW: %q is not a storage account name", shorten(sc.Account, 30))
+				return nil, fmt.Errorf("%s: %q is not a storage account name", key, shorten(sc.Account, 30))
 			}
 			if !blobContainerRe.MatchString(sc.Container) {
-				return nil, fmt.Errorf("GOUI_BLOB_ALLOW: %q is not a container name", shorten(sc.Container, 30))
+				return nil, fmt.Errorf("%s: %q is not a container name", key, shorten(sc.Container, 30))
 			}
 			if !blobPathRe.MatchString(sc.Prefix) {
-				return nil, fmt.Errorf("GOUI_BLOB_ALLOW: the prefix of %s/%s has a character that is not allowed", shorten(sc.Account, 30), sc.Container)
+				return nil, fmt.Errorf("%s: the prefix of %s/%s has a character that is not allowed", key, shorten(sc.Account, 30), sc.Container)
 			}
 			out = append(out, sc)
 		}

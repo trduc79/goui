@@ -45,6 +45,9 @@ type Config struct {
 
 	// Blob: the account/container[/prefix] the blob family may read.
 	BlobAllow []BlobScope
+	// The lease fix: off by default, with its own, narrower allowlist.
+	FixLease      bool
+	FixLeaseAllow []BlobScope
 
 	// ScriptCache is how many PowerShell scripts the helper keeps in memory for the
 	// host to run again by hash. Zero: none.
@@ -219,6 +222,13 @@ func New(cfg Config) (*Service, error) {
 	}
 	if err := blobAllowFromEnv(&cfg); err != nil {
 		return nil, err
+	}
+	if cfg.FixLeaseAllow == nil {
+		scopes, err := LoadBlobAllowNamed(os.Environ(), "GOUI_FIX_LEASE_ALLOW")
+		if err != nil {
+			return nil, err
+		}
+		cfg.FixLeaseAllow = scopes
 	}
 	s := &Service{
 		cfg:   cfg,
