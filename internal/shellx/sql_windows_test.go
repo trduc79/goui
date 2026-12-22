@@ -24,7 +24,7 @@ foreach($c in @(@('i',[int]),@('big',[long]),@('d',[decimal]),@('f',[double]),@(
   @('dt',[datetime]),@('dto',[datetimeoffset]),@('g',[guid]),@('bin',[byte[]]),@('n',[string]))){[void]$t.Columns.Add($c[0],$c[1])}
 for($k=0;$k -lt 3;$k++){
  $r=$t.NewRow()
- $r['i']=$k;$r['big']=[long]9007199254740993;$r['d']=[decimal]'12.3400';$r['f']=1.5;$r['nan']=[double]::NaN
+ $r['i']=$k;$r['big']=[long]9007199254740993;$r['d']=[decimal]::Parse('12.3400',[cultureinfo]::InvariantCulture);$r['f']=1.5;$r['nan']=[double]::NaN
  $r['s']='caf'+[char]0xe9+" ""q"" x";$r['b']=($k -eq 1)
  $r['dt']=[datetime]::new(2026,3,10,8,30,15,[DateTimeKind]::Utc).AddMilliseconds($k*250)
  $r['dto']=[datetimeoffset]::new(2026,3,10,10,0,0,[timespan]::FromHours(2))
