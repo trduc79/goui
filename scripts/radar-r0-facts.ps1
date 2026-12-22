@@ -1,6 +1,6 @@
 # R0 facts, short enough to type back.
 # Run it in the remote session (where az / databricks / the factory access are):
-#   powershell -ExecutionPolicy Bypass -File r0.ps1
+#   powershell -ExecutionPolicy Bypass -File radar-r0-facts.ps1
 # It only reads. It prints names, counts, codes and normalized messages - never
 # a token, a secret or a data value. Every section is capped.
 $ErrorActionPreference = 'SilentlyContinue'
@@ -8,13 +8,14 @@ $cap = 3
 
 function Say($k, $v) { '{0}={1}' -f $k, $(if ($null -eq $v -or "$v" -eq '') { '-' } else { "$v" }) }
 
-# az's JSON, from the first '[' (a wrapper banner before it cannot break it).
-function AzJSON([string[]]$AzArgs) {
-  $text = (az @AzArgs 2>$null | Out-String)
-  $i = $text.IndexOf('[')
-  if ($i -lt 0) { $i = $text.IndexOf('{') }
-  if ($i -lt 0) { return @() }
-  return ($text.Substring($i) | ConvertFrom-Json)
+# JSON from a command's output, from the first '[' or '{' on (a wrapper banner
+# may come before it).
+function JsonOf($text) {
+  $t = ($text | Out-String)
+  $i = $t.IndexOf('[')
+  if ($i -lt 0) { $i = $t.IndexOf('{') }
+  if ($i -lt 0) { return $null }
+  return ($t.Substring($i) | ConvertFrom-Json)
 }
 
 # A message with no data values: numbers, GUIDs and quoted values go.
@@ -41,27 +42,34 @@ if ($az) {
   Say 'sub' (az account show --query name -o tsv 2>$null)
   $exts = az extension list --query "[].name" -o tsv 2>$null
   Say 'adf-ext' ($(if (@($exts) -contains 'datafactory') { 'yes' } else { 'no - run: az extension add --name datafactory' }))
-  $facs = @(AzJSON -AzArgs @('datafactory', 'list', '--query', '[].{rg:resourceGroup,name:name}'))
+
+  # Factories of the default subscription; when it has none, say what the
+  # other visible subscriptions have (the ADF may live in another one).
+  $facs = @(JsonOf (az datafactory list --query "[].{rg:resourceGroup,name:name}" -o json 2>$null))
+  $facs = @($facs | Where-Object { $_ -and $_.rg })
   Say 'factories' $facs.Count
   if ($facs.Count -eq 0) {
-    Say 'factories-hint' 'az datafactory list answered nothing (default subscription?)'
+    foreach ($sn in az account list --query "[].name" -o tsv 2>$null | Where-Object { $_ } | Select-Object -First 3) {
+      $n = @(JsonOf (az datafactory list --subscription $sn --query "[].name" -o json 2>$null)).Count
+      Say ('sub ' + $sn) ($n.ToString() + ' factories')
+    }
+    Say 'factories-hint' 'set one with az account set -s <name> and rerun'
   }
   $first = $null
   foreach ($f in $facs | Select-Object -First $cap) {
-    $pipes = @(AzJSON -AzArgs @('datafactory', 'pipeline', 'list', '-g', $f.rg, '--factory-name', $f.name, '--query', '[].name'))
+    $pipes = @(JsonOf (az datafactory pipeline list -g $f.rg --factory-name $f.name --query "[].name" -o json 2>$null))
     Say ("factory " + $f.name) ($pipes.Count.ToString() + " pipelines")
     if (-not $first) { $first = [pscustomobject]@{ rg = $f.rg; name = $f.name; pipes = $pipes } }
   }
 
   if ($first) {
     $rg, $df = $first.rg, $first.name
-    # Definitions of a few pipelines: Execute Pipeline depth and SSIS use.
-    # One list call carries every pipeline definition of the factory: scan them all.
+
+    # One list call carries every pipeline definition of the factory.
     $defs = @{}
     $ssis = 0
     $databricks = 0
-    $all = @(AzJSON -AzArgs @('datafactory', 'pipeline', 'list', '-g', $rg, '--factory-name', $df))
-    foreach ($d in @($all)) {
+    foreach ($d in @(JsonOf (az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null))) {
       $kids = @()
       foreach ($a in @($d.properties.activities)) {
         if ($a.type -eq 'ExecutePipeline') { $kids += $a.typeProperties.pipeline.referenceName }
@@ -82,19 +90,19 @@ if ($az) {
       }
       if ($n -gt $max) { $max = $n }
     }
-    Say 'exec-depth-max' ($max.ToString() + ' (of 8 sampled)')
+    Say 'exec-depth-max' $max
     Say 'ssis-activities' $ssis
     Say 'dbx-activities' $databricks
 
-    # A few recent failures: the leaf activity, its code and a safe message.
+    # A week of failures: the leaf activity, its code and a safe message.
     $to = (Get-Date).ToUniversalTime()
     $from = $to.AddDays(-7)
     $a = $from.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $b = $to.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $runs = az datafactory pipeline-run query-by-factory -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --filters operand=Status operator=Equals values=Failed --query "[].{p:pipelineName,id:runId}" -o json 2>$null | ConvertFrom-Json
+    $runs = JsonOf (az datafactory pipeline-run query-by-factory -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --filters operand=Status operator=Equals values=Failed --query "[].{p:pipelineName,id:runId}" -o json 2>$null)
     Say 'failed-7d' (@($runs).Count)
     foreach ($r in @($runs) | Select-Object -First $cap) {
-      $acts = az datafactory activity-run query-by-pipeline-run --run-id $r.id -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --query "[?status=='Failed'].{t:activityType,a:activityName,c:error.errorCode,m:error.message}" -o json 2>$null | ConvertFrom-Json
+      $acts = JsonOf (az datafactory activity-run query-by-pipeline-run --run-id $r.id -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --query "[?status=='Failed'].{t:activityType,a:activityName,c:error.errorCode,m:error.message}" -o json 2>$null)
       foreach ($x in @($acts) | Select-Object -First 2) {
         Say 'fail' ($x.t + ' ' + $x.c + ' ' + (Norm $x.m))
       }
@@ -104,6 +112,7 @@ if ($az) {
     $pbi = az account get-access-token --resource https://analysis.windows.net/powerbi/api --query expires_on -o tsv 2>$null
     Say 'pbi-token' ($(if ($pbi) { 'yes' } else { 'no' }))
   }
+
   $n = az storage account list --query "length(@)" -o tsv 2>$null | Select-Object -Last 1
   if ("$n" -match '^\d+$') { Say 'storage-accounts' $n } else { Say 'storage-accounts' '-' }
 }
@@ -112,8 +121,9 @@ if ($az) {
 $dbx = Get-Command databricks
 Say 'dbx-cli' ($(if ($dbx) { (databricks --version 2>$null | Select-Object -First 1) } else { 'no' }))
 if ($dbx) {
-  $profiles = databricks auth profiles 2>$null | Select-Object -First 6
-  foreach ($l in $profiles) { if ("$l".Trim()) { Say 'dbx-profile' ("$l".Trim()) } }
+  foreach ($l in (databricks auth profiles 2>$null | Select-Object -First 6)) {
+    if ("$l".Trim()) { Say 'dbx-profile' ("$l".Trim()) }
+  }
 }
 
 # ---- what only you can answer (one short line each) ----
