@@ -1215,6 +1215,52 @@ func uploadName(s string) string {
 	return n
 }
 
+// StagedUpload finds the verified file of an upload: ref is its uid or a unique
+// prefix of it (at least 4 hex digits). It reads only the upload area, and only
+// a file that still matches the sha256 recorded when it was pulled.
+func StagedUpload(root, ref string) (string, error) {
+	ref = strings.ToLower(ref)
+	if len(ref) < 4 || strings.Trim(ref, "0123456789abcdef") != "" {
+		return "", errors.New("an upload id is at least 4 hex digits")
+	}
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return "", errors.New("no uploads yet (goui remote disk put, on the host)")
+	}
+	var match []string
+	for _, e := range ents {
+		if e.IsDir() && strings.HasPrefix(e.Name(), ref) {
+			match = append(match, e.Name())
+		}
+	}
+	switch len(match) {
+	case 0:
+		return "", fmt.Errorf("no upload matches @%s (goui remote disk put)", ref)
+	case 1:
+	default:
+		return "", fmt.Errorf("@%s matches %d uploads; use more hex digits", ref, len(match))
+	}
+	dir := join(root, match[0])
+	b, err := os.ReadFile(join(dir, uploadMetaName))
+	if err != nil {
+		return "", fmt.Errorf("@%s is not a verified upload", match[0])
+	}
+	var meta uploadMeta
+	if json.Unmarshal(b, &meta) != nil || meta.Name == "" {
+		return "", fmt.Errorf("@%s has no upload record", match[0])
+	}
+	p := join(dir, filepath.Base(meta.Name))
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != meta.SHA {
+		return "", errors.New("the upload no longer matches its sha256")
+	}
+	return p, nil
+}
+
 // pruneUploads removes upload folders older than Keep and returns the bytes in
 // the rest, so a host cannot fill the remote's disk with uploads.
 func (h *Helper) pruneUploads() int64 {

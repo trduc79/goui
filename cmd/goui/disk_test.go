@@ -2,6 +2,8 @@ package main
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"os"
@@ -253,6 +255,40 @@ func TestReadQueuedResponse(t *testing.T) {
 	}
 	if _, err := readQueuedResponse(dir, ns, keys, seq+3, "rid-d", 0); err == nil || !strings.Contains(err.Error(), "no answer") {
 		t.Errorf("a missing answer: %v", err)
+	}
+}
+
+// A "@<uid>" script or query is replaced by the staged upload; anything else
+// is left alone.
+func TestResolveUploadRef(t *testing.T) {
+	root := t.TempDir()
+	uid := "0102030405060708"
+	dir := filepath.Join(root, uid)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := []byte("Get-Date")
+	sum := sha256.Sum256(script)
+	if err := os.WriteFile(filepath.Join(dir, "s.ps1"), script, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(map[string]any{"name": "s.ps1", "sha256": hex.EncodeToString(sum[:]), "bytes": len(script)})
+	if err := os.WriteFile(filepath.Join(dir, "upload.json"), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"@0102","raw":false}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil || m["script"] != "Get-Date" {
+		t.Errorf("script = %v (%v)", m["script"], err)
+	}
+	if out, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"1+1"}`); err != nil || !strings.Contains(out, "1+1") {
+		t.Errorf("a plain script changed: %s %v", out, err)
+	}
+	if _, err := resolveUploadRef(root, rdpbridge.ExecPS, `{"script":"@ffff"}`); err == nil {
+		t.Error("an unknown upload was accepted")
 	}
 }
 

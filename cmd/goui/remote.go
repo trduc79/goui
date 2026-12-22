@@ -263,6 +263,11 @@ func registerShellOps(exec *rdpbridge.Executor) {
 	reg := func(name string, op uint8, fn rdpbridge.ExecFunc) {
 		exec.Register(op, func(ctx context.Context, arg string) ([]byte, error) {
 			rdpbridge.Logf("op %s: started", name)
+			if a, err := resolveUploadRef(uploadRoot(), op, arg); err != nil {
+				return nil, err
+			} else {
+				arg = a
+			}
 			res, err := fn(ctx, arg)
 			if err != nil {
 				rdpbridge.Logf("op %s: failed", name)

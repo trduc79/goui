@@ -305,14 +305,20 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			if query != "" {
 				return remoteCall{}, errors.New("sql: give the query as arguments or with -f, not both")
 			}
-			b, err := os.ReadFile(c.file)
-			if err != nil {
-				return remoteCall{}, err
+			if strings.HasPrefix(c.file, "@") {
+				// An upload on the remote: the helper reads it, nothing crosses
+				// the link.
+				query = c.file
+			} else {
+				b, err := os.ReadFile(c.file)
+				if err != nil {
+					return remoteCall{}, err
+				}
+				if !utf8.Valid(b) {
+					return remoteCall{}, fmt.Errorf("sql: %s is not UTF-8", c.file)
+				}
+				query = string(b)
 			}
-			if !utf8.Valid(b) {
-				return remoteCall{}, fmt.Errorf("sql: %s is not UTF-8", c.file)
-			}
-			query = string(b)
 		}
 		if strings.TrimSpace(query) == "" {
 			return remoteCall{}, errors.New("usage: goui remote sql [-host alias] [-db name] \"SELECT ...\"   or   goui remote sql hosts|dbs|tables|cols|count|top ...   (-p value binds @p1, @p2...)")
@@ -333,14 +339,18 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 			if script != "" {
 				return remoteCall{}, errors.New("ps: give -c or -f, not both")
 			}
-			b, err := os.ReadFile(c.file)
-			if err != nil {
-				return remoteCall{}, err
+			if strings.HasPrefix(c.file, "@") {
+				script = c.file // an upload on the remote
+			} else {
+				b, err := os.ReadFile(c.file)
+				if err != nil {
+					return remoteCall{}, err
+				}
+				if !utf8.Valid(b) {
+					return remoteCall{}, fmt.Errorf("ps: %s is not UTF-8", c.file)
+				}
+				script = string(b)
 			}
-			if !utf8.Valid(b) {
-				return remoteCall{}, fmt.Errorf("ps: %s is not UTF-8", c.file)
-			}
-			script = string(b)
 		}
 		if strings.TrimSpace(script) == "" {
 			return remoteCall{}, errors.New("usage: goui remote ps -c \"<script>\"  or  -f script.ps1  [-p name=value ...] [-as text|table|json]")
