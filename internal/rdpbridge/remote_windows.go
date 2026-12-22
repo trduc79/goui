@@ -73,7 +73,10 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	}
 	ct0 := time.Now()
 	defer func() { Stats.Since("connect", ct0) }()
-	typer := newLineTyper(sessionHWND, inputHWND, WindowCapturer{HWND: sessionHWND}, p, o.Technique)
+	// A background or auto connect restores a minimized session behind the
+	// user's windows (R3); the foreground brings it forward anyway.
+	restore := o.Input != InputForeground
+	typer := newLineTyper(sessionHWND, inputHWND, WindowCapturer{HWND: sessionHWND, RestoreMinimized: restore}, p, o.Technique)
 	if o.Input == InputForeground {
 		sess, _, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0)
 		if err != nil {
@@ -104,8 +107,9 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 }
 
 // ErrSessionMinimized is returned when background input finds the session
-// minimized: nothing is drawn, so its code cannot be read.
-var ErrSessionMinimized = errors.New("rdpbridge: the session is minimized; background input needs it visible (restore it without activating first)")
+// minimized and cannot restore it: nothing is drawn, so its code cannot be
+// read.
+var ErrSessionMinimized = errors.New("rdpbridge: the session is minimized and could not be restored; background input needs it visible")
 
 // connectOnce makes one connection attempt with a new connection ID, typing
 // with posted (background) or real (foreground) input. A background attempt
@@ -113,15 +117,23 @@ var ErrSessionMinimized = errors.New("rdpbridge: the session is minimized; backg
 // the steps, reports step 0.
 func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, key []byte, p visualcode.Params, posted bool, helloWait time.Duration) (*HostSession, connectStep, error) {
 	typer.setMode(posted)
+	// A locked local workstation (R5) shows nothing and takes no input: wait
+	// until it is unlocked, as for the Scroll Lock pause, instead of failing
+	// at the code step. The command's own timeout still applies.
+	if err := waitWhilePaused(ctx); err != nil {
+		return nil, 0, err
+	}
 	bt := time.Now()
 	if posted {
-		// Step 1, preflight. (A lock check of the local workstation, R5, comes
-		// with step 8 of the plan.)
-		if w32.IsIconic(session) {
-			return nil, stepPreflight, ErrSessionMinimized
-		}
+		// Step 1, preflight. The handles first: a stale one may name another
+		// app's window now. Then a minimized session, which draws nothing (R3):
+		// restore it behind the user's windows, without activating it, and
+		// leave it so.
 		if !validInputTarget(session, input) {
 			return nil, stepPreflight, fmt.Errorf("rdpbridge: window %#x is not the input window of session %#x", input, session)
+		}
+		if w32.IsIconic(session) && !restoreSessionBehind(session) {
+			return nil, stepPreflight, ErrSessionMinimized
 		}
 	} else {
 		// Bring the session forward before listening: the remote client only
@@ -143,7 +155,7 @@ func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, 
 	if err != nil {
 		return nil, 0, err
 	}
-	transport := NewHostTransport(typer, WindowCapturer{HWND: session}, OpticalOptions{Params: p, OnFound: typer.SetCode, OnTint: typer.SetTint})
+	transport := NewHostTransport(typer, WindowCapturer{HWND: session, RestoreMinimized: posted}, OpticalOptions{Params: p, OnFound: typer.SetCode, OnTint: typer.SetTint})
 	link := NewLink(transport, LinkOptions{Sealer: sealer})
 	pipe := NewMessagePipe(link, OpticalMaxChunk(p, sealer))
 	fail := func(step connectStep, err error) (*HostSession, connectStep, error) {

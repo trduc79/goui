@@ -7,7 +7,10 @@ technique since #79, checked live on 2026-12-22. Steps 1 to 5 of the order
 of work are done (step 3 in #88, with the goodbye fix in #87; step 4, the
 mode decided at connect, in #90; step 5, the helper's echo, in #91). Step 6,
 the technique ladder, is built (#92) and waits for its first run against a
-redeployed helper in the RDP session. Section 12 lists what blocked the work,
+redeployed helper in the RDP session. The shell commands take `-input` since
+#93. Step 8, the read side, is built (#94): a locked workstation pauses, and
+a minimized session is restored behind the user's windows; the lock and R4
+still need a run by hand. Section 12 lists what blocked the work,
 sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
@@ -551,7 +554,9 @@ is typed. Each step passes or decides the outcome:
 - `ConnectHost` runs one attempt per mode (`connectOnce`), each with a new
   connection ID. Steps 1, 2, 3, 5 and 6 are as in the table. Step 4 (echo)
   came with step 6 of the order of work, the ladder (#92; 13.5, as built).
-  The local lock check in step 1 comes with step 8.
+  The local lock check came with step 8 (#94): `connectOnce` waits while
+  the workstation is locked before step 1, and step 1 restores a minimized
+  session behind the user's windows instead of refusing it.
 - Departure: a busy (yellow) helper at step 3 does not make auto fall back.
   The foreground would only take the user's window to wait on the same
   task.
@@ -901,6 +906,39 @@ In `postedDelivery.beforePiece` and inside `postTextKeys`:
    fails while locked.
 5. If #12 is positive: wait for 500 ms of keyboard idle before every piece.
 
+As built (#94), items 4 and R3:
+
+- `w32.WorkstationLocked` is the check above; it also reads true while a
+  UAC prompt has the secure desktop, which holds input just as well.
+- `waitWhilePaused` holds while goui is paused or the workstation is locked
+  (`workstationLocked`, set to the w32 check on Windows), and logs the lock
+  and how long it lasted (`pause.locked`). It already ran before every typed
+  line, between pieces and before every call; `connectOnce` now runs it
+  first too, so a connect waits instead of failing at the code step. The
+  command's timeout still ends the wait.
+- Found on the way: a pause between two pieces did not count as a gate
+  wait, so a sighting from before it let the next piece go out at once. With
+  a lock, the capture is blank throughout: the piece went out 1 ms after the
+  unlock, before the code had been seen again (the test reproduces it). The
+  pause now counts, so only a sighting taken after it does. This holds for
+  the Scroll Lock pause too.
+- R3, decided 2026-12-22: restore, behind, and leave it restored.
+  `w32.RestoreBehind` shows the window with `SW_SHOWNOACTIVATE`, puts it at
+  `HWND_BOTTOM`, and gives the foreground back if the client takes it within
+  300 ms. Step 1 restores a minimized session instead of refusing it
+  (`ErrSessionMinimized` remains for a window that stays minimized), after
+  the handle check, so a stale handle is never restored. A background or
+  auto session's `WindowCapturer` has `RestoreMinimized`: a session
+  minimized while it runs is restored at the next capture. Only an mstsc or
+  msrdc window is ever restored. Counter: `session.restored`.
+- Tests: `waitWhilePaused` with a lock, a pause and a deadline; the piece
+  after a lock waits for the code to be seen again; `TestLiveRestoreBehind`
+  minimizes a local billboard (no code readable), restores it in 305 ms
+  without moving the foreground, and reads the code again.
+- Not run: a real lock (it needs the user's password to unlock) and R4
+  (another virtual desktop; goui cannot move another process's window
+  there). Both are on the checklist as by-hand checks.
+
 ### 13.9 Queue lanes and parallelism
 
 Decided on 2026-12-22 (section 15, decision 2). There are two lanes:
@@ -961,7 +999,7 @@ default throughout.
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | **Done** (#91). Payload tests pass; `TestLiveIdleEcho` posts a probe line to a local `Billboard` and reads the whole echo in 380-410 ms. Not yet sent at connect (step 6). The helper in the RDP session still has to be redeployed |
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. Waiting: a run against a redeployed helper, in mstsc and then the Windows App (msrdc) |
 | 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | results recorded in section 11 |
-| 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | a locked workstation pauses a background command instead of failing it; R4 recorded |
+| 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | **Built** (#94): the lock pause and the restore behind are unit- and live-tested locally. By hand: lock the workstation during a background command, and R4 |
 | 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | a remote tool queued without a mode lands in the lane its input mode needs; two background jobs on the same app never overlap |
 | 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code |
 | 11 | Default | `auto` as the default | only after step 7 is clean and decision 4 in section 15 is made |
@@ -998,11 +1036,12 @@ Read side
 
 - [x] R1 capture while the session is behind another window
 - [x] R2 partly off-screen capture (window at left=-1507: the full 1936x1119 image was captured and the code decoded)
-- [x] R3 minimized is unusable: the capture is a 160x28 placeholder with no code; ConnectHost refuses in background mode (restore without activating first)
-- [ ] R3 follow-up: restore with `SW_SHOWNOACTIVATE` at the bottom of the z-order instead of refusing, if wanted (step 8)
-- [ ] R4 other virtual desktop (step 8)
+- [x] R3 minimized is unusable: the capture is a 160x28 placeholder with no code; ConnectHost refused it in background mode until #94, which restores it behind instead
+- [x] R3 follow-up: restore with `SW_SHOWNOACTIVATE` at the bottom of the z-order instead of refusing (step 8). Decided: restore behind and leave it restored. Done in #94
+- [ ] R4 other virtual desktop, by hand: move the session to another virtual desktop, run `goui remote ping -input background`, record whether it answers (step 8)
 - [x] R5 locked workstation: the capture comes back blank (no code decodable), so background mode must pause rather than fail
-- [ ] R5 follow-up: a w32 lock check, so a locked workstation pauses instead of failing as `ErrBillboardNotVisible` (13.8 item 4; step 8)
+- [x] R5 follow-up: a w32 lock check, so a locked workstation pauses instead of failing as `ErrBillboardNotVisible` (13.8 item 4; step 8). Done in #94
+- [ ] by hand: start a background command that runs about 30 s, lock the workstation (Win+L) for a minute, unlock; it should finish, and the hub log should show the lock and its length (step 8)
 
 Probe rows
 
