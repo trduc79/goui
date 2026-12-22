@@ -1,15 +1,8 @@
 package mcp
 
 import (
-	"strings"
 	"testing"
 )
-
-// closesWindow says whether a chord is the window-close shortcut.
-func closesWindow(chord string) bool {
-	c := strings.ToLower(strings.ReplaceAll(chord, " ", ""))
-	return strings.Contains(c, "alt+") && strings.Contains(c, "f4")
-}
 
 func TestClosesWindow(t *testing.T) {
 	for chord, want := range map[string]bool{
