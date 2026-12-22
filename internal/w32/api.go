@@ -772,7 +772,12 @@ func Activate(hwnd uintptr) bool {
 		}
 	}()
 
-	ShowWindow(root, SW_SHOW)
+	// Only a hidden window needs showing. For a visible one the call does nothing
+	// useful, and a process's first ShowWindow call can take its show-state from
+	// its startup info (a hidden start hides the window), so skip it.
+	if !IsWindowVisible(root) {
+		ShowWindow(root, SW_SHOW)
+	}
 	procBringWindowToTop.Call(root)
 	procSetForegroundWindow.Call(root)
 	if IsForegroundWindow(root) {
