@@ -54,3 +54,60 @@ func (r *RadarWatch) Paused() bool { return r.Runner.Watch.Paused() }
 
 // Close closes the event log.
 func (r *RadarWatch) Close() error { return r.sink.Close() }
+
+// RadarControl is what the host can do to a running watch.
+type RadarControl int
+
+// The host controls.
+const (
+	RadarPause RadarControl = iota
+	RadarResume
+	RadarNow
+)
+
+// LoopEvent is one input of the loop: a timer tick or a control.
+type LoopEvent struct {
+	Tick    bool
+	Control RadarControl
+}
+
+// Handle applies one loop input and returns the events it wrote. It is the
+// loop's body, so a test drives it with a fake clock instead of waiting.
+func (r *RadarWatch) Handle(ctx context.Context, ev LoopEvent) ([]radar.Event, error) {
+	if ev.Tick {
+		return r.Step(ctx)
+	}
+	switch ev.Control {
+	case RadarPause:
+		r.Pause()
+	case RadarResume:
+		r.Resume()
+	case RadarNow:
+		return r.Now(ctx)
+	}
+	return nil, nil
+}
+
+// Loop runs the watch until ctx is done: a timer ticks Step, and control
+// carries pause, resume and now. It returns nil on a normal stop.
+func (r *RadarWatch) Loop(ctx context.Context, tick time.Duration, control <-chan RadarControl) error {
+	if tick <= 0 {
+		tick = 30 * time.Second
+	}
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case ctrl := <-control:
+			if _, err := r.Handle(ctx, LoopEvent{Control: ctrl}); err != nil {
+				return err
+			}
+		case <-t.C:
+			if _, err := r.Handle(ctx, LoopEvent{Tick: true}); err != nil {
+				return err
+			}
+		}
+	}
+}

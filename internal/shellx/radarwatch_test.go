@@ -19,6 +19,73 @@ func (f *fakeWatchJobs) Run(ctx context.Context, job string) ([]radar.JobResult,
 	return []radar.JobResult{{Kind: "run", Ref: job}}, nil
 }
 
+func TestRadarWatchHandle(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "radar.json")
+	if err := os.WriteFile(jsonPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	s, _ := newTestService(t, "az", nil)
+	rw, err := StartRadarWatch(s, jsonPath, filepath.Join(dir, "events.jsonl"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeWatchJobs{}
+	rw.Runner.Jobs = fake
+	ctx := context.Background()
+
+	if ev, err := rw.Handle(ctx, LoopEvent{Tick: true}); err != nil || len(ev) != 5 {
+		t.Fatalf("tick = %v, %v", ev, err)
+	}
+	if _, err := rw.Handle(ctx, LoopEvent{Control: RadarPause}); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Hour)
+	if ev, _ := rw.Handle(ctx, LoopEvent{Tick: true}); len(ev) != 0 {
+		t.Errorf("paused tick = %v", ev)
+	}
+	if ev, err := rw.Handle(ctx, LoopEvent{Control: RadarNow}); err != nil || len(ev) != 5 {
+		t.Errorf("now = %v, %v", ev, err)
+	}
+	if _, err := rw.Handle(ctx, LoopEvent{Control: RadarResume}); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Hour)
+	if ev, _ := rw.Handle(ctx, LoopEvent{Tick: true}); len(ev) != 4 { // map is daily
+		t.Errorf("resumed tick = %v", ev)
+	}
+	rw.Close()
+}
+
+func TestRadarWatchLoopStops(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "radar.json")
+	if err := os.WriteFile(jsonPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newTestService(t, "az", nil)
+	rw, err := StartRadarWatch(s, jsonPath, filepath.Join(dir, "events.jsonl"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw.Runner.Jobs = &fakeWatchJobs{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- rw.Loop(ctx, time.Hour, make(chan RadarControl)) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("loop = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the loop did not stop")
+	}
+	rw.Close()
+}
+
 func TestRadarWatchLoop(t *testing.T) {
 	dir := t.TempDir()
 	jsonPath := filepath.Join(dir, "radar.json")
