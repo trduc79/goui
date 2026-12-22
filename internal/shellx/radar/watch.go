@@ -68,6 +68,10 @@ func (r *Runner) runJobs(ctx context.Context, at time.Time, due []string) ([]Eve
 			continue
 		}
 		for _, res := range results {
+			if (res.Kind == "run" || res.Kind == "map" || res.Kind == "update") && len(res.Line) > 1300 {
+				errs = append(errs, fmt.Errorf("%s: %s event exceeds 1300 bytes", job, res.Kind))
+				continue
+			}
 			out = append(out, r.Watch.Event(at, res.Kind, res.Ref, res.Line))
 		}
 	}

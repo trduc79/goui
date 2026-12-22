@@ -72,8 +72,8 @@ func TestFsProbeAndRun(t *testing.T) {
 	if _, err := RunProbes(context.Background(), pf, "blob:lake/raw/orders/", Targets{}, map[string]Prober{"fs": fake}, ""); err == nil || fake.calls != 0 {
 		t.Errorf("not refused: %v, calls %d", err, fake.calls)
 	}
-	// A kind with no prober on this helper is skipped, not failed.
-	if _, err := RunProbes(context.Background(), pf, "blob:lake/raw/orders/", targets, map[string]Prober{}, ""); err != nil {
-		t.Errorf("missing prober = %v", err)
+	// A configured kind with no prober cannot quietly produce no evidence.
+	if _, err := RunProbes(context.Background(), pf, "blob:lake/raw/orders/", targets, map[string]Prober{}, ""); err == nil {
+		t.Error("missing prober was ignored")
 	}
 }

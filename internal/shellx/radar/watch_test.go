@@ -107,6 +107,24 @@ func TestRunnerStepsDueJobs(t *testing.T) {
 	}
 }
 
+func TestRunnerPreservesStructuredEventsAndRejectsOversize(t *testing.T) {
+	at := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	payload := `{"node":"` + strings.Repeat("x", 400) + `"}`
+	jobs := &fakeJobs{results: map[string][]JobResult{
+		JobRuns: {{Kind: "run", Ref: "r1", Line: payload}},
+		JobMap:  {{Kind: "map", Ref: "n1", Line: strings.Repeat("x", 1301)}},
+	}}
+	sink := &memSink{}
+	r := &Runner{Watch: NewWatch(&Schedule{}, at, time.UTC), Jobs: jobs, Sink: sink, Now: func() time.Time { return at }}
+	events, err := r.Step(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exceeds 1300 bytes") {
+		t.Fatalf("oversized map was not rejected: %v", err)
+	}
+	if len(events) != 1 || events[0].Line != payload || len(sink.got) != 1 {
+		t.Fatalf("structured event was truncated or oversized event written: %+v", events)
+	}
+}
+
 func TestFileSinkReplayRepairsOnlyTornTail(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	sink, err := NewFileSink(path)

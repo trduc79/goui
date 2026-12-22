@@ -101,7 +101,7 @@ func RunProbes(ctx context.Context, pf *ProbeFile, ds string, targets Targets, p
 		}
 		pr, ok := probers[p.Kind]
 		if !ok {
-			continue // no prober for this kind on this helper
+			return nil, fmt.Errorf("%s: no prober for kind %q on this helper", p.ID, p.Kind)
 		}
 		obs, err := pr.Probe(ctx, p, t, period)
 		if err != nil {

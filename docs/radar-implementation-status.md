@@ -115,7 +115,7 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 - [ ] Implement/validate configured allowlisted probe targets and `probe-test`
   on the remote. fs/blob/SQL probers exist, while s3/sftp/sharepoint/delta/
   snowflake/feed execution, stability and completeness semantics need work;
-  `RunProbes` currently skips an unavailable prober. Obtain approvals before
+  `RunProbes` now explicitly rejects an unavailable prober. Obtain approvals before
   network or production-count probes.
 - [~] The host validates bounded event batches, persists a per-source cursor,
   maps packets to incidents, and now ingests verified sealed disktalk Radar

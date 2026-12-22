@@ -143,6 +143,12 @@ as timing evidence. Tests cover a persisted successful run and its 90-second
 median, malformed IDs and helper serialization. Source-specific completion
 timestamps and live ETA accuracy still need real acceptance.
 
+The watch now preserves structured run, map and update JSON instead of cutting
+it to 300 bytes; records above 1300 bytes fail explicitly before being written
+to the helper event log. Compact human-readable event kinds retain their
+300-byte limit. This prevents a larger valid row from turning into malformed
+JSON during transport.
+
 ## Dataset updates and local commitments (2026-12-22)
 
 The hub validates watched `update` records with dataset, event and observation

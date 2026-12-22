@@ -288,7 +288,7 @@ func (w *Watch) Tick(at time.Time) []string {
 func (w *Watch) Event(at time.Time, kind, ref, line string) Event {
 	w.seq++
 	limit := 300
-	if kind == "packet" {
+	if kind == "packet" || kind == "run" || kind == "map" || kind == "update" {
 		return Event{Seq: w.seq, At: at.UTC(), Kind: kind, Ref: ref, Line: strings.TrimSpace(line)}
 	}
 	if len(line) > limit {
