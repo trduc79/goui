@@ -316,6 +316,25 @@ func TestRadarWatchSQLMapRequiresApprovedAlias(t *testing.T) {
 	}
 }
 
+func TestRadarWatchEmitsConfiguredHeartbeat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "radar.json")
+	if err := os.WriteFile(path, []byte(`{"heartbeat":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newTestService(t, "az", nil)
+	w, err := StartRadarWatch(s, path, filepath.Join(dir, "events.jsonl"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	results, err := w.Runner.Jobs.(*RadarJobs).Run(context.Background(), radar.JobHeartbeat)
+	if err != nil || len(results) != 1 || results[0].Kind != "heartbeat" ||
+		results[0].Ref != "" || results[0].Line != "" {
+		t.Fatalf("heartbeat payload = %+v, %v", results, err)
+	}
+}
+
 func TestRadarWatchLoop(t *testing.T) {
 	dir := t.TempDir()
 	jsonPath := filepath.Join(dir, "radar.json")

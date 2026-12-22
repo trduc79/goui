@@ -200,6 +200,14 @@ path, not approval for unattended reads: non-filesystem sources, feed-first
 short-circuiting, per-period scheduling, volume semantics, source budgets,
 quality checks and real arrival-lag measurement remain open.
 
+An operator can also opt into `radar.json` `"heartbeat":true`. The helper
+emits a payload-free heartbeat every minute through the same durable event
+transport; the hub acknowledges it and exposes each source's last event time
+through `/api/radar/health`, including after a hub restart. This is raw
+monitoring evidence, not a `blind` alert: the critical commitment window and
+notification policy still need owner decisions and real disconnected-session
+acceptance.
+
 ## MCP incident context (2026-12-22)
 
 The read-only `radar_incident` tool now retrieves a current incident with

@@ -38,21 +38,24 @@ type watchMap struct {
 }
 
 type ingestCursor struct {
-	Source string `json:"source"`
-	Seq    int64  `json:"seq"`
-	Run    string `json:"run,omitempty"`
-	State  string `json:"state,omitempty"`
+	Source    string    `json:"source"`
+	Seq       int64     `json:"seq"`
+	Run       string    `json:"run,omitempty"`
+	State     string    `json:"state,omitempty"`
+	Heartbeat time.Time `json:"heartbeat,omitempty"`
 }
 
 // EventIngest is the host's acknowledged position for each helper and the
 // latest state of every top-level run. Both are replayed from the host log.
 type EventIngest struct {
-	cursors map[string]int64
-	runs    map[string]string
+	cursors    map[string]int64
+	runs       map[string]string
+	heartbeats map[string]time.Time
 }
 
 func LoadEventIngest(st *Store) (*EventIngest, error) {
-	in := &EventIngest{cursors: map[string]int64{}, runs: map[string]string{}}
+	in := &EventIngest{cursors: map[string]int64{}, runs: map[string]string{},
+		heartbeats: map[string]time.Time{}}
 	err := st.Replay("radar-ingest", func(line []byte) error {
 		var record ingestCursor
 		if err := json.Unmarshal(line, &record); err != nil {
@@ -64,6 +67,9 @@ func LoadEventIngest(st *Store) (*EventIngest, error) {
 		in.cursors[record.Source] = record.Seq
 		if record.Run != "" {
 			in.runs[record.Run] = record.State
+		}
+		if record.Heartbeat.After(in.heartbeats[record.Source]) {
+			in.heartbeats[record.Source] = record.Heartbeat
 		}
 		return nil
 	})
@@ -150,6 +156,10 @@ func validWatchEvent(e WatchEvent) (watchPacket, error) {
 			return watchPacket{}, fmt.Errorf("event %d: invalid dataset precision", e.Seq)
 		}
 	case "refresh", "late", "failure", "error":
+	case "heartbeat":
+		if e.Ref != "" || e.Line != "" {
+			return watchPacket{}, fmt.Errorf("event %d: heartbeat must not carry a payload", e.Seq)
+		}
 	default:
 		return watchPacket{}, fmt.Errorf("event %d: unknown kind %q", e.Seq, e.Kind)
 	}
@@ -271,10 +281,17 @@ func (a *API) IngestBatch(source string, events []WatchEvent) (EventReceipt, err
 			ignored++ // preserved in radar-events for later consumers
 		}
 
-		if _, err := a.store.Append("radar-ingest", e.At, ingestCursor{source, e.Seq, run, state}); err != nil {
+		cursor := ingestCursor{Source: source, Seq: e.Seq, Run: run, State: state}
+		if e.Kind == "heartbeat" {
+			cursor.Heartbeat = e.At
+		}
+		if _, err := a.store.Append("radar-ingest", e.At, cursor); err != nil {
 			return EventReceipt{}, fmt.Errorf("acknowledging event %d: %w", e.Seq, err)
 		}
 		a.ingest.cursors[source] = e.Seq
+		if cursor.Heartbeat.After(a.ingest.heartbeats[source]) {
+			a.ingest.heartbeats[source] = cursor.Heartbeat
+		}
 		if run != "" {
 			a.ingest.runs[run] = state
 		}

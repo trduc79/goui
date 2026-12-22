@@ -115,7 +115,14 @@ func fail(w http.ResponseWriter, code int, format string, args ...any) {
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": a.store.Dir(), "at": time.Now().UTC().Format(time.RFC3339)})
+	a.mu.Lock()
+	heartbeats := make(map[string]time.Time, len(a.ingest.heartbeats))
+	for source, at := range a.ingest.heartbeats {
+		heartbeats[source] = at
+	}
+	a.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": a.store.Dir(),
+		"at": time.Now().UTC().Format(time.RFC3339), "heartbeats": heartbeats})
 }
 
 func (a *API) listIncidents(w http.ResponseWriter, r *http.Request) {

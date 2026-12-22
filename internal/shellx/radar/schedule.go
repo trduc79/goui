@@ -15,13 +15,14 @@ import (
 
 // The jobs the watch can run.
 const (
-	JobFailures = "failures"
-	JobRuns     = "runs"
-	JobDbx      = "dbx"
-	JobPbi      = "pbi"
-	JobMap      = "map"
-	JobMapSQL   = "map-sql"
-	JobProbes   = "probes"
+	JobFailures  = "failures"
+	JobRuns      = "runs"
+	JobDbx       = "dbx"
+	JobPbi       = "pbi"
+	JobMap       = "map"
+	JobMapSQL    = "map-sql"
+	JobProbes    = "probes"
+	JobHeartbeat = "heartbeat"
 )
 
 var jobs = []string{JobFailures, JobRuns, JobDbx, JobPbi, JobMap}
@@ -69,6 +70,7 @@ type Schedule struct {
 	Targets     Targets   `json:"targets,omitempty"` // operator-approved target aliases
 	MapSQLHost  string    `json:"map_sql_host,omitempty"`
 	WhileLocked string    `json:"while_locked,omitempty"` // pause (default), run
+	Heartbeat   bool      `json:"heartbeat,omitempty"`
 }
 
 // LoadSchedule reads and validates radar.json.
@@ -89,13 +91,14 @@ func LoadSchedule(path string) (*Schedule, error) {
 
 // defaultEvery is the interval of a job when radar.json does not set one.
 var defaultEvery = map[string]time.Duration{
-	JobFailures: 10 * time.Minute,
-	JobRuns:     time.Hour,
-	JobDbx:      15 * time.Minute,
-	JobPbi:      30 * time.Minute,
-	JobMap:      24 * time.Hour,
-	JobMapSQL:   24 * time.Hour,
-	JobProbes:   5 * time.Minute,
+	JobFailures:  10 * time.Minute,
+	JobRuns:      time.Hour,
+	JobDbx:       15 * time.Minute,
+	JobPbi:       30 * time.Minute,
+	JobMap:       24 * time.Hour,
+	JobMapSQL:    24 * time.Hour,
+	JobProbes:    5 * time.Minute,
+	JobHeartbeat: time.Minute,
 }
 
 // Validate checks the whole file before the watch starts.
@@ -242,6 +245,9 @@ func NewWatch(s *Schedule, at time.Time, loc *time.Location) *Watch {
 	}
 	if s.MapSQLHost != "" {
 		w.next[JobMapSQL] = at
+	}
+	if s.Heartbeat {
+		w.next[JobHeartbeat] = at
 	}
 	return w
 }

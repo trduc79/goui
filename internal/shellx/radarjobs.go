@@ -95,6 +95,8 @@ func (j *RadarJobs) run(ctx context.Context, name string, args ...string) (*Tabl
 // Run executes one watch job.
 func (j *RadarJobs) Run(ctx context.Context, job string) ([]radar.JobResult, error) {
 	switch job {
+	case radar.JobHeartbeat:
+		return []radar.JobResult{{Kind: "heartbeat"}}, nil
 	case radar.JobProbes:
 		return j.runProbes(ctx)
 	case radar.JobMapSQL:

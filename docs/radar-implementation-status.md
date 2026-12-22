@@ -110,7 +110,8 @@ real-environment "done when" criteria complete on unit-test evidence alone.
 
 - [~] The watch now optionally loads an operator-installed `probes.json`
   and approved fs target aliases, and schedules complete `fs.arrived`
-  `name:yyyyMMdd` observations as deduplicated update events. It still uses UTC
+  `name:yyyyMMdd` observations as deduplicated update events. An opt-in
+  one-minute heartbeat is transported and replayed into hub health. It still uses UTC
   for its fixed jobs and does not run `Crawler` or `Feeds`. Wire
   ADF/DBX/blob-metrics/PBI cursors, feed-first
   short-circuit, per-period windows/settle checks, source budgets, jitter,
