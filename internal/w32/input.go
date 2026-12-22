@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -364,17 +365,33 @@ const (
 )
 
 // FocusWindow attaches to hwnd's input queue (when needed) and gives it
-// keyboard focus. It returns a restore function and whether it worked.
+// keyboard focus. It returns a restore function and whether it worked. The OS
+// thread is locked while attached (AttachThreadInput is per thread) and a hung
+// target is refused instead of blocking goui.
 func FocusWindow(hwnd uintptr) (func(), bool) {
 	tid, _, _ := procGetWindowThreadProcessID.Call(hwnd)
 	if tid == 0 {
 		return func() {}, false
+	}
+	// Never attach to a thread that is not pumping messages: the attach would
+	// block this process until it does.
+	if _, ok := SendMessageTimeout(hwnd, 0x0000 /* WM_NULL */, 0, 0, 0x0002|0x0001, 200); !ok {
+		return func() {}, false
+	}
+	runtime.LockOSThread()
+	locked := true
+	unlock := func() {
+		if locked {
+			runtime.UnlockOSThread()
+			locked = false
+		}
 	}
 	cur, _, _ := procGetCurrentThreadID.Call()
 	attached := false
 	if cur != tid {
 		r, _, _ := procAttachThreadInput.Call(cur, tid, 1)
 		if r == 0 {
+			unlock()
 			return func() {}, false
 		}
 		attached = true
@@ -384,6 +401,7 @@ func FocusWindow(hwnd uintptr) (func(), bool) {
 		if attached {
 			procAttachThreadInput.Call(cur, tid, 0)
 		}
+		unlock()
 	}, true
 }
 
