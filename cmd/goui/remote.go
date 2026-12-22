@@ -905,20 +905,11 @@ func cmdRemote(args []string) error {
 	default:
 		return fmt.Errorf("-input must be foreground, background or auto, not %q", *inputMode)
 	}
-	switch strings.ToLower(strings.TrimSpace(*technique)) {
-	case "", "post":
-		rdpbridge.SetInputTechnique(rdpbridge.InputPost)
-	case "focus":
-		rdpbridge.SetInputTechnique(rdpbridge.InputFocusMessages)
-	case "attach":
-		rdpbridge.SetInputTechnique(rdpbridge.InputAttachFocus)
-	case "sendtimeout":
-		rdpbridge.SetInputTechnique(rdpbridge.InputSendTimeout)
-	case "char":
-		rdpbridge.SetInputTechnique(rdpbridge.InputChar)
-	default:
-		return fmt.Errorf("-technique must be post, focus, attach or sendtimeout, not %q", *technique)
+	tech, err := rdpbridge.ParseInputTechnique(*technique)
+	if err != nil {
+		return err
 	}
+	rdpbridge.SetInputTechnique(tech)
 	conn := remoteConn{
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
 		module: module, quiet: quiet, resistance: codeResistance,
@@ -974,7 +965,8 @@ func executeRemote(call remoteCall, c remoteConn) error {
 	if !c.direct {
 		return runViaHub(call, hubRequest{
 			TimeoutMs: int(c.timeout / time.Millisecond), Hwnd: c.hwnd, Module: c.module, Quiet: c.quiet,
-			Resistance: c.resistance, Posted: rdpbridge.PostedInput(), Strict: rdpbridge.StrictEnabled(), TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
+			Resistance: c.resistance, Posted: rdpbridge.PostedInput(), Strict: rdpbridge.StrictEnabled(),
+			Technique: rdpbridge.CurrentInputTechnique().String(), TypeDelayMs: float64(c.typeDelay) / float64(time.Millisecond),
 		}, c.showStats)
 	}
 	if rdpbridge.IsStreamOp(call.op) {

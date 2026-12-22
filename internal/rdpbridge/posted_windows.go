@@ -45,11 +45,48 @@ const (
 
 var inputTechnique atomic.Int32
 
+// The background default is focus messages: the probe showed plain posting
+// does not reach the helper while the session is behind.
+func init() { inputTechnique.Store(int32(InputFocusMessages)) }
+
 // SetInputTechnique selects how posted keys are delivered.
 func SetInputTechnique(t InputTechnique) { inputTechnique.Store(int32(t)) }
 
 // CurrentInputTechnique returns the selected technique.
 func CurrentInputTechnique() InputTechnique { return InputTechnique(inputTechnique.Load()) }
+
+// String names the technique.
+func (t InputTechnique) String() string {
+	switch t {
+	case InputPost:
+		return "post"
+	case InputAttachFocus:
+		return "attach"
+	case InputSendTimeout:
+		return "sendtimeout"
+	case InputChar:
+		return "char"
+	}
+	return "focus"
+}
+
+// ParseInputTechnique reads a technique name (post, focus, attach, sendtimeout,
+// char); empty means the default, focus.
+func ParseInputTechnique(s string) (InputTechnique, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "focus":
+		return InputFocusMessages, nil
+	case "post":
+		return InputPost, nil
+	case "attach":
+		return InputAttachFocus, nil
+	case "sendtimeout":
+		return InputSendTimeout, nil
+	case "char":
+		return InputChar, nil
+	}
+	return InputFocusMessages, fmt.Errorf("unknown input technique %q (post, focus, attach, sendtimeout, char)", s)
+}
 
 // deliverKeyMessage sends one key message with the selected technique.
 func deliverKeyMessage(hwnd uintptr, msg uint32, vk uint16, lp uintptr) bool {

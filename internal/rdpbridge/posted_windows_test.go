@@ -56,3 +56,18 @@ func TestKeyEncoding(t *testing.T) {
 		t.Fatalf("clickLParam = %#x", lp)
 	}
 }
+
+func TestInputTechniqueNames(t *testing.T) {
+	for _, name := range []string{"post", "focus", "attach", "sendtimeout", "char"} {
+		tech, err := ParseInputTechnique(name)
+		if err != nil || tech.String() != name {
+			t.Errorf("%q -> %v, %v", name, tech, err)
+		}
+	}
+	if tech, err := ParseInputTechnique(""); err != nil || tech != InputFocusMessages {
+		t.Errorf("default = %v, %v", tech, err)
+	}
+	if _, err := ParseInputTechnique("nope"); err == nil {
+		t.Error("unknown technique accepted")
+	}
+}
