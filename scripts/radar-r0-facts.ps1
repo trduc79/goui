@@ -52,19 +52,21 @@ if ($az) {
   if ($first) {
     $rg, $df = $first.rg, $first.name
     # Definitions of a few pipelines: Execute Pipeline depth and SSIS use.
+    # One list call carries every pipeline definition of the factory: scan them all.
     $defs = @{}
     $ssis = 0
     $databricks = 0
-    foreach ($p in $first.pipes | Select-Object -First 8) {
-      $d = az datafactory pipeline show -g $rg --factory-name $df --name $p -o json 2>$null | ConvertFrom-Json
+    $all = az datafactory pipeline list -g $rg --factory-name $df -o json 2>$null | ConvertFrom-Json
+    foreach ($d in @($all)) {
       $kids = @()
       foreach ($a in @($d.properties.activities)) {
         if ($a.type -eq 'ExecutePipeline') { $kids += $a.typeProperties.pipeline.referenceName }
         if ($a.type -eq 'ExecuteSSISPackage') { $ssis++ }
         if ($a.type -like 'Databricks*') { $databricks++ }
       }
-      $defs[$p] = @($kids | Where-Object { $_ })
+      $defs[$d.name] = @($kids | Where-Object { $_ })
     }
+    Say 'scanned' ($defs.Count.ToString() + ' pipeline definitions')
     $max = 0
     foreach ($p in $defs.Keys) {
       $cur, $n, $seen = $p, 1, @{}
@@ -82,11 +84,11 @@ if ($az) {
 
     # A few recent failures: the leaf activity, its code and a safe message.
     $to = (Get-Date).ToUniversalTime()
-    $from = $to.AddHours(-24)
+    $from = $to.AddDays(-7)
     $a = $from.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $b = $to.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $runs = az datafactory pipeline-run query-by-factory -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --filters operand=Status operator=Equals values=Failed --query "[].{p:pipelineName,id:runId}" -o json 2>$null | ConvertFrom-Json
-    Say 'failed-24h' (@($runs).Count)
+    Say 'failed-7d' (@($runs).Count)
     foreach ($r in @($runs) | Select-Object -First $cap) {
       $acts = az datafactory activity-run query-by-pipeline-run --run-id $r.id -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --query "[?status=='Failed'].{t:activityType,a:activityName,c:error.errorCode,m:error.message}" -o json 2>$null | ConvertFrom-Json
       foreach ($x in @($acts) | Select-Object -First 2) {
