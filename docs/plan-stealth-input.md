@@ -397,7 +397,7 @@ session opened in the foreground and reused for a background job skips the
 `HelperSupportsLowerLines` check, which runs only at connect. The typer reads
 the global `PostedInput()` per line, so one session changes mode between jobs
 without anything deciding it. Fix: 13.1 and 13.6. The reuse key is
-**fixed** in #PRNUM; the mode fixed in the typer comes with 13.6.
+**fixed** in #84; the mode fixed in the typer comes with 13.6.
 
 **B5. No signal tells the failures apart.** The knock is the only test.
 "Keys not delivered", "wrong layout" and "helper busy with another session"
@@ -730,7 +730,7 @@ default throughout.
 
 | # | PR | Contents | Done when |
 | --- | --- | --- | --- |
-| 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #PRNUM). Still to see live: `goui remote ping -input background` **without** `-direct`, session behind another window, answers `pong` (the running hub must be restarted to pick up the build) |
+| 1 | Technique through the hub | 13.1 without the refactor: `Technique` in `hubRequest`, package default `focus`, mode and technique in the reuse key. `Input` moves to step 4, where the hub first needs it | **Merged** (#79, #80, #84). Still to see live: `goui remote ping -input background` **without** `-direct`, session behind another window, answers `pong` (the running hub must be restarted to pick up the build) |
 | 2 | Watcher and delivery | 13.6, a pure move. `KeyTyper` already deleted (#82, #83) | watcher tests pass on any OS; live tests pass; foreground ping connects |
 | 3 | Background focus and gates | 13.3 (no click per line, wait for black, yellow waits) and 13.8 items 1-3 | a background command waits through a yellow code instead of failing; holding Shift pauses it |
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | pure table test passes; `auto` with `-technique post` (a forced failure) falls back within 8 s; `auto` against a locked remote does not take the window |
@@ -790,7 +790,7 @@ Hub and mode
 - [x] `-input foreground|background|auto` (`GOUI_REMOTE_INPUT`); the hub carries posted and strict
 - [x] the hub carries the technique; package default `focus` (B1; #79)
 - [x] hub propagation test (#80)
-- [x] mode and technique in the hub's reuse key; an unknown or missing technique no longer keeps the previous request's (B4; #PRNUM)
+- [x] mode and technique in the hub's reuse key; an unknown or missing technique no longer keeps the previous request's (B4; #84)
 - [ ] live check through the hub: `goui remote ping -input background` with the session behind (step 1)
 - [ ] mode decided in `ConnectHost`; delete the CLI re-run and `canFallBackToForeground` (B2; step 4). Supersedes "auto falls back only for pre-delivery errors"
 
