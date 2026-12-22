@@ -498,6 +498,15 @@ junction to it); `scripts\Use-PortableGo.ps1` is also usable standalone:
 go test ./...
 ```
 
+### VS Code
+
+`.vscode\settings.json` points the Go extension (`go.goroot` / `go.gopath`) and
+the integrated terminal at the portable toolchain in `.tools\`, so no Go
+installation is needed on the machine. Run `.\build.ps1` or
+`.\scripts\Use-PortableGo.ps1` once to populate `.tools\` (or make a junction to
+an existing one), then open the folder and install the recommended Go
+extension. `.vscode\extensions.json` recommends it.
+
 ## CLI
 
 Run `goui help` for the full list. Output is JSON; all window/control options are

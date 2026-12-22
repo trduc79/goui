@@ -1,0 +1,23 @@
+{
+  "go.useLanguageServer": true,
+  "go.goroot": "${workspaceFolder}\\.tools\\go",
+  "go.gopath": "${workspaceFolder}\\.tools\\gopath",
+  "go.toolsEnvVars": {
+    "GOMODCACHE": "${workspaceFolder}\\.tools\\gopath\\pkg\\mod",
+    "GOCACHE": "${workspaceFolder}\\.tools\\gocache",
+    "GOENV": "${workspaceFolder}\\.tools\\go.env",
+    "GOTOOLCHAIN": "local"
+  },
+  "go.testEnvVars": {
+    "GOTOOLCHAIN": "local"
+  },
+  "terminal.integrated.env.windows": {
+    "GOROOT": "${workspaceFolder}\\.tools\\go",
+    "GOPATH": "${workspaceFolder}\\.tools\\gopath",
+    "GOMODCACHE": "${workspaceFolder}\\.tools\\gopath\\pkg\\mod",
+    "GOCACHE": "${workspaceFolder}\\.tools\\gocache",
+    "GOENV": "${workspaceFolder}\\.tools\\go.env",
+    "GOTOOLCHAIN": "local",
+    "PATH": "${workspaceFolder}\\.tools\\go\\bin;${env:PATH}"
+  }
+}
