@@ -120,6 +120,10 @@ Foreground queue & pinning:
                                goui_unpin; CLI pin unpins on exit)
   pins                         show the current pin (this process)
   queue                        show foreground queue and pin status
+  clean [--apply] [--older-than 168h] [--what all|goui|edgeai] [--json]
+                               remove stale goui/edgeai logs, caches, old
+                               snapshots and session files (dry run without
+                               --apply; profiles, configs and audit logs stay)
 
 AI / MCP:
   mcp                          run the MCP stdio server (tools are prefixed goui_)
@@ -265,6 +269,8 @@ func run() error {
 		return cmdPins(e, rest)
 	case "queue":
 		return cmdQueue(e, rest)
+	case "clean":
+		return cmdClean(rest)
 	case "plugins":
 		return cmdPlugins(rest)
 	case "modes":

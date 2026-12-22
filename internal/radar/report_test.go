@@ -22,12 +22,17 @@ func TestReportDefinition(t *testing.T) {
 	if len(fields) != 3 {
 		t.Fatalf("fields = %+v", fields)
 	}
-	if fields[0].Page != "Overview" || fields[0].Visual != "v1" || fields[0].Ref != "Sum(Sales[NetAmountUSD])" {
-		t.Errorf("first = %+v", fields[0])
+	// Projections come in a defined (sorted) order, so look fields up by ref.
+	byRef := map[string]ReportField{}
+	for _, f := range fields {
+		byRef[f.Ref] = f
+	}
+	if f := byRef["Sum(Sales[NetAmountUSD])"]; f.Page != "Overview" || f.Visual != "v1" {
+		t.Errorf("values field = %+v", f)
 	}
 	// The config given as a JSON string is read too.
-	if fields[2].Visual != "v2" || fields[2].Ref != "[Revenue]" {
-		t.Errorf("third = %+v", fields[2])
+	if f := byRef["[Revenue]"]; f.Visual != "v2" {
+		t.Errorf("string config field = %+v", f)
 	}
 
 	g := NewColumnGraph()
