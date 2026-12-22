@@ -873,6 +873,7 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&module, "module", defaultCodeModule, "code module size in px; must match the helper")
 	fs.IntVar(&quiet, "quiet", defaultCodeQuiet, "code quiet zone in modules; must match the helper")
 	fs.StringVar(&codeResistance, "code-resistance", os.Getenv("GOUI_CODE_RESISTANCE"), "code error correction: low (default), medium or high; must match the helper; env GOUI_CODE_RESISTANCE")
+	strict := fs.Bool("strict", envBool("GOUI_STRICT"), "never press Enter unless the remote screen was just verified; text typed into the wrong window is reverted with Ctrl+Z (env GOUI_STRICT)")
 	fs.StringVar(&teamsChat, "chat", "", "teams: chat, team or channel name or row ID")
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
 	fs.StringVar(&teamsDirection, "direction", "up", "teams scroll: up or down")
@@ -891,6 +892,7 @@ func cmdRemote(args []string) error {
 	if err != nil {
 		return err
 	}
+	rdpbridge.SetStrict(*strict)
 	return executeRemote(call, remoteConn{
 		direct: direct, showStats: showStats, stopVK: stopVK, hwnd: hwnd,
 		module: module, quiet: quiet, resistance: codeResistance,

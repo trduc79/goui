@@ -371,6 +371,12 @@ func (e *Engine) TypeText(ctx context.Context, winHwnd uintptr, ctrlQ *ControlQu
 		}
 		if opts.Submit {
 			time.Sleep(15 * time.Millisecond)
+			if StrictInput() && winHwnd != 0 && !w32.IsForegroundWindow(winHwnd) {
+				// Strict: the text may have gone to another app (Word, an
+				// editor, ...). Undo it there and do not press Enter.
+				revertTypedInput()
+				return fmt.Errorf("strict: window %#x is not in the foreground; Enter not sent and the typed text reverted", winHwnd)
+			}
 			if err := w32.SendKey(w32.VK_RETURN, false); err != nil {
 				return err
 			}

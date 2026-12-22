@@ -1,0 +1,37 @@
+package rdpbridge
+
+import "sync/atomic"
+
+// The strict input guard (GOUI_STRICT or -strict): before the Enter that ends
+// a typed line, verify that the remote screen was just seen and that the
+// session owns the foreground. Otherwise no Enter is sent and the text that
+// went to whatever app is in front is undone with Ctrl+Z.
+var strictMode atomic.Bool
+
+// SetStrict turns the strict input guard on or off.
+func SetStrict(on bool) { strictMode.Store(on) }
+
+// StrictEnabled reports whether the strict input guard is on.
+func StrictEnabled() bool { return strictMode.Load() }
+
+// strictEnterAction decides what to do with the final Enter of a line: send
+// it, or refuse it and revert the stray input. It is pure so the policy is
+// testable without a remote desktop.
+//
+//   - Not strict: send it as before.
+//   - Session not in front: the text went to another app, so undo it there.
+//   - Session in front but the code was not just seen (lock screen, wrong
+//     screen): send nothing at all - Enter and Ctrl+Z alike would be typed
+//     into an unverified remote screen.
+func strictEnterAction(strict, sessionForeground, codeVisible bool) (send, revert bool) {
+	if !strict {
+		return true, false
+	}
+	if !sessionForeground {
+		return false, true
+	}
+	if !codeVisible {
+		return false, false
+	}
+	return true, false
+}

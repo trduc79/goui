@@ -641,6 +641,17 @@ How background control works:
 Background calls with no target window (e.g. `type/--text` or `key` without
 `-w`, `scroll` without `-w`) return an error; they never silently take focus.
 
+### Strict mode (`GOUI_STRICT`, `-strict`)
+
+When `GOUI_STRICT` is set (or `-strict` is passed to `goui remote` /
+`goui remote hub`), goui never presses Enter unless the target was just
+verified in the foreground. For remote typing that means the billboard code
+must have been seen right before the final Enter; for local foreground typing
+the target window must still own the foreground. When the check fails, Enter is
+not sent and the text that may have gone to another app (Word, Excel, VS Code,
+...) is undone there with Ctrl+Z. `.env` can set it like any other `GOUI_*`
+variable.
+
 ### Foreground actions (opt-in, serialized)
 
 ```powershell
