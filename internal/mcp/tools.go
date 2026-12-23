@@ -471,7 +471,7 @@ func tools(e *automation.Engine) []tool {
 				"If the app asks for verification (credentials, certificate, trust), the prompt is returned UNANSWERED in prompt; ask the user to verify and answer it in the app, then check again.",
 			InputSchema: schema(map[string]any{
 				"hwnd":   desc(pAnyID, "Optional Windows App window handle."),
-				"device": desc(pStr, "Device name (e.g. \"CLP Virtual Workspace\") or AVD-card ID."),
+				"device": desc(pStr, "Device name (e.g. \"Example Workspace\") or AVD-card ID."),
 			}, "device"),
 			run: func(a args) (any, error) {
 				hwnd, _, err := hwndArg(a, "hwnd")

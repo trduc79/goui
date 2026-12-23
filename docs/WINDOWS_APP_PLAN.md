@@ -499,7 +499,7 @@ cannot reach (the Windows App's own chrome, pre-login, a frozen app).
 Example CLI flow (planned names; `goui windowsapp connect` is real, the `bridge` lines were never built, use `goui remote ...`):
 
 ```powershell
-goui windowsapp connect --device "CLP Digital Virtual Workspace"
+goui windowsapp connect --device "Example Digital Workspace"
 goui windowsapp bridge status                 # decode current helper frame
 goui windowsapp bridge exec --op read_file --path "C:\logs\deploy.log"
 goui windowsapp bridge write --path "C:\temp\input.json" --data '{"x":1}'
