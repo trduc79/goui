@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "goui": {
-      "command": "cmd.exe",
-      "args": ["/d", "/s", "/c", "scripts\\Start-GouiMCP.cmd"]
+      "command": ".\\bin\\goui.exe",
+      "args": ["mcp"]
     }
   }
 }
