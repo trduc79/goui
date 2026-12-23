@@ -6,11 +6,14 @@ is `internal/inputmode/inputmode.go` (`goui modes`, docs/input-modes.md) on
 neither activated nor given real input. **Brief** (activates for a moment) and
 **Foreground** are not stealth.
 
+The detailed audit, the live measurements and the plans for Excel cell and
+VBA writes are in [plan-native-stealth.md](plan-native-stealth.md).
+
 ## Where each app stands
 
 | App | Background (stealth) | Brief / Foreground (not stealth) | Fully stealth? |
 | --- | --- | --- | --- |
-| Teams | status, chats, read, scroll, snapshot, windows, open, search | write (send a message): foreground, needs confirmation | reads: yes; sending: no by design |
+| Teams | status, chats, read, scroll, snapshot, windows, search | open: brief (measured, about 0.4 s); write (send a message): foreground, needs confirmation | reads: yes; sending: no by design |
 | Slack | status, threads, clear-search, windows | channels; open, read, open-thread, read-thread, scroll-thread, search, open-result, open-*-window | reads only, navigation is brief |
 | OneNote | status, read, open, write | - | **yes** |
 | Excel (native) | status, sheets, read, snapshot | open sheet, select cell | reads: yes |
@@ -48,10 +51,10 @@ Needs a goui adapter first
 - [ ] Outlook desktop: no adapter exists; would start from `internal/mcp/tools.go` + a UIA probe
 
 Live checks (each marked when run)
-- [ ] Teams window open + `goui teams status` (background, measured)
-- [ ] Slack window open + `goui slack status`
-- [ ] Excel window open + `goui excel status`
-- [ ] Word window open + `goui word status`
+- [x] Teams window open + `goui teams status` (background, measured 2026-12-23; `open` found brief, see plan-native-stealth.md 6.1)
+- [x] Slack window open + `goui slack status` (background, measured 2026-12-23)
+- [x] Excel window open + `goui excel status` (background, measured 2026-12-23; `open`/`select` brief)
+- [x] Word window open + `goui word status` (background, measured 2026-12-23; `read` not run, no document open)
 - [ ] Edge window open + `goui edge status`
 - [ ] Storage Explorer + `goui storageexplorer status`
 - [ ] RDP session + posted-input ping with the session behind (already probed: works with `focus`)

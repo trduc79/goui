@@ -5,6 +5,7 @@
 | [remote-link.md](remote-link.md) | The remote-session link: what it is, the host/helper model, how to run it, security |
 | [protocol.md](protocol.md) | Wire formats: optical code, typed lines, frames v2, burst/NACK link, messages, compact requests, compact results (jsonb) |
 | [input-modes.md](input-modes.md) | Which commands of which apps need the foreground, a brief activation, or stay in the background (`goui modes`, MCP `goui_input_modes`) |
+| [plan-native-stealth.md](plan-native-stealth.md) | Native apps without the foreground: audit and live measurements, the restore fixes for Teams, Slack and Excel (B1-B3), the gaps (`act` on non-web-view apps, modifier chords), the remote-session case, and the plans for Excel cell writes over COM and VBA writes (blocked by a security setting) |
 | [plan-app-link.md](plan-app-link.md) | Native and web variants of the same app linked in one table, with capability-based planning and safe fallback (`goui applink`, MCP `goui_app_link`) |
 | [plugins.md](plugins.md) | Driving other tools in the remote session: plugin manifests, the edge (edgeai) plugin, opt-in capabilities, cloning a profile, adding a plugin |
 | [operations.md](operations.md) | Commands and flags, billboard, safe typing, emergency stop, hub, deployment |
