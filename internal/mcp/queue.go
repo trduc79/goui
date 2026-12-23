@@ -87,6 +87,7 @@ func recordFromInfo(i jobs.JobInfo) jobstore.Record {
 		Mode:      i.Mode,
 		Access:    i.Access,
 		Resources: i.Resources,
+		Shared:    i.Shared,
 		Priority:  i.Priority,
 		InputSafe: i.InputSafe,
 		State:     i.State,
@@ -125,9 +126,15 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 	default:
 		return jobs.Spec{}, errors.New("arguments must be an object")
 	}
-	mode := jobs.Background
-	if strings.EqualFold(a.str("mode"), "foreground") {
+	// The lane and the locks come from the tool unless the caller names them
+	// (placeTool, plan 13.9).
+	place := placeTool(name, jobArgs, remoteInputMode())
+	mode := place.mode
+	switch strings.ToLower(strings.TrimSpace(a.str("mode"))) {
+	case "foreground":
 		mode = jobs.Foreground
+	case "background":
+		mode = jobs.Background
 	}
 	access := jobs.Exclusive
 	if strings.EqualFold(a.str("access"), "shared") {
@@ -141,14 +148,9 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 			}
 		}
 	}
+	var shared []jobs.Resource
 	if len(resources) == 0 {
-		// Safe default: the target window when one is given, otherwise the
-		// whole goui app, so unrelated calls serialize instead of racing.
-		if h, ok := jobArgs["hwnd"]; ok && h != nil {
-			resources = append(resources, jobs.Resource(fmt.Sprintf("window:%v", h)))
-		} else {
-			resources = append(resources, "app:goui")
-		}
+		resources, shared = place.resources, place.shared
 	}
 	desc := a.str("name")
 	if desc == "" {
@@ -159,6 +161,7 @@ func (q *queueState) submitArgs(a args) (jobs.Spec, error) {
 		Mode:      mode,
 		Access:    access,
 		Resources: resources,
+		Shared:    shared,
 		Priority:  int(a.num("priority", 0)),
 		InputSafe: t.runInput != nil,
 		Run: func(_ context.Context, in <-chan jobs.Input) (any, error) {
@@ -190,6 +193,7 @@ func (q *queueState) submit(a args) (any, error) {
 		"mode":       spec.Mode.String(),
 		"access":     spec.Access.String(),
 		"resources":  spec.Resources,
+		"shared":     spec.Shared,
 		"input_safe": spec.InputSafe,
 		"state":      j.State(),
 	}, nil
@@ -270,17 +274,18 @@ func queueTools(q *queueState) []tool {
 		{
 			Name: "goui_queue_submit",
 			Description: "Submit any goui tool call as a scheduled job and return its job_id immediately. " +
-				"Background jobs (default) run in parallel up to the scheduler's limit, but never at the same time as an incompatible job: declare resources so jobs that touch the same window/app serialize while disjoint ones overlap. " +
+				"Without mode and resources, the lane and the locks come from the tool: foreground input, activation, the commands goui_input_modes calls brief, and remote commands that may bring the session forward (GOUI_REMOTE_INPUT foreground or auto) run in the foreground lane, alone; " +
+				"the rest run in the background lane, up to 2 at once, never two on the same app (app:slack), window (window:<hwnd>) or remote target (remote:sql; remote commands share session:remote). " +
 				"mode=foreground puts the job in the exclusive lane: it waits for all running jobs to finish, blocks new starts, and runs alone. " +
 				"Use goui_queue_status to read the result later and goui_queue_cancel to stop it. Do not submit queue tools.",
 			InputSchema: schema(map[string]any{
 				"tool":      desc(pStr, "Tool name to run, e.g. goui_slack_search."),
 				"arguments": desc(map[string]any{"type": "object", "additionalProperties": true}, "Arguments for the tool."),
 				"name":      desc(pStr, "Optional job description (defaults to the tool name)."),
-				"mode":      desc(pStr, "background (default) or foreground (exclusive lane)."),
+				"mode":      desc(pStr, "background or foreground (exclusive lane). Default: from the tool."),
 				"access":    desc(pStr, "exclusive (default) or shared for read-only jobs."),
 				"resources": desc(map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					`Resource locks, e.g. ["window:0x1234", "session:rdp"]. Default: window:<hwnd> from arguments, else app:goui.`),
+					`Resource locks, e.g. ["window:0x1234", "app:slack"]. Default: from the tool: window:<hwnd> from arguments, else its app, else app:goui.`),
 				"priority": desc(pInt, "Higher runs first within a lane (FIFO on ties)."),
 			}, "tool"),
 			run: func(a args) (any, error) { return q.submit(a) },

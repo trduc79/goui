@@ -407,7 +407,7 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
-	q := newQueueStateWithStore(byName, 4, jobstore.New(jobstore.DefaultDir()))
+	q := newQueueStateWithStore(byName, backgroundLimit, jobstore.New(jobstore.DefaultDir()))
 	qt := queueTools(q)
 	ts = append(ts, qt...)
 	for _, t := range qt {

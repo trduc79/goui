@@ -144,6 +144,7 @@ func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
 	if err == nil {
 		// Which input mode actually delivered the line (dashboard counter).
 		Stats.Inc("type.lines."+inputModeName(d.posted()), 1)
+		countTypedLine(d.posted())
 	}
 	if refusedForNow(err) {
 		Stats.Inc("type.refused", 1)

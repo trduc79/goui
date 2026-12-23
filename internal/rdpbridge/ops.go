@@ -1,5 +1,7 @@
 package rdpbridge
 
+import "fmt"
+
 // Exec operation codes the helper's executor may run. The helper refuses anything
 // not registered on its Executor, so these are the complete remote surface of
 // the app link. They sit in the same Exec namespace as ExecReadFile and friends.
@@ -63,6 +65,62 @@ const (
 	// High risk: only with -shell cmd.
 	ExecCmd uint8 = 0x2E
 )
+
+// ExecName names an exec operation for logs and the audit log: the name the
+// helper registers it under, or its number.
+func ExecName(op uint8) string {
+	switch op {
+	case ExecNop:
+		return "nop"
+	case ExecReadFile:
+		return "readfile"
+	case ExecWriteFile:
+		return "writefile"
+	case ExecClick:
+		return "click"
+	case ExecType:
+		return "type"
+	case ExecKey:
+		return "key"
+	case ExecQuery:
+		return "query"
+	case ExecScreenshot:
+		return "screenshot"
+	case ExecLinkPing:
+		return "ping"
+	case ExecAppSnapshot:
+		return "snapshot"
+	case ExecAppList:
+		return "apps"
+	case ExecAppAct:
+		return "act"
+	case ExecRestart:
+		return "restart"
+	case ExecTeams:
+		return "teams"
+	case ExecPlugin:
+		return "plugin"
+	case ExecPS:
+		return "ps"
+	case ExecAz:
+		return "az"
+	case ExecCtx:
+		return "ctx"
+	case ExecRecipe:
+		return "recipe"
+	case ExecSQL:
+		return "sql"
+	case ExecJob:
+		return "job"
+	case ExecDisk:
+		return "disk"
+	case ExecPSStream:
+		return "ps-stream"
+	case ExecCmd:
+		return "cmd"
+	}
+	return fmt.Sprintf("op 0x%02x", op)
+}
 
 // IsDiskOp reports whether op belongs to the disk (bulk) path.
 func IsDiskOp(op uint8) bool { return op == ExecDisk }

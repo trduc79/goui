@@ -51,6 +51,7 @@ type Record struct {
 	Mode      string     `json:"mode,omitempty"`
 	Access    string     `json:"access,omitempty"`
 	Resources []string   `json:"resources,omitempty"`
+	Shared    []string   `json:"shared,omitempty"` // held shared whatever Access says
 	Priority  int        `json:"priority,omitempty"`
 	InputSafe bool       `json:"input_safe,omitempty"`
 	State     jobs.State `json:"state"`
