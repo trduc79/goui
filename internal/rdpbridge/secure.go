@@ -24,7 +24,7 @@ type Sealer interface {
 
 // AESGCM is a stdlib-only (zero-dependency) Sealer built on AES-256-GCM. The
 // key is pre-shared out of band (deploy-time secret, or a one-time Teams/PAKE
-// bootstrap - see WINDOWS_APP_PLAN.md); it is never sent over a screen-visible
+// bootstrap - see docs/WINDOWS_APP_PLAN.md); it is never sent over a screen-visible
 // channel. sendDir and recvDir separate the two directions' nonce spaces so the
 // two ends can share one key without ever colliding on a (key, nonce) pair.
 type AESGCM struct {

@@ -20,6 +20,41 @@
    this once: start the helper with `-disk <path> -disk-update`, and every later
    build reaches it with `goui remote update` (below).
 
+## Settings (environment)
+Names are read as described in Setup (process environment, `.env` next to
+`goui.exe`, Windows user and machine environment). `.env.example` lists the
+common ones. "Where" says which machine reads it: **host** (this PC: `goui
+remote ...`, the hub, the MCP server, the dashboard), **helper** (inside the
+remote session) or both. A flag, where there is one, wins over the variable.
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen`); must be equal on both sides |
+| `GOUI_STRICT=1` | host | same as `-strict`: never press Enter unless the target was just verified |
+| `GOUI_CODE_RESISTANCE` | both | billboard code error correction `low` (default), `medium`, `high`; must match |
+| `GOUI_REMOTE_INPUT` | host | input mode of every remote command: `foreground` (default), `background` or `auto` (same as `-input`; the MCP remote tools follow it) |
+| `GOUI_DEBUG=1` | helper | same as `-debug` |
+| `GOUI_SESSION_TIMEOUT` | helper | same as `-session-timeout`, e.g. `45s` |
+| `GOUI_SHELL` | helper | same as `-shell` (`az`, `sql`, `ps`, `cmd`) |
+| `GOUI_SQL_<ALIAS>_SERVER`, `_DATABASE`, `_AUTH`, `_USER`, `_PASSWORD`, `_TRUST_CERT` | helper | one block per SQL alias for `-shell sql` ([shell.md](shell.md)) |
+| `GOUI_DBX_<ALIAS>_PROFILE`, `GOUI_DBX_<ALIAS>_HOST` | helper | a Databricks workspace for the `dbx.*` recipes: the CLI profile (a person logged in with `databricks auth login`) and the workspace host |
+| `GOUI_BLOB_ALLOW` | helper | allowlist `account/container[/prefix],...` for the `blob.*` recipes (they never read blob contents) |
+| `GOUI_FIX_LEASE_ALLOW` | helper | narrower allowlist of blobs whose lease the `fix.lease` recipe may break (needs `-fix lease`; preview, then confirm) |
+| `GOUI_PS_EXE` | helper | PowerShell program for `ps` (same as `-shell-exe`) |
+| `GOUI_DISK` / `GOUI_DISK_DIR` | helper / host | the bulk-data folder as the remote / this PC sees it ([disk.md](disk.md)) |
+| `GOUI_EDGEAI`, `EDGEAI_STATE_DIR` | helper | path of `edgeai.exe`; edgeai's state folder |
+| `GOUI_EDGEAI_PROFILE` | helper | same as `-edgeai-profile` |
+| `GOUI_GODISKTALK` | helper | path of `godisktalk.exe` for the godisktalk plugin ([plugins.md](plugins.md)) |
+| `GOUI_PLUGIN_BLOCKLIST` | host or helper | file of disabled plugins (default `~/goui/plugins-disabled.json`) |
+| `GOUI_AUDIT_FILE` | host | the audit log of portal actions and remote commands (default `~/goui/audit.jsonl`, rotated at 4 MB) |
+| `GOUI_JOBS_DIR` | host | the job store the queue and the portal share (default `~/goui/jobs`) |
+| `GOUI_PORTAL_TOKEN` | host | bearer token for the portal's actions (same as `goui dashboard -token`) |
+| `GOUI_RADAR_DIR` | host | the Radar folder the `radar_*` MCP tools read and write |
+| `GOUI_RADAR_URL`, `GOUI_RADAR_TOKEN` | host | where the dashboard finds the Radar hub (default `http://127.0.0.1:8788`) and its token |
+
+The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
+`GOUI_EDGE_PROFILE`, ...) are in [testing.md](testing.md).
+
 ## Helper (`goui helper serve`)
 | Flag | Default | Meaning |
 |---|---|---|
@@ -29,14 +64,15 @@
 | `-max-parallel` | 2 | commands that may run at once when none drives windows (shells, az, sql, disk); one that drives windows (app, Teams, plugin) always runs alone |
 | `-session-timeout` (env `GOUI_SESSION_TIMEOUT`) | 30s | end a session after this idle time (0 = never) |
 | `-stop-key` | insert | press 5x quickly to stop the helper |
-| `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`); repeatable |
+| `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`, `godisktalk:write`; see `goui plugins`); repeatable. `-edge-eval` and `-edge-clone` are the older spellings of the first two |
 | `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |
+| `-plugin-profile plugin=profile` | none | default profile of a plugin; repeatable |
 | `-edgeai-profile`, `-ep` | none | default edgeai profile when there are several (env `GOUI_EDGEAI_PROFILE`); a call can override it |
 | `-plugin-start` | true | start a plugin's hub when it is not running (older: `-edge-start`) |
-| `-shell families` | none | turn on shell commands: `az` (also the adf recipes), `sql`, `ps` (comma list; env `GOUI_SHELL`); see shell.md. `sql` also needs `GOUI_SQL_<ALIAS>_*` in the `.env` |
+| `-shell families` | none | turn on shell commands: `az` (also the adf, dbx and blob recipes), `sql`, `ps`, `cmd` (comma list; env `GOUI_SHELL`); see shell.md. `sql` also needs `GOUI_SQL_<ALIAS>_*` in the `.env` |
 | `-shell-exe`, `-shell-pwsh`, `-az-exe` | search | program paths for PowerShell 5.1, PowerShell 7 and Azure CLI |
 | `-shell-max-bytes`, `-shell-max-rows` | 6KB, 200 | default size of a reply (a call can ask for another) |
-| `-shell-ps-ttl` | 60m | `ps` stays available this long after the helper starts, then it is refused |
+| `-shell-ps-ttl`, `-shell-cmd-ttl` | 60m | `ps` and `cmd` stay available this long after the helper starts, then they are refused (0 = never) |
 | `-shell-ps-clm` | off | run `ps` scripts in Constrained Language mode |
 | `-shell-audit` | full | audit log: `full` (arguments, SQL and script text), `hash` (hash of the request only), `off` |
 | `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` results |
@@ -49,7 +85,10 @@
 | `-shell-jobs`, `-shell-job-timeout`, `-shell-keep` | 2, 30m, 24h | jobs running at once, longest job, how long finished jobs are kept |
 | `-keep-focus` / `-focus-interval` | true / 5s | keep the billboard focused (skipped while busy) |
 | `-focus-idle` | 5s | do not retake focus while the mouse or keyboard was used in the VM less than this ago (0 = retake at once) |
+| `-fix lease` | off | allow the `fix.lease` recipe (break a blob lease listed in `GOUI_FIX_LEASE_ALLOW`; preview, then confirm token) |
+| `-radar <radar.json>` | off | run the Radar watch from this schedule file inside the helper (the host can only pause, resume or force a run; see plan-radar.md) |
 | `-module`, `-quiet` | defaults | must equal the host's |
+| `-code-resistance` | low (env `GOUI_CODE_RESISTANCE`) | billboard code error correction `low`, `medium` or `high`; must equal the host's |
 | `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
 
 The billboard has **Stop** and **Restart** buttons, and **Restart plugins** (a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
@@ -57,13 +96,19 @@ goodbye before exiting a session and sends results from a goroutine so it
 still hears goodbye while a result is unacked.
 
 ## Host (`goui remote <sub>`)
-Subcommands: keygen, ping, apps, snapshot, act, teams (status, chats, open,
-read, scroll, search, clear-search, snapshot), `az`, `ps`, `ctx`, `adf`, `sql`, `job` (shell.md), hub, paste.
+Subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart (the
+helper), teams (status, chats, open, read, scroll, search, clear-search,
+snapshot), `edge` and `plugin <name>` (plugins.md), `az`, `ps`, `cmd`, `ctx`,
+`adf`, `recipe`, `sql`, `job` (shell.md), `disk` (disk.md), `update`, hub, paste,
+probe-input (dev: the decoy probes of plan-stealth-input.md).
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
 `-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),
-`-search-mode auto|background|foreground` (teams search, clear-search), `-module`, `-quiet`,
-`-stop-key`.
+`-module`, `-quiet`, `-stop-key`, `-hwnd` (which session window),
+`-edgeai-profile`/`-ep` (edge, plugin), `-input foreground|background|auto`
+(env `GOUI_REMOTE_INPUT`) with `-technique`, `-strict` (env `GOUI_STRICT`) and
+`-code-resistance` (env `GOUI_CODE_RESISTANCE`). (`-search-mode` belongs to the
+local `goui teams search`, not to `goui remote teams`.)
 `goui remote paste` types clipboard text into the foreground remote session
 (hotkey Ctrl+Alt+Shift+V) when clipboard sharing is unavailable; no helper.
 
@@ -107,7 +152,7 @@ lost) typing stops. A locked session is refused. Emergency stop: **Insert x5**.
 
 ## Hub
 `goui remote hub [-reuse 15s] [-idle 30m] [-stop] [-status] [-reload]
-[-credentials] [-stop-key]` is one background process holding one helper
+[-credentials] [-stop-key] [-strict] [-disk-dir DIR] [-disk-recv DIR]` is one background process holding one helper
 session so commands reuse it instead of reconnecting (connect about 1.4 s,
 goodbye about 0.8 s). Commands run one at a time (FIFO). It auto-starts on the
 first `goui remote ...` call. Unix socket `~/goui/hub.sock`, log
@@ -117,8 +162,12 @@ first `goui remote ...` call. Unix socket `~/goui/hub.sock`, log
 - `-credentials` lists which credential variables are set and where they come
   from (process, `.env`, user or machine environment), never their values.
 - `-reload` re-reads the link key from every configured source and adopts the
-  first value that differs from the one in use, then closes the helper session
-  so the next command reconnects. It reports only what changed.
+  first value that differs from the one in use, re-reads the plugin manifests,
+  then closes the helper session so the next command reconnects. It reports
+  only what changed.
+- `-disk-dir` (env `GOUI_DISK_DIR`) runs the disk collector inside the hub and
+  `-disk-recv` says where received results are kept (default
+  `%LOCALAPPDATA%\goui\disk\recv`); see [disk.md](disk.md).
 - If a hub was started with an old key and a caller presents the key that the
   environment now holds, the hub adopts it (and logs that it did) instead of
   refusing. A key that matches neither is still refused.
@@ -131,8 +180,9 @@ JSON file is picked up on the next plugin call. Helper flags (`-plugin-allow`,
 `-plugin-exe`, ...) still need a helper restart.
 
 ## Browsing results
-Dashboard: `goui dashboard [-addr localhost:8787] [-dir]` (see
-[metrics-and-tuning.md](metrics-and-tuning.md)).
+Dashboard (the web portal): `goui dashboard [-addr localhost:8787] [-dir]
+[-token]` (see [metrics-and-tuning.md](metrics-and-tuning.md) and
+[portal.md](portal.md)).
 
 ## Teams window selection
 goui uses the Teams window already open (visible, not minimised, foreground

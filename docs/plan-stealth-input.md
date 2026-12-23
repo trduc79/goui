@@ -20,6 +20,17 @@ sections 13-15 are the design, the order of work and the owner's decisions,
 and section 16 is the checklist. Sections 1-10 are the original plan, kept
 for the reasoning, with corrections marked.
 
+Implementation status, summary (code checked 2026-12-23): steps 1 to 9 of
+section 14 are built and merged, including the ladder guard (#100), the queue
+lanes (#101, `internal/mcp/lanes.go`: `goui_queue_submit` tool, background
+limit 2) and probe 7b (#102, op `ExecProbeFocus` 0x2F, `cmd/goui/remote_probefocus.go`).
+Step 10 is half built: the helper side (`Executor.SetMaxParallel`,
+`rdpbridge.DrivesWindows`, #103) is in `cmd/goui/remote.go`; the hub side (a
+worker per lane, exclusive per remote target) is not built. Step 11 (`auto` as
+the default) is not done: the default is still `foreground`. Open by hand: R4,
+the lock run, holding Shift, the Windows App ladder run, 7b's live run, and
+decisions 3 to 6 of section 15.
+
 Goal: drive the remote session (keys, text and, if possible, clicks)
 without bringing the Remote Desktop window to the foreground, without moving
 the user's mouse, and without disturbing whatever the user is doing.

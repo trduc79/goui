@@ -1,6 +1,31 @@
 # Windows App RDP Bridge Plan
 
-Status: draft (rev 2). Goal: let goui drive a remote desktop session hosted by
+Status: the plan's core is implemented, with different names and without
+the fast carriers or `RemoteEngine`. Current state (checked against the code):
+
+- **Built:** the carrier-agnostic link (`internal/rdpbridge`: `Transport`,
+  loopback with fault injection, framing, ack/retransmit, GBP codec, optional
+  AES-GCM `secure.go`), GVC-1 (`internal/visualcode`), the optical + typed-console
+  carrier (`optical.go`, `optical_windows.go`), the in-session helper (`goui
+  helper serve`, with an allowlisted `Executor` in `session.go`), the host side
+  (`goui remote ...`, `goui remote hub`) and the Windows App / Remote Desktop
+  front ends (`internal/windowsapp`, `internal/remotedesktop`).
+- **Differs:** there is no `cmd/goui-helper` binary (the helper is
+  `goui helper serve`), no `goui windowsapp bridge ...` CLI and no
+  `goui_windowsapp_bridge_*` MCP tools. The Windows App tools that exist are
+  `goui_windowsapp_status`, `goui_windowsapp_devices`, `goui_windowsapp_open`
+  and `goui_windowsapp_connect` (plus `goui_remotedesktop_*` for mstsc). Remote
+  work goes through `goui remote <sub>` and the MCP tools `goui_remote_ps`,
+  `goui_remote_sql`, `goui_remote_az`, `goui_remote_adf`, `goui_remote_cmd`,
+  `goui_remote_edge`, `goui_remote_disk`, `goui_remote_update` and others. The
+  `RemoteEngine` proxy of `automation.Engine` is not built: the helper exposes
+  a fixed set of ops instead (`internal/rdpbridge/ops.go`).
+- **Not built:** `ClipboardTransport`, `TeamsTransport` and `TunnelTransport`
+  (only loopback and optical exist), carrier negotiation, and the consent UI.
+  The bulk "drive transfers" fast path exists as the disk path
+  ([docs/disk.md](docs/disk.md), `internal/disktalk`).
+
+Original status: draft (rev 2). Goal: let goui drive a remote desktop session hosted by
 the Windows App when the remote content is only pixels, using a pair of helpers
 (one on the host, one inside the remote session) that talk through channels the
 RDP client already provides.
@@ -434,9 +459,9 @@ New packages/commands:
 ```text
 internal/visualcode/      GVC-1 render/decode (pure Go, image stdlib)
 internal/rdpbridge/       host side: session capture, input, protocol, transfers
-cmd/goui-helper/          remote helper binary (windows/amd64)
-cmd/goui/main.go          goui windowsapp bridge <status|exec|read|write|type|consent>
-internal/mcp/tools.go      goui_windowsapp_bridge_* tools
+cmd/goui-helper/          remote helper binary (windows/amd64) [superseded: `goui helper serve`]
+cmd/goui/main.go          goui windowsapp bridge <status|exec|read|write|type|consent> [not built: see `goui remote ...`]
+internal/mcp/tools.go      goui_windowsapp_bridge_* tools [not built: see internal/mcp/remote_shell.go]
 ```
 
 Additional `internal/w32` helpers needed: clipboard get/set with restore,
@@ -471,7 +496,7 @@ engine, not a parallel automation API to maintain. Coordinate-level clicking
 (from GVC calibration) remains available for the cases the in-session engine
 cannot reach (the Windows App's own chrome, pre-login, a frozen app).
 
-Example CLI flow:
+Example CLI flow (planned names; `goui windowsapp connect` is real, the `bridge` lines were never built, use `goui remote ...`):
 
 ```powershell
 goui windowsapp connect --device "CLP Digital Virtual Workspace"

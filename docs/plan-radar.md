@@ -1,11 +1,37 @@
 # Plan: Radar, pipeline triage, data map and daily monitoring
 
-Status: **plan only, nothing implemented.** It builds on the shell work
-([plan-powershell-helper.md](plan-powershell-helper.md): `az`, `sql`, the
-`adf.*` recipes and jobs) and on the bulk path
+Status: **partly implemented** (see "Implementation status" below). It builds on
+the shell work ([plan-powershell-helper.md](plan-powershell-helper.md): `az`,
+`sql`, the `adf.*` recipes and jobs) and on the bulk path
 ([plan-disktalk.md](plan-disktalk.md)). Phase R0 (facts from the real
-environment) comes first, because the layout of the factories, SSIS and the
-dependency checks decides many details below.
+environment) is still open, because the layout of the factories, SSIS and the
+dependency checks decides many details below. The rest of this document is the
+design; where it differs from the code, the status section and the "Implemented"
+notes say so.
+
+**Implementation status**
+
+| Area | Status | Where |
+|---|---|---|
+| R1 triage recipes: `adf.why`, `adf.failures`, `adf.copy`, `adf.deps`, `dbx.*`, `blob.show\|leased\|ls\|metrics\|created`, `sql.pk\|dups\|refs\|fresh`, `ssis.errors\|recent\|lease` | implemented (fixtures only; R0 against the real factories is open) | `internal/shellx`, MCP `goui_remote_adf`, `goui_remote_dbx`, `goui_remote_blob`, `goui_remote_sql` |
+| Classifier, signatures, redaction | implemented; `rules.json` is not wired to the helper (the compiled-in defaults are used) | `internal/shellx/classify.go`, `rules_default.json`, `redact.go` |
+| R2 lease fix | CLI `goui remote fix lease` with preview and confirm, helper `-fix lease`, allowlist `GOUI_FIX_LEASE_ALLOW`; no MCP tool | `internal/shellx/blobfix.go` |
+| R3 host store, graph, cadence, state at T (incl. "as known then"), timing and ETA, commitments, holidays, column lineage parsers, volume and run-time warnings | implemented in `internal/radar`; business groups are only `Graph.Scope` plus the `groups` config (no group health); no `goui radar config\|map\|eta\|find\|export` CLI (`goui radar` has only `serve`) | `internal/radar` |
+| R3 harvesters | `map.adf`, `map.observed`, `map.sql`, `map.pbi` recipes and host ingest (`POST /api/radar/map/ingest`); `map.dbx` is not implemented | `internal/shellx/map*.go`, `pbimap.go`, `internal/radar/ingest.go` |
+| R4 helper watch | implemented: `radar.json` schedule, jobs `failures`, `runs`, `dbx`, `pbi`, `map`, `events.jsonl`, `goui remote radar pause\|resume\|now`, helper flag `-radar` | `internal/shellx/radar/`, `radarwatch.go`, `cmd/goui/remote.go` |
+| R4 crawler, probes, short-circuit | library only, **not wired into the watch**: `probes.json` loader (all kinds validated), `fs`, `blob` and `sql` probers, the crawler scheduler; no `probe-test`, no `shortcircuit`, no `s3\|sftp\|sharepoint\|delta\|snowflake\|feed` probers | `internal/shellx/radar/crawler.go`, `probes*.go`, `radarprobe.go` |
+| R4 transport helper to host | **not built**: no disktalk `radar` stream and no pull; `events.jsonl` stays on the remote. The host takes triage packets and map rows through the hub API only | - |
+| R4 incidents, alerts | implemented: incidents (ack, note, resolve), a failure packet (`POST /api/radar/triage`) becomes an incident and `at-risk` or `missed` alerts, with dedup, tiers, quiet hours and a Windows toast; the delivery rules already know `still-missed`, `landed` and `blind`, but nothing raises them yet, and there is no per-minute evaluation loop | `internal/radar/incidents.go`, `triage.go`, `notify.go`, `internal/notify` |
+| R5 dashboard | implemented as its own page served by `goui radar serve`; tabs Today, Flow map (with time bar, compare, groups lens), Timeline, Reports, Review, Columns, Brief, Alerts, Warnings. Not built: Explorer, History, the commitment edit form, the pipeline-tree panel | `cmd/goui/radar.go`, `radar.html`, `radar.js` |
+| R6 MCP tools | `radar_find`, `radar_lineage`, `radar_eta`, `radar_why`, `radar_today`, `radar_impact`, `radar_ack`, `radar_note`, `radar_resolve`, `radar_brief`, `radar_alerts`, `radar_propose`; skills `radar-triage`, `radar-discover` | `internal/mcp/radar.go`, `.claude/skills/` |
+
+> **Wiring gap:** `cmdRadar` (`cmd/goui/radar.go`) is not registered in `main()` of `cmd/goui/main.go`, so `goui radar serve` prints `unknown command "radar"`. Likewise `goui remote dbx`, `blob`, `radar` and `fix` (code in `cmd/goui/remote_shell.go`) print `unknown remote subcommand`; only the MCP tools `goui_remote_dbx` and `goui_remote_blob` and the `adf` and `recipe` commands work. Where this plan says a CLI command exists, read it as "code written, not yet dispatched".
+
+The host side runs as one hub (`goui radar serve`, default `127.0.0.1:8788`, token
+printed at start, header `X-Radar-Token`). The folder is `%LOCALAPPDATA%\goui\radar`
+or `-dir`; the MCP tools and the portal read it with `GOUI_RADAR_DIR` (MCP) and
+`GOUI_RADAR_URL` / `GOUI_RADAR_TOKEN` (portal). Not in the code: SQLite (none is
+used), `goui radar config export|import`, `goui radar export`.
 
 ## 1. Goal
 
@@ -708,7 +734,7 @@ stays smooth.
 | Atomic config edits | Config files are written as `name.json.tmp`, flushed, then renamed over `name.json` (`MoveFileEx` with replace; local NTFS, not the slow share). |
 | Concurrency | **One writer**: the hub process owns `radar\`. The dashboard, the CLI and the MCP tools change data only through the hub API. A lock file (`radar\.lock`, held open) stops a second hub. |
 | History of config changes | Every change to commitments, groups, overrides or alert routes is also appended to `config\changes.jsonl`: who (the Windows user), when, what, before, after, and the reason they typed. That is the audit trail, and time travel uses it ("the commitment valid at T"). |
-| Ad-hoc queries | MCP tools for Claude (8.1), the dashboard API, and `goui radar export <what> -since <date> -o file.csv` for Excel or Power BI. |
+| Ad-hoc queries | MCP tools for Claude (8.1), the dashboard API, and `goui radar export <what> -since <date> -o file.csv` for Excel or Power BI (planned, not implemented). |
 | Retention | Monthly files. Deleting a month is deleting a file; the snapshot is rebuilt. |
 
 **Config format: JSON, not YAML.** The Go standard library has no YAML parser,
@@ -736,9 +762,20 @@ radar\
   snapshot\  radar-000412.gob
 ```
 
+Implemented layout (`internal/radar/store.go`): one folder per log kind with a
+file per month, `<kind>\YYYY-MM.jsonl`, for the kinds `map-nodes`, `map-edges`,
+`map-columns`, `map-column-edges`, `map-suggested`, `incidents`, `alerts`, `runs`
+and `updates`; `config\` as above (the hub's config API accepts `commitments`,
+`overrides`, `groups`, `alerts`, `audience`, `holidays`); `snapshot\radar-<seq>.gob`;
+`.lock`; `torn.jsonl` for cut torn lines. The `map\...` and
+`incidents\<day>.json` names above are the design, not the code. Nothing in the hub
+writes `runs` or `updates` yet (the helper-to-host transport is not built); the
+session and the warnings only read them.
+
 The `config\` folder holds only names and times, no data. It can be exported to
-a repo (`goui radar config export`) and reviewed through pull requests like
-code. Importing it back (`goui radar config import`) shows the diff and asks
+a repo (`goui radar config export`, **planned, not implemented**; the hub's
+`GET|POST /api/radar/config/{name}` is what exists) and reviewed through pull requests like
+code. Importing it back (`goui radar config import`, planned) shows the diff and asks
 before applying.
 
 ### 6.6 Update history: the event log
@@ -1121,7 +1158,7 @@ How each dataset is observed is written down, not guessed at run time:
 - Like the watch schedule (7.1), `probes.json` is **installed on the remote by a
   person**. The host and the discovery skill only **propose** probes; they cannot
   add one over the link.
-- A probe can be tried before it is installed: `goui remote radar probe-test
+- **Planned (not implemented):** a probe can be tried before it is installed: `goui remote radar probe-test
   <id>` (or the MCP tool) returns its last 10 observations and what each rule
   decided, with nothing recorded.
 
@@ -1469,6 +1506,11 @@ update.** Each dataset has one small state machine per period:
 
 ### 7.2 Getting results to the host without typing
 
+**Not built yet.** The helper writes `events.jsonl` on the remote, but neither the
+disktalk `radar` stream nor `radar pull` exists, and the "on demand" pull is not
+wired to `radar_today`. Today the host gets a failure packet through
+`POST /api/radar/triage` and map rows through `POST /api/radar/map/ingest`.
+
 1. **Over the drive** (preferred, needs disktalk D1): the helper ships events as
    a continuous `radar` stream (small chunks, flushed every 2 min). The host
    collector hands them to radar ingest. **No foreground, no typing.**
@@ -1481,6 +1523,12 @@ update.** Each dataset has one small state machine per period:
    triggers a pull if the last data is older than 15 min, after asking.
 
 ### 7.3 Incidents
+
+**Implemented** (`internal/radar/incidents.go`, `triage.go`): incidents by signature
+and day, states `open`, `recovered`, `acknowledged`, `resolved`, `muted`, notes and
+the Jira key, one incident and one alert per cause. Operations are `ack`, `note`
+and `resolve` (`radar_ack` and the others, or `POST /api/radar/incidents/{id}/{op}`).
+Recurring badges are not built.
 
 - An **incident** is one root cause (one signature) on one day. Its members are
   the top-level runs whose chain ends in that signature.
@@ -1511,6 +1559,11 @@ Incidents are sorted by that score, so the one that blocks the CFO's morning
 dashboard comes before a failed archive job.
 
 ### 7.5 Alerts: when a critical dataset is late
+
+**Implemented:** `at-risk` and `missed` alerts from a failure packet (one per
+commitment, period and kind), tier routing, quiet hours, dedup and the Windows
+toast, in `alerts` log; read through `radar_alerts` and the Alerts tab. **Not
+implemented:** the per-minute evaluation, `still-missed`, `landed`, `blind`.
 
 Alerts come from **commitments** (6.10), not from every failure. A failure that
 endangers nothing promised stays on the Today page. A late critical dataset
@@ -1615,16 +1668,22 @@ gap visible.
 
 | Tool | Does |
 |---|---|
-| `radar_today` | incidents, late items and reports at risk (from the host store; pulls if stale, after asking) |
-| `radar_incident <id>` | full triage packet, impact, history of the signature, runbook link |
+| `radar_today [day]` | the day's incidents, worst impact first (read-only from the radar folder; no pull) |
+| `radar_incident <id>` | **planned, not implemented**: full triage packet, impact, history of the signature, runbook link |
 | `radar_why <run>` | live `adf.why` through the helper |
-| `radar_lineage <node> up|down [depth]` | subgraph, with edge sources and confidence |
-| `radar_impact <node>` | downstream reports, freshness, audiences |
-| `radar_eta <report>` | ETA, critical path, slack |
-| `radar_find <text>` | search nodes by name (pipeline, table, report) |
-| `adf_copy`, `dbx_run`, `dbx_runs`, `ssis_errors`, `blob_show`, `blob_leased`, `sql_dups` | the triage tools |
-| `radar_ack`, `radar_note`, `radar_resolve` | local incident state (writes only to the host's radar folder) |
-| `fix_break_lease` | preview by default; `confirm=true` only after the user said yes (5.8) |
+| `radar_lineage <node> [direction up\|down] [depth]` | node keys upstream or downstream (no edge sources yet) |
+| `radar_impact <node>` | downstream nodes plus the commitments that name one of them (no audiences yet) |
+| `radar_eta <target> [due]` | ETA, critical path, slack when `due` (RFC3339) is given |
+| `radar_find <text> [max]` | search nodes by name (pipeline, table, report) |
+| `radar_brief [day]` | the morning brief text: incidents with roots, runs, matching commitments, latest notes, Jira keys; posted nowhere |
+| `radar_alerts` | the alerts raised, newest first |
+| `radar_propose from,to[,kind] or rule, why, confidence` | files an edge or rule suggestion for the Review page (never used until a person accepts) |
+| `goui_remote_adf`, `goui_remote_dbx`, `goui_remote_blob`, `goui_remote_sql` | the triage recipes (`adf.copy`, `dbx.run`, `ssis.errors`, `blob.show`, `sql.dups`, ...); there are no per-recipe `adf_copy`-style tools |
+| `radar_ack`, `radar_note`, `radar_resolve` | local incident state (writes only to the radar folder, refused while the hub holds its lock) |
+| `fix_break_lease` | **planned, not implemented**; the fix exists only as `goui remote fix lease` (5.8) |
+
+The tools read the folder named by `GOUI_RADAR_DIR`; `radar_why` goes through the
+helper.
 
 ### 8.2 Workflows, as a project skill (`.claude/skills/radar-triage/`)
 
@@ -1648,9 +1707,11 @@ gap visible.
 For gaps (notebooks without Unity Catalog lineage, procedures with dynamic SQL,
 PBI native queries), Claude reads the code (fetched by the helper,
 size-capped, redacted) and proposes edges with the evidence lines. The proposals
-go to `suggested.jsonl` and show in the dashboard's **Review** page. A person
-accepts (moved to `overrides.json`, `src=manual`) or rejects. Nothing the AI
-suggests is used in impact until a person accepts it.
+go to the `map-suggested` log (`radar_propose`, or `POST /api/radar/suggestions`)
+and show in the dashboard's **Review** page. A person accepts or rejects. Implemented:
+an accepted edge is added to the map directly (not through `overrides.json`), and
+the decision is audited in `config\changes.jsonl`. Nothing the AI suggests is used
+in impact until a person accepts it.
 
 ### 8.4 AI-assisted rules
 
@@ -1697,7 +1758,8 @@ setup. A person reviews and installs it.
    Task Scheduler or SQL Agent definitions.
 2. **What Radar already sees**, through the MCP tools (read-only): the map, the
    run history, the update log with `how` and `seen`, the inferred cadences, and
-   `radar_probe_test` results.
+   `probe-test` results (**planned**: no `probe-test` command or MCP tool exists;
+   there is no `radar_probe_test` tool).
 
 **Steps** (each a checklist in the skill, with subagents for large repos):
 
@@ -1717,7 +1779,7 @@ setup. A person reviews and installs it.
 5. **Choose completeness and period rules**: marker files the code writes
    (`_SUCCESS`, `.done`), date patterns in paths and file names, run parameters
    (`run_date`, `windowStart`).
-6. **Try it**: run `radar_probe_test` on each proposed probe (read-only, nothing
+6. **Try it** (once `probe-test` exists): run it on each proposed probe (read-only, nothing
    recorded) and compare the last 10 observations with the run history. Mismatch
    -> lower confidence, explained.
 7. **Write the proposal**: `proposals/probes-<date>.json` plus a review report
@@ -1733,7 +1795,7 @@ or review a commitment whose normal arrival is after its due time.
 **Guardrails.**
 
 - It reads code and metadata. It never runs pipelines, notebooks or scripts,
-  and never queries data beyond what `radar_probe_test` does (metadata and
+  and never queries data beyond what `probe-test` would do (metadata and
   allowlisted counts).
 - Connection strings, keys, passwords and SAS tokens in the code are **never**
   copied into the proposal or the report. They are referenced by their linked
@@ -1746,13 +1808,26 @@ or review a commitment whose normal arrival is after its due time.
 
 ### 9.1 Where it runs
 
-Inside the existing `goui dashboard` (`cmd/goui/dashboard.go`, embedded page,
-`localhost` only). Radar adds pages and a JSON API under `/api/radar/...`,
-protected by a per-run token (like godisktalk's web UI). Vanilla JS and SVG,
+**Implemented differently:** the Radar page is served by the hub itself
+(`goui radar serve`, `cmd/goui/radar.go`, embedded `radar.html` and `radar.js`, one
+localhost origin, strict CSP; a non-loopback address is refused). The JSON API is
+`/api/radar/...` (`health`, `incidents`, `map/find`, `map/lineage`, `map/columns`,
+`map/ingest`, `eta`, `brief`, `alerts`, `warnings`, `triage`, `config/{name}`,
+`suggestions`), protected by a per-run token in the `X-Radar-Token` header. `goui
+dashboard` only shows a read-only Radar summary at `/api/radar`, fetched from the
+hub with `GOUI_RADAR_URL` (default the hub's address) and `GOUI_RADAR_TOKEN`.
+
+The design was: inside the existing `goui dashboard`, with pages and a JSON API under
+`/api/radar/...`, protected by a per-run token (like godisktalk's web UI). Vanilla JS and SVG,
 embedded with `go:embed`, no CDN (the host may be offline), and a strict CSP.
 Light and dark themes.
 
 ### 9.2 Pages
+
+**Implemented tabs** (`radar.html`): Today, Flow map (lineage as layers, time bar
+with as-of, compare, play and issues strip, group lens), Timeline (ETA of a target),
+Reports (the commitments table), Review, Columns, Brief, Alerts, Warnings. Explorer
+and History below are not built, and the pages below are mockups of the design.
 
 **Today** (the morning view):
 
@@ -2083,6 +2158,10 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 
 ### Phase R0: facts (no code merged)
 
+Status: **open.** Helper scripts and the checklists exist (`scripts/radar-r0-facts.ps1`,
+`scripts/radar-r0-followup.ps1`, [radar-r0.md](radar-r0.md), [r0-gather.md](r0-gather.md)); the
+real facts have not been recorded here.
+
 - [ ] Factories in scope; pipeline count; maximum Execute Pipeline depth; how
       folders map to layers.
 - [ ] 20-30 recent failures: activity type, error code and **normalized** message
@@ -2113,6 +2192,11 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 
 ### Phase R1: triage tools
 
+Status: **implemented, tested on fixtures** ([radar-notes.md](radar-notes.md)): all recipes
+below, the classifier, the `dbx` and `blob` families, CLI and MCP (`goui_remote_adf`,
+`goui_remote_dbx`, `goui_remote_blob`, `goui_remote_sql`). Open: `rules.json` is not loaded by the helper,
+the helper has no `-dbx-exe` flag, and the "done when" has not been run on real failures.
+
 - [ ] `adf.why`, `adf.failures` (with recovered), `adf.copy`, `adf.deps`.
 - [ ] Classifier with `rules.json`, signatures, redaction additions.
 - [ ] `dbx` family: CLI runner (profile injection, environment scrub, command
@@ -2130,12 +2214,21 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 
 ### Phase R2: the lease fix
 
+Status: **implemented except the MCP tool** (`fix_break_lease`): `-fix lease`,
+`GOUI_FIX_LEASE_ALLOW`, `goui remote fix lease` with preview and `confirm=<token>`.
+
 - [ ] `-fix lease`, the allowlist, `goui remote fix lease` with preview and `-yes`,
       MCP `fix_break_lease` with confirm, and audit on both sides.
 - [ ] Done when a stuck lease from a real SSIS failure is broken from the host
       after a preview, and the before and after states are in both audit logs.
 
 ### Phase R3: the Map
+
+Status: **mostly implemented on the host** (store, graph, cadence, state at T, timing,
+commitments, holidays, column lineage parsers, volume and run-time warnings, groups
+scope) and in the helper (`map.adf`, `map.observed`, `map.sql`, `map.pbi`). Not
+implemented: `map.dbx`, `goui radar map|eta|find` CLI (use the dashboard or the MCP tools),
+`goui radar config export|import`, the update log writer, group health, run-history ingest.
 
 - [ ] Storage (6.5): append-only JSONL with torn-line recovery, `gob` snapshots,
       atomic config writes, the hub lock, `changes.jsonl`, JSON config with
@@ -2180,6 +2273,12 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 
 ### Phase R4: the watch, incidents and impact
 
+Status: **partly implemented.** Done: the helper watch and its controls, incidents,
+the triage loop, `at-risk` and `missed` alerts, delivery rules and the toast, the
+probe and crawler libraries (not wired). Not done: the transport (disktalk stream, idle
+pull), the crawler running inside the watch, `probe-test`, short-circuit, the other
+probe kinds, `in\radarcfg.gdk`, `still-missed`, `landed` and `blind` alerts.
+
 - [ ] Helper watch (`radar.json`, schedule, limits, `events.jsonl`, pause, resume,
       now).
 - [ ] Crawler (7.1.1): feeds with cursors (ADF, Databricks, blob metrics, Power
@@ -2208,6 +2307,9 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 
 ### Phase R5: the dashboard
 
+Status: **partly implemented** (tabs listed under 9.2). Missing: Explorer, History,
+the commitment edit form, the pipeline tree and Gantt, model tables on the map.
+
 - [ ] Today, Flow map, Timeline, Reports, Explorer, History, Review, Brief.
 - [ ] Time travel (9.4): time bar, issues strip, play, steps, update history
       charts, compare, deep links.
@@ -2225,6 +2327,11 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 
 ### Phase R6: Claude
 
+Status: **partly implemented.** Done: 12 MCP tools (8.1), the `radar-triage` and
+`radar-discover` skills, suggestions with the Review page (`radar_propose`). Not done:
+`radar_incident`, runbook drafts, `probe-test`-based validation (so the 80% target is
+unmeasured).
+
 - [ ] MCP tools complete; the `radar-triage` skill (morning brief, explain,
       lineage questions, drafts with confirmation).
 - [ ] AI-suggested edges and rules with the Review page.
@@ -2235,6 +2342,15 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
       accepted unchanged after review.
 
 ## 12. Testing
+
+The tests that exist are named after the code, not the table below: in
+`internal/radar` (`store_test`, `cadence_test`, `state_test`, `state_known_test`, `graph_test`,
+`commit_test`, `holidays_test`, `triage_test`, `normal_test`, `warnings_test`, `columns_*_test`,
+`api_test`, `session_test`), in `internal/shellx` (`classify_test`, `why_test`, `copy_test`,
+`adf_failures_test`, `deps_test`, `dbx_*_test`, `blob*_test`, `map*_test`, `radar*_test`), in
+`internal/shellx/radar` (schedule, watch, crawler, probes) and `cmd/goui` (`radar_test`,
+`radar_watch_test`). The table is the target list; there is no `shortcircuit` test and no live Radar test
+(`GOUI_LIVE_RADAR`) yet.
 
 | Test | Covers |
 |---|---|
@@ -2328,25 +2444,25 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
 | File | Change |
 |---|---|
 | `internal/shellx/recipes.go` (+ new `why.go`, `classify.go`, `rules_default.json`, `copy.go`, `deps.go`) | `adf.why`, `adf.failures`, `adf.copy`, `adf.deps`; classifier; signatures |
-| `internal/shellx/dbx.go`, `dbxrules.go` (new) | Databricks family: CLI runner with profiles, command allowlist, recipes |
+| `internal/shellx/dbx.go`, `dbx_recipes.go` (new; no `dbxrules.go`) | Databricks family: CLI runner with profiles, command allowlist, recipes |
 | `internal/shellx/blob.go` (new) | blob family; the lease fix behind `-fix lease` |
 | `internal/shellx/sql_recipes.go` | `ssis.*`, `sql.pk`, `sql.dups`, `sql.refs`, `sql.fresh` |
 | `internal/shellx/redact.go` | new redaction rules (10.3) |
-| `internal/shellx/radar/` (new) | the helper watch: schedule, limits, `events.jsonl`, harvesters |
+| `internal/shellx/radar/`, `radarwatch.go`, `radarjobs.go`, `radarcontrol.go` (new) | the helper watch: schedule, limits, `events.jsonl`, jobs; harvesters are the `map.*` recipes (`mapadf.go`, `mapobserved.go`, `mapsql.go`, `pbimap.go`) |
 | `internal/radar/` (new, host) | ingest, run history, map store, timing model, update log, cadences, state at T, incidents, impact |
 | `internal/radar/store.go`, `snapshot.go`, `config.go` (new) | append-only logs, `gob` snapshots, atomic JSON config with validation, `changes.jsonl`, the hub lock |
-| `internal/radar/commit.go`, `alerts.go`, `notify_windows.go` (new) | commitments, needed-by, alert evaluation and routes, the Windows notification |
-| `internal/radar/columns.go`, `dax.go` (new) | column graph, DAX reference parser, column walks (6.13) |
-| `internal/radar/normal.go`, `volume.go` (new) | arrival baselines and warnings, volume checks (6.12), the monitoring-quality metrics (6.11.5) |
-| `internal/shellx/radar/probe/` (new: `probe.go`, `fs_windows.go`, `blob.go`, `s3.go`, `sftp.go`, `sharepoint.go`, `delta.go`, `snowflake.go`, `sql.go`) | probes by kind, completeness rules, target aliases, `probe-test` |
-| `internal/shellx/radar/shortcircuit.go` (new) | the per-period state machine (7.1.1) |
+| `internal/radar/commit.go`, `triage.go`, `notify.go`, `internal/notify/` (new) | commitments, alerts from a failure packet, delivery rules, the Windows toast (no `alerts.go`; needed-by propagation is not built) |
+| `internal/radar/columns.go`, `report.go` (new) | column graph, SQL, dbt, data flow, Unity Catalog and DAX parsers, report definitions (6.13); no separate `dax.go` |
+| `internal/radar/normal.go`, `warnings.go` (new) | volume and run-time warnings (6.12); arrival baselines and the monitoring-quality metrics are not built |
+| `internal/shellx/radar/probes.go`, `probes_run.go`, `arrival_windows.go`, `internal/shellx/radarprobe.go` | `probes.json`, the `fs`, `blob` and `sql` probers, target aliases; the other kinds and `probe-test` are not built |
+| `internal/shellx/radar/shortcircuit.go` (new) | **not built**: the per-period state machine (7.1.1) |
 | `.claude/skills/radar-discover/` (new) | the discovery and tune skill (8.7) |
 | `internal/shellx/radar/crawler.go` (new) | feeds, probes, windows, budget, backfill |
 | `internal/rdpbridge/shellcodec.go`, `internal/jsonb/jsonb.go` | word table entries for the new recipes; result keys (`chain`, `cat`, `sig`, `rule`, `follow`, `store`, ...) |
-| `cmd/goui/remote.go` | helper flags `-radar`, `-fix`, `-dbx-exe`; register families `dbx`, `blob` |
-| `cmd/goui/remote_shell.go` | `goui remote adf why|failures|copy|deps`, `dbx`, `blob`, `fix` |
-| `cmd/goui/radar.go` (new) | `goui radar map|eta|find|pull|incidents` |
-| `cmd/goui/dashboard.go`, `internal/portal/page.html` (+ `radar.js`, `radar.css`) | Radar pages and `/api/radar` |
+| `cmd/goui/remote.go` | helper flags `-radar` and `-fix` (there is no `-dbx-exe`); families `dbx`, `blob` |
+| `cmd/goui/remote_shell.go` | `goui remote adf why|failures|copy|deps`, `dbx`, `blob`, `fix lease`, `radar pause|resume|now` |
+| `cmd/goui/radar.go` (new) | `goui radar serve` (the hub and the dashboard page); `map|eta|find|pull|incidents` are not built |
+| `cmd/goui/radar.html`, `radar.js` (embedded in `radar.go`); `cmd/goui/dashboard.go`, `internal/portal/` | the Radar page and `/api/radar/...` live in the hub; the portal shows a read-only summary |
 | `internal/mcp/radar.go` (new), `tools.go` | MCP tools (8.1) |
-| `.claude/skills/radar-triage/` (new) | the Claude workflows (8.2) |
+| `.claude/skills/radar-triage/` | the Claude workflows (8.2) |
 | `docs/` | `radar.md` (user guide, when R1 ships), `runbooks/`, updates to shell.md, protocol.md, operations.md, remote-link.md (security), testing.md |

@@ -34,7 +34,7 @@ round trips. A MessagePipe splits larger messages into chunks.
 `Hello`, `Exec`, `Result`, `Bye`, all binary. `Pack` deflates with a preset
 dictionary (flag byte says whether it was packed).
 
-`Hello` is op, version, caps (2 bytes), host, user and token, then the helper's
+`Hello` is op, version, caps (2 bytes; flag values 2 = shell, 4 = disk, 8 = decodes typed lines case-insensitively, needed for background input), host, user and token, then the helper's
 goui **build** (its commit, as on the billboard) as the last string. The build
 is new: an older host ignores the bytes after the token, and a hello from an
 older helper simply has none (the hub reports it as `unreported`). The host
@@ -61,13 +61,13 @@ Measured on real Teams output (after deflate): status 253 -> 185 B,
 chats 548 -> 436 B, read 242 -> 174 B.
 
 Operations: ping 0x10, snapshot 0x20, apps 0x21, act 0x22, restart 0x23,
-teams 0x24, plugin 0x25 (JSON `{plugin, args:[...], profile?}`, not table-coded; deflate handles it),
+teams 0x24, plugin 0x25 (also named `ExecEdge`; JSON `{plugin, args:[...], profile?}`, not table-coded; deflate handles it),
 probe-focus 0x2F (whole seconds, at most 15: the helper keeps its code red that long
 for probe 7b; plan-stealth-input.md 13.3).
 
 ### Shell operations (`shellcodec.go`, `internal/shellreq`)
 Only on a helper started with `-shell` (the helper sets bit 1 of `Hello.Caps`,
-so the host can refuse before typing). `ps` 0x26 (JSON `PSReq`, deflate only),
+so the host can refuse before typing). `ps` 0x26 (JSON `PSReq`, deflate only), `cmd` 0x2E (JSON `CmdReq`, one cmd.exe line; only with `-shell cmd`),
 `az` 0x27 (JSON `AzReq`, compact form), `ctx` 0x2B (JSON `CtxReq`, compact form);
 0x28 SQL, 0x29 recipes and 0x2A jobs, and the disk path `disk` 0x2C (JSON `DiskReq`, only with `-disk`, Hello cap bit 4; see disk.md). The
 `ps-stream` 0x2D is `PSReq` served with stdin lines (host sends `OpInput`

@@ -1,9 +1,10 @@
 # Radar: implementation notes
 
-These notes go with [plan-radar.md](plan-radar.md) (the full design). The plan is
-large (phases R0-R6); this branch implements the first self-contained part of
-**Phase R1** that does not need the real remote environment. The rest is listed
-at the end.
+These notes go with [plan-radar.md](plan-radar.md) (the full design; its
+"Implementation status" table is the current overview). The plan is large
+(phases R0-R6). Everything below was built without the real remote
+environment, so it is tested on fixtures. The first table is the R1 core and the
+host storage; the second lists what was added later.
 
 ## What is implemented
 
@@ -22,8 +23,21 @@ at the end.
 | State at T: the period that should be there vs the newest one that arrived, deciding fresh, waiting, late, missing or failed for 5m, 1h, 1d, 1w and 1M | `internal/radar/state.go` | `internal/radar/state_test.go` |
 | Graph store: nodes and typed edges with `src`/`conf`/`first_seen`/`last_seen`, idempotent upserts, both-way index, upstream/downstream walks, group scope | `internal/radar/graph.go` | `internal/radar/graph_test.go` |
 
-Everything is read-only and goes through the existing families, allowlists,
-guards and byte budgets. No new dependency was added.
+Added since (all in the plan's status table):
+
+| Area | Code |
+|---|---|
+| `dbx` and `blob` families, `fix.lease` (helper `-fix lease`) | `internal/shellx/dbx*.go`, `blob.go`, `blobfix.go` |
+| Harvesters `map.adf`, `map.observed`, `map.sql`, `map.pbi`; host ingest | `internal/shellx/map*.go`, `pbimap.go`, `internal/radar/ingest.go` |
+| Helper watch from `radar.json` (jobs `failures`, `runs`, `dbx`, `pbi`, `map`), `events.jsonl`, `goui remote radar pause\|resume\|now`; probes and crawler as libraries | `internal/shellx/radar/`, `radarwatch.go` |
+| Timing model and ETA, business calendar, commitments, state "as known then", column lineage parsers, volume and run-time warnings | `internal/radar/timing.go`, `holidays.go`, `commit.go`, `state.go`, `columns.go`, `report.go`, `normal.go`, `warnings.go` |
+| Incidents, triage loop, alerts and delivery rules, suggestions, morning brief | `internal/radar/incidents.go`, `triage.go`, `notify.go`, `suggest.go`, `brief.go` |
+| The hub (`goui radar serve`), its JSON API and the dashboard page | `internal/radar/api.go`, `cmd/goui/radar.go`, `radar.html`, `radar.js` |
+| MCP tools `radar_find`, `radar_lineage`, `radar_eta`, `radar_why`, `radar_today`, `radar_impact`, `radar_ack`, `radar_note`, `radar_resolve`, `radar_brief`, `radar_alerts`, `radar_propose`; the two skills | `internal/mcp/radar.go`, `.claude/skills/radar-*` |
+
+Everything on the helper is read-only (except the opt-in lease fix) and goes
+through the existing families, allowlists, guards and byte budgets. No new
+dependency was added.
 
 ## Concerns and what I am not confident about
 
@@ -62,29 +76,36 @@ guards and byte budgets. No new dependency was added.
    what the run saw, but mapping a control-table row or file path to the upstream
    pipeline (and that pipeline's status today) needs the Map (R3). The Fail
    dependency heuristic of `adf.why` applies here too.
-10. **The host store, cadence inference, state at T and the graph store are in
-    place.** The timing model, commitments and the hub API on top of them (R3)
-    are not. The hub lock is `LockFileEx` on Windows (released by the system on a
+10. **The host store, cadence inference, state at T, the graph store, the timing
+    model, commitments and the hub API are in place.** The hub lock is `LockFileEx` on Windows (released by the system on a
     crash) and `flock` elsewhere. The map's logs use the store's monthly
     `map-nodes`/`map-edges` kinds instead of the plan's flat `map\nodes.jsonl`:
     a save appends only the records that changed, then a gob snapshot, so a
     start is snapshot + tail. A manually removed edge is a tombstone that
     survives a restart, but time travel treats it as gone at every T (it is not
     drawn before its removal).
-11. **Holidays are not in the business-day count yet.** `bday` counts Mon-Fri;
-    the holiday calendar (`holidays.json`) is a later step. The state engine
-    also has no `running` state (that needs the run history) and no "as known
-    then" mode (it would use each event's `seen` instead of `t`).
+11. **Holidays and "as known then" are done** (`holidays.json`, `StateAtAsKnown`).
+    The state engine still has no `running` state, and nothing on the host yet
+    writes the `runs` or `updates` logs: the helper-to-host transport (disktalk
+    stream or idle pull) is not built, so the timing model and the warnings read
+    logs that only tests fill.
 12. **Rules path.** `LoadRules` exists, but nothing yet points the helper at a
-    `rules.json`: the recipes use the compiled-in defaults. The plan wants the
-    file next to `goui.exe` (or a flag), which belongs with the helper flags in
-    `cmd/goui/remote.go`.
-13. **Power BI, Databricks, blob, the watch, the map, the dashboard and the AI
-    layer are not touched here.** They are R1's other families and R3-R6.
+    `rules.json` (still true): the recipes use the compiled-in defaults. The plan
+    wants the file next to `goui.exe` (or a flag), which belongs with the helper
+    flags in `cmd/goui/remote.go`.
+13. **The crawler, the probes and the alert evaluation are not live.** The
+    crawler and the `fs`, `blob` and `sql` probers are libraries, not called by
+    the watch; there is no `probe-test`. Only `at-risk` and `missed` alerts are
+    raised, from a failure packet.
 
 ## Next steps, in the plan's order
 
 1. R0: collect the real shapes and messages; turn 20-30 real failures into rules
    and fixtures.
-2. Wire `rules.json` into the helper flags; add the `dbx` and `blob` families.
-3. The map (R3), the watch (R4), the dashboard (R5).
+2. Wire `rules.json` into the helper flags.
+3. The helper-to-host transport (events to `runs` and `updates`), then run the
+   crawler and probes inside the watch, add `probe-test` and the per-minute
+   alert evaluation.
+4. The missing dashboard pages (Explorer, History, commitment edit form), the
+   `fix_break_lease` and `radar_incident` MCP tools, `goui radar config
+   export|import`.

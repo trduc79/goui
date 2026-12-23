@@ -1,5 +1,5 @@
 // Package rdpbridge is milestone 1 of the Windows App RDP bridge (see
-// WINDOWS_APP_PLAN.md): the carrier-agnostic link that every transport sits
+// docs/WINDOWS_APP_PLAN.md): the carrier-agnostic link that every transport sits
 // under.
 //
 // The session boundary is treated as a two-clock datalink, not a network. Raw

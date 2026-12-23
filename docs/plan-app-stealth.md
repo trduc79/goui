@@ -2,7 +2,7 @@
 
 Status: plan only, for review. Source of truth for the per-command classification
 is `internal/inputmode/inputmode.go` (`goui modes`, docs/input-modes.md) on
-`origin/main` at `1f54bb6`. "Stealth" here means **Background**: the app is
+`origin/main` (the table below was checked against it at `1f54bb6` and again against the current `goui modes`; it still matches). "Stealth" here means **Background**: the app is
 neither activated nor given real input. **Brief** (activates for a moment) and
 **Foreground** are not stealth.
 

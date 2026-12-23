@@ -1,11 +1,32 @@
 # Plan: PowerShell, Azure CLI and SQL through the helper
 
-Status: **Phase 1 implemented** (see [shell.md](shell.md), `protocol.md`,
-`operations.md`); Phases 0 and 2-4 are not started. This document remains the
-spec for what is left. Phase 1 has been tested on a development machine only
-(loopback link, real PowerShell 5.1, real `az version`); it has **not** been run
-against the real remote, and Phase 0 facts and section 13 compliance answers are
-still open.
+Status: **Phases 1, 2 and 3 are implemented; Phase 4 is partly done.** The
+code is in `internal/shellx` (runner, az, sql, recipes, jobs, ctx, audit,
+`arm.go` REST fast path, script cache), `internal/rdpbridge` (ops, compact
+codecs, dictionaries), `cmd/goui/remote_shell.go` and `remote_plan.go` (host
+CLI) and `internal/mcp/remote_shell.go` (MCP tools). User guide:
+[shell.md](shell.md); disk path: [disk.md](disk.md). Everything was tested on a
+development machine only (loopback link, real PowerShell 5.1, real az); the
+"done when" checks and **all of Phase 0 and the section 13 compliance answers**
+are still open against the real remote.
+
+Differences from the text below (the design discussion is kept as written):
+
+- Helper families are `-shell az,ps,cmd,sql` (the adf recipes belong to `az`).
+  The "phase 2: `adf` and `sql` are refused" deviation under Phase 1 is
+  historical. Added beyond this plan: family `cmd` (op `ExecCmd` 0x2E),
+  `ExecPSStream` 0x2D (stdin lines for a script), `ExecDisk` 0x2C,
+  `ExecProbeFocus` 0x2F, plus dbx, blob, ADF write and Radar recipes in
+  `internal/shellx` (`dbx.go`, `blob.go`, `adfwrite.go`, `radar*.go`).
+- MCP tools (8.2) as built: `goui_remote_adf`, `goui_remote_az`,
+  `goui_remote_sql`, `goui_remote_ps` (with `stream`), `goui_remote_cmd`,
+  `goui_remote_job`, `goui_remote_ctx`, and later `goui_remote_dbx`,
+  `goui_remote_blob`, `goui_remote_edge`, `goui_remote_disk`,
+  `goui_remote_update`. Ops 0x28, 0x29, 0x2A are built, not "reserved".
+- Phase 4: the godisktalk plugin manifest exists
+  (`internal/plugin/godisktalk_manifest.go`); the bulk path is built as
+  [plan-disktalk.md](plan-disktalk.md) (D1 to D4). Not built: file-based JSON
+  recipes, `kind: ps` recipes, `get-status` on self-hosted IRs in `adf.ir`.
 
 ## 1. Goal
 
@@ -693,7 +714,7 @@ Deviations from the plan as written:
   it is append-only and can grow.
 - The ctx keys `sql`, `db` and `tz` are stored but not used yet.
 - `-shell-pwsh` (PowerShell 7 path) was added as a helper flag.
-- MCP tools are not added (Phase 2).
+- MCP tools are not added (Phase 2; added later, see the status above).
 
 ### Phase 2: ADF and SQL recipes, jobs
 Step 2d (done): the six MCP tools.
@@ -749,7 +770,7 @@ installed on the development machine).
 - [x] Report the bytes before and after in metrics-and-tuning.md ("Shell calls").
 
 ### Phase 4: godisktalk as a plugin, and the bulk path (later)
-See section 11.
+See section 11. Update: the plugin manifest and the bulk path (disk.md, D1 to D4) have since been built; the paragraph below is the older status of Phases 1-3.
 
 **Status when the unattended loop stopped (all code of Phases 1-3 is done and committed on
 `main`, not pushed).** What is left, and why it was not done:

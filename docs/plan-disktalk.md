@@ -8,7 +8,22 @@ a gated install. `goui disk bench` and `scripts\Measure-Disk.ps1` are ready for
 D0, but **D0 has not run on the real remote**, so most numbers below are still
 estimates. See [disk.md](disk.md) for what is built and tested. The owner has
 answered the compliance questions (plan-powershell-helper.md section 13) and
-approved the D4 build (13.10). This document is the spec. It
+approved the D4 build (13.10).
+
+Code today: `internal/disktalk` (format, drive worker, sender, collector, bench,
+`queue.go` for the request queue), `cmd/goui/disk.go` (helper `-disk*` flags,
+`goui disk collect|ls|get|drop|bench`), `cmd/goui/remote_shell.go` (`goui remote
+job export`, `disk ...`, `disk put`, `disk queue`, `update`),
+`internal/mcp/remote_disk.go`. **Names that differ from this spec:** the MCP
+tools are `goui_remote_disk` (action `status|probe|export|resend|cancel|resume|ack`),
+`goui_disk_received` (action `list|get|drop`) and `goui_remote_update`; the
+`to: "disk"` argument of `goui_remote_sql|ps|az|adf|dbx|blob` starts a bulk
+export. `goui_remote_export`, `goui_disk_status` and `goui_disk_get` (8.3) do
+not exist. Uploads are `goui remote disk put <file> [-install goui|plugin:<name>]`
+(no separate `disk pull` command for users; `pull` and `install` are helper ops)
+and `goui remote update`. There is no `-disk-recv-keep` flag: the received-result
+retention is the collector's `Keep`, 7 days by default (`internal/disktalk/collector.go`).
+This document is the spec. It
 replaces the short "bulk path" note in
 [plan-powershell-helper.md](plan-powershell-helper.md) section 11.
 
@@ -560,12 +575,17 @@ goui disk bench                                                phase D0: the mea
 
 ### 8.3 MCP tools
 
+Superseded: as built, the tools are `goui_remote_disk` (action `export`, `status`,
+`probe`, `resend`, `cancel`, `resume`, `ack`), `goui_disk_received` (action `list`,
+`get`, `drop`; `get` returns the path) and the `to: "disk"` argument of the remote
+shell tools for bulk exports. The three names below were never built.
+
 Same pattern as the other remote tools (they call `goui remote ...`):
 
-- `goui_remote_export`: start a bulk SQL, ps or recipe export; returns the job
+- `goui_remote_export` (now `goui_remote_sql|ps|az|adf` with `to=disk`, or `goui_remote_disk` action `export` for a finished job): start a bulk SQL, ps or recipe export; returns the job
   number and the preview.
-- `goui_disk_status`: helper health plus host progress for one job or for all.
-- `goui_disk_get`: when done, returns the output **path**, row count, size and
+- `goui_disk_status` (now `goui_remote_disk` action `status`): helper health plus host progress for one job or for all.
+- `goui_disk_get` (now `goui_disk_received` action `get`): when done, returns the output **path**, row count, size and
   sha256. **It never returns the file content.** An agent that wants to look at
   the data reads the file with its own tools, under the user's normal
   permissions.
@@ -574,7 +594,7 @@ Same pattern as the other remote tools (they call `goui remote ...`):
 
 - Default: `%LOCALAPPDATA%\goui\disk\recv\<xid>\<name>.<fmt>.gz`, folder ACL user
   only (the same helper that sets the shell's host files).
-- Retention: `-disk-recv-keep` (default 7 days), then deleted, with an audit line.
+- Retention: 7 days by default (collector `Keep`; the `-disk-recv-keep` flag named here was not built), then deleted, with an audit line.
 - `goui disk get -o` puts a copy where the user wants. If the target is under a
   OneDrive, Dropbox or Google Drive folder (known environment variables and
   paths), `goui` prints a warning and asks for `-force`.

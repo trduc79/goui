@@ -66,7 +66,7 @@ sent. The link is the routing layer; callers still own side-effect policy
   Feeds `goui modes`, `goui_input_modes` and `docs/input-modes.md`.
 - `internal/appwin.Prefer`: tries interaction steps in order inside one app
   (UIA pattern, posted input, foreground).
-- Native adapters: Slack, Teams, OneNote, Storage Explorer, Windows App,
+- Native adapters: Slack, Teams, OneNote, Excel, Word, Storage Explorer, Windows App,
   Remote Desktop.
 - Web adapters: the `edge` plugin manifest (`internal/plugin/edge_manifest.go`)
   allows `teams`, `slack`, `mail`, `powerbi` commands in edgeai.
@@ -115,15 +115,20 @@ separate capability (for example Slack `threads` is native-only today).
 | teams | Teams desktop | Teams on the web | list, open, read, search, act |
 | outlook (`mail`) | not implemented here | Outlook on the web | list, open, read, search, act |
 | powerbi | none | Power BI in Edge | open, read, model |
+| excel (`xlsx`) | Excel desktop | Excel on the web | open, read, act |
+| word (`docx`) | Word desktop | Word on the web | read, open (web), act (web) |
 | onenote | OneNote desktop | none | status, open, read, write |
 | storageexplorer | Azure Storage Explorer | none | status, list, open, act, break-lease |
 
 Native-only extras: Slack `status`, `threads`, `snapshot`; Teams `status`,
-`snapshot`; OneNote `act`; Storage Explorer `act`.
-Web-only extras: Slack `send`; Teams `send`; Outlook `send`; Power BI `act`.
+`snapshot`; Excel `status`, `list`, `snapshot`; Word `status`, `snapshot`; OneNote `act`; Storage Explorer `act`.
+Web-only extras: Slack `send`; Teams `send`; Outlook `send`; Power BI `act`; Excel `write`; Word `write`.
+(Excel and Word share only the capabilities both variants list: Excel `open`, `read`, `act`; Word `read`.
+`goui applink -app excel` shows the exact entries.)
 
 A `send` entry is marked `mutating`. So are `act` (a click or typed key can
-submit a form), `write` (OneNote) and `break-lease` (Storage Explorer). "Open"
+submit a form; the native Excel `act`, a cell selection, is the exception), `write` (OneNote, Excel web, Word web)
+and `break-lease` (Storage Explorer). "Open"
 is treated as non-mutating even though navigating a sidebar can mark an item
 read; that is documented in the Slack/Teams README sections.
 
@@ -226,6 +231,7 @@ drives both backends would reuse the existing opt-in live suites
 2. Runner with safe fallback and tests. (done)
 3. CLI and MCP read-only surfaces. (done)
 4. Wire native tools to the router where an edge backend exists and the
-   session is reachable; keep the current behavior when it is not. (next)
+   session is reachable; keep the current behavior when it is not. (next; not
+   started: only `goui applink` and `goui_app_link` call the registry today)
 5. Add app pairs as they appear (`outlook` native, OneNote web, ...): one line in
    the app table and one support entry per capability.

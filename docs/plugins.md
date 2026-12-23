@@ -4,7 +4,7 @@ The helper can run other programs that are installed in the remote session and
 send their output back over the screen link. A **plugin** is a manifest: which
 program, how to find or start its background hub, which commands the helper may
 run, and which extra commands are opt-in **capabilities**. edgeai (Microsoft Edge
-control) is the built-in plugin `edge`; more can be added as JSON files without
+control) is the built-in plugin `edge`, and `godisktalk` is the second built-in one (below); more can be added as JSON files without
 changing goui.
 
 ```
@@ -22,7 +22,7 @@ The manifest is enforced by the **helper**, never by the host's command line:
    enabled capability. Anything else is refused with the reason.
 2. Flags are checked: the manifest's `blocked_flags` and `blocked_short` are
    refused everywhere (`--yes`, `--allow-eval`, `--file`, `--no-session`,
-   `--endpoint`, `--user-data-dir` for edge), including inside short bundles.
+   `--endpoint`, `--user-data-dir`, `--force-restart` for edge), including inside short bundles.
 3. A capability adds only the commands it lists. A refused command says which
    capability would allow it, for example
    `edge eval needs the "eval" capability (start the helper with -plugin-allow edge:eval)`.
@@ -135,6 +135,21 @@ The helper adds `--use <profile>` to the command; a command that already has
 profile name is letters, digits, space, `.`, `_`, `-` (at most 64, no leading
 dash), so it cannot be taken for a flag. For another plugin, set `profile_flag` in
 its manifest (and optionally `no_profile`).
+
+## The built-in `godisktalk` plugin
+Program `godisktalk.exe`, found through `GOUI_GODISKTALK`, `$EXEDIR`, `$EXEDIR/bin`,
+`~/godisktalk`, `%LOCALAPPDATA%\godisktalk` and `PATH`. It has **no hub**: every call starts the
+program, which reads its own `.env` next to it and exits. Allowed: `ops` and `version` (no flags) and
+`op --json '{"op":"blob.head","args":{...}}'` (only `--json`); godisktalk itself refuses
+`powershell.run` and `agent.update` and any operation that writes unless `--allow-write` is given.
+The one opt-in, `godisktalk:write`, lets `--allow-write` through (for the rare data fix such as
+breaking a blob lease). Run it with `goui remote plugin godisktalk -- op --json '...'`.
+
+## Switching a plugin off
+A plugin can be disabled without editing its manifest: a JSON list of names in
+`plugins-disabled.json` under `~/goui` (or the file in `GOUI_PLUGIN_BLOCKLIST`). A disabled plugin's
+commands are refused. The plugins tab of the portal ([portal.md](portal.md)) has the on/off switch
+that writes the file.
 
 ## Adding a plugin
 Put a JSON file in `plugins\` next to `goui.exe`, or in `~/goui/plugins`. A file

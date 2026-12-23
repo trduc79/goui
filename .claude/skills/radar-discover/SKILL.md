@@ -19,8 +19,8 @@ person reviews and installs.
    Agent definitions.
 2. **What Radar already sees**, through the MCP tools (read-only):
    `radar_find`, `radar_lineage`, `radar_eta`, the run history and the update
-   log with `how` and `seen`. When a probe-test tool is available
-   (`goui remote radar probe-test <id>`), use it: it returns the last 10
+   log with `how` and `seen`. A probe-test tool is **planned and does not exist yet**
+   (`goui remote radar probe-test <id>`); once it does, use it: it returns the last 10
    observations and what each rule decided, and records nothing.
 
 ## Steps
@@ -44,7 +44,8 @@ person reviews and installs.
 5. **Choose completeness and period rules**: marker files the code writes
    (`_SUCCESS`, `.done`), date patterns in paths and names, run parameters
    (`run_date`, `windowStart`), and which period a path partition covers.
-6. **Try it**: run probe-test on each proposed probe and compare with the run
+6. **Try it** (when probe-test exists; until then say the probes are untried and
+   lower their confidence): run it on each proposed probe and compare with the run
    history. A mismatch lowers the confidence and must be explained.
 7. **Write the proposal**: `proposals/probes-<date>.json` and a review report,
    one row per dataset: probe, `how`, completeness, period rule, window,
@@ -65,5 +66,7 @@ normal arrival is after its due time.
 - Connection strings, keys, passwords and SAS tokens found in code are **never**
   copied into the proposal or the report: name the linked service or secret
   scope instead, and mask anything quoted.
+- Probe kinds the helper can run today: `fs`, `blob`, `sql` (others are accepted in
+  `probes.json` but have no prober yet): say so in the report.
 - The output is a proposal. A person reviews it and installs it on the remote
   (`probes.json` is installed by a person, never over the link).

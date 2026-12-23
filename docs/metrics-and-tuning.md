@@ -13,10 +13,11 @@ its time, hub start and output size, and totals every minute); see
 [plugins.md](plugins.md#plugin-metrics--debug).
 
 ## Dashboard
-`goui dashboard [-addr localhost:8787] [-dir ~/goui/metrics]` serves a page
-with host and helper metrics, tuning hints and the last 60 log lines (follows
-the bottom unless you scroll up). It can be started any time after the
-helper/host; it only reads the metrics files (`/api/state`).
+`goui dashboard [-addr localhost:8787] [-dir ~/goui/metrics] [-token t]` serves the
+web portal ([portal.md](portal.md)); its Metrics tab shows host and helper
+metrics, tuning hints and the last 60 log lines (follows the bottom unless you
+scroll up). It can be started any time after the helper/host; the metrics come
+from the record files only (`/api/metrics`, and `/api/state` for the raw state).
 
 ## Performance history (10-round loopback, 0 failures each)
 | Step | per round |
@@ -24,7 +25,7 @@ helper/host; it only reads the metrics files (`/api/state`).
 | first clean run | about 75 s |
 | burst link, focus/goodbye fixes, compact frames, in-process Teams, compact act | about 53 s |
 | compact request encoding | about 46 s |
-| compact results (jsonb) | see latest 5-round run in the README summary |
+| compact results (jsonb) | not recorded here; run `TestLiveFullRounds` (testing.md) for current numbers |
 
 Shell commands (synthetic 50 ADF pipeline runs; `TestWireSizeOfADFRuns`):
 az printed 41,911 bytes; the request was 16 bytes and the reply 862 bytes
@@ -35,7 +36,7 @@ of 76 as JSON. These are sizes before the link's own framing and deflate.
 Where time went before the optimisations: typing 46%, dwell 24%, helper task 24%.
 
 ## Tuning
-- `-type-delay`: lower is faster, but the remote client may drop keys; the
+- `-type-delay` (default 8ms): lower is faster, but the remote client may drop keys; the
   remote has slower screenshots, so try 4ms and watch `link.rx.bad` / resends.
 - `-dwell` (helper): lower is faster; raise it if the host misses codes
   (many `link.tx.resend`).
