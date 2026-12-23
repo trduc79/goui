@@ -488,6 +488,26 @@ func CursorPos() (POINT, error) {
 	return p, nil
 }
 
+// GiveBackForeground puts original back in front when app has taken the
+// foreground from it. A UI Automation pattern (Select, Invoke, Expand) on some
+// apps activates their window; goui calls this after such a call so the user's
+// window comes back at once. It does nothing when original is app itself (the
+// user was working in the app), when original is gone, or when app is not in
+// front (the user has already moved on).
+func GiveBackForeground(app, original uintptr) {
+	if !shouldGiveBackForeground(RootWindow(app), RootWindow(original), RootWindow(GetForegroundWindow()), original != 0 && IsWindow(original)) {
+		return
+	}
+	_ = EnsureForeground(original, time.Second)
+}
+
+// shouldGiveBackForeground is the decision of GiveBackForeground on root
+// windows: give it back only when the app is in front and was not before.
+func shouldGiveBackForeground(appRoot, originalRoot, currentRoot uintptr, originalAlive bool) bool {
+	return originalAlive && appRoot != 0 && originalRoot != 0 &&
+		originalRoot != appRoot && currentRoot == appRoot
+}
+
 // WaitForAppIdle waits until the app owning hwnd is no longer foreground or
 // until no mouse or keyboard activity has been observed for timeout.
 func WaitForAppIdle(hwnd uintptr, timeout time.Duration) {

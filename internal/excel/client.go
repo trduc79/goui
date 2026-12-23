@@ -255,6 +255,7 @@ func (c *Client) openLocked(sheet string) (OpenResult, error) {
 		return OpenResult{Status: st, Opened: target.Name}, nil
 	}
 	i := target.Index
+	original := w32.GetForegroundWindow()
 	switch {
 	case c.UIA.HasPattern(snap.Token, i, uia.PatternSelectionItem):
 		err = c.UIA.Select(snap.Token, i)
@@ -263,6 +264,9 @@ func (c *Client) openLocked(sheet string) (OpenResult, error) {
 	default:
 		err = fmt.Errorf("Excel sheet %q cannot be selected through UI Automation", target.Name)
 	}
+	// Select and Invoke activate Excel. Give the user's window back at once:
+	// the checks below read through UI Automation, which needs no foreground.
+	w32.GiveBackForeground(c.HWND, original)
 	if err != nil {
 		return OpenResult{}, err
 	}
@@ -379,6 +383,7 @@ func (c *Client) Select(address string) (SelectResult, error) {
 		_ = c.UIA.ScrollIntoView(snap.Token, i)
 		time.Sleep(150 * time.Millisecond)
 	}
+	original := w32.GetForegroundWindow()
 	switch {
 	case c.UIA.HasPattern(snap.Token, i, uia.PatternSelectionItem):
 		err = c.UIA.Select(snap.Token, i)
@@ -387,6 +392,9 @@ func (c *Client) Select(address string) (SelectResult, error) {
 	default:
 		err = fmt.Errorf("Excel cell %s cannot be selected through UI Automation", address)
 	}
+	// Select and Invoke activate Excel. Give the user's window back at once:
+	// the checks below read through UI Automation, which needs no foreground.
+	w32.GiveBackForeground(c.HWND, original)
 	if err != nil {
 		return SelectResult{}, err
 	}

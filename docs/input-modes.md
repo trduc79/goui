@@ -29,16 +29,16 @@ and not measured.
 | App | Commands | Mode | How | Known by |
 |---|---|---|---|---|
 | teams | status, chats, read, scroll, snapshot, windows | **background** | UI Automation reads and scroll-into-view; no input is sent | measured |
-| teams | open | **background** | UI Automation selection of a chat row; the view is restored afterwards | code |
+| teams | open | **brief** | UI Automation selection of a chat row activates Teams for about 0.4 s; the previous window is put back at once and the previous chat afterwards | measured |
 | teams | search, clear-search | **background** | default -search-mode auto: a posted click focuses the search box (verified through UI Automation before anything is typed), the query is posted as characters and Enter as a key; the results tab and Clear query/Back are posted clicks. Falls back to the foreground way only in auto mode when this fails; -search-mode background never falls back, -search-mode foreground forces real keystrokes (Ctrl+E, text, Enter), which need Teams in front | measured |
 | teams | write (send a message) | **foreground** | not offered over the remote link; locally it is never done without confirmation | code |
 | slack | status, threads, clear-search, windows | **background** | UI Automation reads | measured |
-| slack | channels | **brief** | expands sidebar sections through UI Automation; Slack activates for about a third of a second and the previous window is restored | measured |
+| slack | channels | **brief** | expands sidebar sections through UI Automation; Slack activates for about a tenth of a second and the previous window is put back | measured |
 | slack | open, read, open-thread, read-thread, scroll-thread, search, open-result, open-*-window | **brief** | UI Automation Invoke/Select/SetValue on an Electron window | code |
 | onenote | status, read | **background** | UI Automation reads | measured |
 | onenote | open, write | **background** | UI Automation selection and SetValue; write needs confirmation by the caller | code |
 | excel (native) | status, sheets, read, snapshot | **background** | UI Automation reads; Excel may be minimized and is restored without activation | code |
-| excel (native) | open sheet, select cell | **brief** | UI Automation SelectionItem on a tab or cell; Excel may activate briefly | code |
+| excel (native) | open sheet, select cell | **brief** | UI Automation SelectionItem on a tab or cell activates Excel for a few tens of milliseconds; the previous window is put back | measured |
 | excel (web, edge plugin) | read, act | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
 | excel (web, edge plugin) | open | **brief** | brings the Excel tab to the front inside Edge | code |
 | word (native) | status, read, snapshot | **background** | UI Automation TextPattern reads; Word may be minimized and is restored without activation | code |

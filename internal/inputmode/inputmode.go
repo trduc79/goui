@@ -49,19 +49,19 @@ type Entry struct {
 // starts to need the foreground, or stops needing it, changes here too.
 var Table = []Entry{
 	{"teams", "status, chats, read, scroll, snapshot, windows", Background, "UI Automation reads and scroll-into-view; no input is sent", Measured},
-	{"teams", "open", Background, "UI Automation selection of a chat row; the view is restored afterwards", Code},
+	{"teams", "open", Brief, "UI Automation selection of a chat row activates Teams for about 0.4 s; the previous window is put back at once and the previous chat afterwards", Measured},
 	{"teams", "search, clear-search", Background, "default -search-mode auto: a posted click focuses the search box (verified through UI Automation before anything is typed), the query is posted as characters and Enter as a key; the results tab and Clear query/Back are posted clicks. Falls back to the foreground way only in auto mode when this fails; -search-mode background never falls back, -search-mode foreground forces real keystrokes (Ctrl+E, text, Enter), which need Teams in front", Measured},
 	{"teams", "write (send a message)", Foreground, "not offered over the remote link; locally it is never done without confirmation", Code},
 
 	{"slack", "status, threads, clear-search, windows", Background, "UI Automation reads", Measured},
-	{"slack", "channels", Brief, "expands sidebar sections through UI Automation; Slack activates for about a third of a second and the previous window is restored", Measured},
+	{"slack", "channels", Brief, "expands sidebar sections through UI Automation; Slack activates for about a tenth of a second and the previous window is put back", Measured},
 	{"slack", "open, read, open-thread, read-thread, scroll-thread, search, open-result, open-*-window", Brief, "UI Automation Invoke/Select/SetValue on an Electron window", Code},
 
 	{"onenote", "status, read", Background, "UI Automation reads", Measured},
 	{"onenote", "open, write", Background, "UI Automation selection and SetValue; write needs confirmation by the caller", Code},
 
 	{"excel (native)", "status, sheets, read, snapshot", Background, "UI Automation reads; Excel may be minimized and is restored without activation", Code},
-	{"excel (native)", "open sheet, select cell", Brief, "UI Automation SelectionItem on a tab or cell; Excel may activate briefly", Code},
+	{"excel (native)", "open sheet, select cell", Brief, "UI Automation SelectionItem on a tab or cell activates Excel for a few tens of milliseconds; the previous window is put back", Measured},
 	{"excel (web, edge plugin)", "read, act", Background, "Chrome DevTools Protocol over loopback: no desktop focus or input is used", Code},
 	{"excel (web, edge plugin)", "open", Brief, "brings the Excel tab to the front inside Edge", Code},
 
