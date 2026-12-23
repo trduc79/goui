@@ -163,7 +163,7 @@ AI / MCP:
                                it one at a time and reuses the open session (-direct skips it)
   remote <subcommand>          talk to that helper over the session: keygen,
                                ping, apps, snapshot -app <name> (teams, slack,
-                               onenote, excel, word, storageexplorer), edge [-ep <profile>] [--] <edgeai cmd>
+                               onenote, excel, word, storageexplorer), edge [-ep <profile>] [-force] [--] <edgeai cmd>
                                (Microsoft Edge through the edgeai hub in the session;
                                -ep picks the profile when there are several),
                                plugin <name> [--] <args> for any other plugin;

@@ -21,6 +21,7 @@ type remoteOpts struct {
 	pluginName                  string
 	pluginArgs                  []string
 	pluginProfile               string
+	pluginForce                 bool
 	actForeground               bool
 	actAction, actName, actType string
 	actValue                    string
@@ -71,6 +72,9 @@ func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, err
 		return remoteCall{rdpbridge.ExecTeams, string(arg), jsonOut}, nil
 	case "edge", "plugin":
 		req := map[string]any{"plugin": o.pluginName, "args": o.pluginArgs}
+		if o.pluginForce {
+			req["force"] = true
+		}
 		if o.pluginProfile != "" {
 			if !plugin.ValidProfile(o.pluginProfile) {
 				return remoteCall{}, fmt.Errorf("-edgeai-profile %q is not a valid profile name (letters, digits, space, . _ -; no leading dash)", o.pluginProfile)

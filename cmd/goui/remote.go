@@ -210,6 +210,7 @@ func helperExecutor() *rdpbridge.Executor {
 			Plugin  string   `json:"plugin"`
 			Args    []string `json:"args"`
 			Profile string   `json:"profile"`
+			Force   bool     `json:"force"`
 		}
 		if err := json.Unmarshal([]byte(arg), &req); err != nil {
 			return nil, fmt.Errorf("plugin argument: %w", err)
@@ -224,6 +225,11 @@ func helperExecutor() *rdpbridge.Executor {
 		}
 		if err := m.Check(req.Args, pluginAllow[req.Plugin]); err != nil {
 			return nil, err
+		}
+		if !req.Force && req.Plugin == "edge" {
+			if name, ok := edgeCloneTarget(req.Args); ok && cloneAlreadyThere(m.StateDir(), name) {
+				return []byte(fmt.Sprintf("profile %q is already cloned; it was not cloned again (-force clones it again)", name)), nil
+			}
 		}
 		exe, err := m.FindExe(pluginExe[req.Plugin])
 		if err != nil {
@@ -252,6 +258,36 @@ func helperExecutor() *rdpbridge.Executor {
 	registerShellOps(exec)
 	registerDiskOp(exec)
 	return exec
+}
+
+// edgeCloneTarget returns the profile name (the --text value) when args are an
+// edgeai "profile-open clone" command, so an existing clone is not made again.
+// It reads the arguments the way the manifest allows them: --text <name> or
+// --text=<name> after "profile-open clone".
+func edgeCloneTarget(args []string) (string, bool) {
+	if len(args) < 2 || args[0] != "profile-open" || args[1] != "clone" {
+		return "", false
+	}
+	for i := 2; i < len(args); i++ {
+		switch {
+		case args[i] == "--text" && i+1 < len(args):
+			return args[i+1], args[i+1] != ""
+		case strings.HasPrefix(args[i], "--text="):
+			return strings.TrimPrefix(args[i], "--text="), len(args[i]) > len("--text=")
+		}
+	}
+	return "", false
+}
+
+// cloneAlreadyThere reports whether the edgeai profile name already has a
+// folder in the plugin's state dir (profiles/<name>), so a clone can be
+// skipped. An unknown state dir is never "already there".
+func cloneAlreadyThere(stateDir, name string) bool {
+	if stateDir == "" || name == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(stateDir, "profiles", name))
+	return err == nil
 }
 
 // registerShellOps adds the shell operations the helper was switched on for.
@@ -811,6 +847,7 @@ func cmdRemote(args []string) error {
 	var pluginName string
 	var pluginArgs []string
 	var edgeProfile string // -edgeai-profile / -ep: the profile this call is for
+	var pluginForce bool   // -force: edge clone runs again even if the profile exists
 	if sub == "edge" || sub == "plugin" {
 		rest := args[1:]
 		pluginName = "edge"
@@ -873,6 +910,9 @@ func cmdRemote(args []string) error {
 	fs.StringVar(&app, "app", "teams", "snapshot: app name ("+strings.Join(remoteAppNames(), ", ")+")")
 	fs.StringVar(&edgeProfile, "edgeai-profile", edgeProfile, "edge/plugin: which profile this call is for (overrides the helper's default)")
 	fs.StringVar(&edgeProfile, "ep", edgeProfile, "same as -edgeai-profile")
+	if sub == "edge" || sub == "plugin" {
+		fs.BoolVar(&pluginForce, "force", false, "edge clone: clone the profile again even if it already exists")
+	}
 	fs.StringVar(&out, "o", "", "snapshot: output file (default %LOCALAPPDATA%\\goui\\remote-<app>.json)")
 	fs.IntVar(&max, "max", defaultRemoteMax, "snapshot: maximum named elements")
 	fs.DurationVar(&timeout, "timeout", 3*time.Minute, "how long to wait for the helper")
@@ -900,7 +940,7 @@ func cmdRemote(args []string) error {
 	if err != nil {
 		return err
 	}
-	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, pluginName: pluginName, pluginArgs: pluginArgs, pluginProfile: edgeProfile, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
+	call, err := planRemoteCall(sub, fs, remoteOpts{actForeground: actForeground, pluginName: pluginName, pluginArgs: pluginArgs, pluginForce: pluginForce, pluginProfile: edgeProfile, teamsSub: teamsSub, actAction: actAction, actName: actName, actType: actType, actValue: actValue, actNth: actNth, app: app, out: out, max: max})
 	if err != nil {
 		return err
 	}

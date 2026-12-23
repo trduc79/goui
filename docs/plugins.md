@@ -113,10 +113,16 @@ goui remote edge -timeout 30m -- profile-open clone --profile Default --text wor
 goui remote edge -ep work tabs                   # then drive the clone
 ```
 The first copy takes minutes, so raise the helper's `-task-timeout` and the host's
-`-timeout` (a task that runs past the helper's limit is stopped). Cookies and
-saved passwords may not decrypt in the copy, so someone signs in once in the
-clone's Edge window on the remote; those sign-ins then stay. To avoid naming the
-profile every time, start the helper with `-ep work` or put
+`-timeout` (a task that runs past the helper's limit is stopped). A clone whose
+profile already exists in the helper's `~/.edgeai/profiles` is **skipped** (the
+helper prints that and exits 0); `-force` on the host command, or `force` on the
+MCP tool, clones it again:
+```
+goui remote edge -force -timeout 30m -- profile-open clone --profile Default --text work --yes
+```
+Cookies and saved passwords may not decrypt in the copy, so someone signs in once
+in the clone's Edge window on the remote; those sign-ins then stay. To avoid
+naming the profile every time, start the helper with `-ep work` or put
 `GOUI_EDGEAI_PROFILE=work` in the `.env` next to `goui.exe` on the remote.
 
 ### Choosing the profile

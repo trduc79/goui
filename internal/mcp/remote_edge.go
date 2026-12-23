@@ -34,6 +34,7 @@ func remoteEdgeTool() tool {
 		Description: "Run one edgeai command (Microsoft Edge: tabs, text, snapshot, teams/slack/mail/powerbi reads, click, type, goto, profiles, session) inside the remote session, through the goui helper running there. " +
 			"The helper only runs commands on its allowlist; others (eval, clone, screenshot) are refused unless the helper was started with -plugin-allow. " +
 			"When the remote has several Edge profiles, pass `profile` to say which one; without it the helper's default profile is used (its -edgeai-profile / -ep flag or GOUI_EDGEAI_PROFILE), and with a single profile none is needed. " +
+			"A `profile-open clone` is skipped when that profile is already cloned; set `force` to clone it again. " +
 			"Background-safe for reads. Needs GOUI_LINK_KEY and a visible remote session.",
 		InputSchema: schema(map[string]any{
 			"args": map[string]any{
@@ -42,6 +43,7 @@ func remoteEdgeTool() tool {
 				"description": `The edgeai command and its arguments, one per element, e.g. ["teams","chats","--json"] or ["tabs"]. Run ["profiles"] to list profiles.`,
 			},
 			"profile":         desc(pStr, "Optional edgeai profile name for this call (overrides the helper's default)."),
+			"force":           desc(pBool, "clone only: clone the profile again even if it already exists (the default skips it)."),
 			"timeout_seconds": desc(pNum, "How long to wait in total (default 120, at most 1800)."),
 		}, "args"),
 		run: func(a args) (any, error) {
@@ -67,6 +69,9 @@ func remoteEdgeTool() tool {
 			argv := []string{"remote", "edge", "-timeout", fmt.Sprintf("%ds", secs)}
 			if profile != "" {
 				argv = append(argv, "-ep", profile)
+			}
+			if a.boolean("force") {
+				argv = append(argv, "-force")
 			}
 			argv = append(argv, "--")
 			argv = append(argv, cmdArgs...)
