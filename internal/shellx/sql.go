@@ -129,7 +129,8 @@ function ConvertTo-GouiCell($v){
  if($v -is [string] -or $v -is [bool] -or $v -is [int] -or $v -is [long] -or $v -is [int16] -or $v -is [byte]){return $v}
  return $v.ToString()
 }
-function Read-GouiRows($r,[int]$max){
+function Read-GouiRows([ref]$reader,[int]$max){
+ $r=$reader.Value
  $n=$r.FieldCount
  $cols=[string[]]::new($n)
  for($i=0;$i -lt $n;$i++){$c=$r.GetName($i);if(-not $c){$c='col'+($i+1)};$cols[$i]=$c}
@@ -169,7 +170,7 @@ try{
  $i=0
  foreach($v in @($P.params)){$i++;[void]$cmd.Parameters.AddWithValue('@p'+$i,[string]$v)}
  $r=$cmd.ExecuteReader()
- try{$out=Read-GouiRows $r ([int]$P.max)}finally{$r.Dispose()}
+ try{$out=Read-GouiRows ([ref]$r) ([int]$P.max)}finally{$r.Dispose()}
 }finally{
  if($tx -ne $null){try{$tx.Rollback()}catch{}}
  $cn.Dispose()
