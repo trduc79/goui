@@ -672,7 +672,7 @@ is typed. Each step passes or decides the outcome:
 - The goodbye of a foreground session is posted while the session is behind
   (#87, `postLine` and `HostSession.OnBeforeBye`).
 
-**As built (7b, branch `probe-7b`, 2026-12-23, not pushed; not yet run).**
+**As built (7b, 2026-12-23; not yet run).**
 
 - Helper: the op `probe-focus` (`ExecProbeFocus`, 0x2F; argument: whole
   seconds, at most 15). It holds `keepBillboardFocusedIdle`'s retake back
@@ -854,7 +854,7 @@ As built (#92):
   With an old helper the connect is as before: no probe, `focus` or the
   remembered technique, and the knock decides.
 
-**Guard (branch `ladder-foreground-guard`, 2026-12-23, not pushed).** A rung
+**Guard (2026-12-23).** A rung
 whose probe line brings the session to the front by itself (it was behind
 before the line, in front after) is not a background technique:
 `lineTyper.probe` gives the user's window back at once (`giveForegroundBack`,
@@ -1160,8 +1160,7 @@ Interpretations to confirm, each easy to change:
   caller's, default exclusive); they mostly lock different things, so they
   still overlap.
 
-**As built (step 10, helper side; branch `helper-window-ops`, 2026-12-23, not
-pushed; not yet run).**
+**As built (step 10, helper side; 2026-12-23; not yet run).**
 
 - `rdpbridge.DrivesWindows(op)` lists the ops that leave windows alone:
   ping, app list, ps, ps-stream, cmd, az, ctx, recipe, sql, job, disk, and
@@ -1230,10 +1229,10 @@ default throughout.
 | 4 | Mode at connect | 13.2; `Input` in `hubRequest` so the hub runs `auto` itself; delete the CLI re-run and `canFallBackToForeground` | **Merged** (#90). Pure table test passes; `auto -technique post` fell back at the hello step after 8 s and answered `pong` (section 11). The locked remote is covered by the table test, not run live |
 | 5 | Helper echo | 13.4: helper side first, then the host's parsing; deploy the helper | **Done** (#91). Payload tests pass; `TestLiveIdleEcho` posts a probe line to a local `Billboard` and reads the whole echo in 380-410 ms. Not yet sent at connect (step 6). The helper in the RDP session still has to be redeployed |
 | 6 | Ladder and layout | 13.5. The `attach` fixes are merged (#81) | **Built** (#92). Pure tests of rung order, memory and the ladder pass; `TestLiveLadder` passes on a local billboard. **Ran live in mstsc** on 2026-12-23, on helpers updated with `goui remote update` (#96): "probe line with focus: delivered", "mstsc.exe 10.0.26100.10248 posts with focus", background input on every connect, 0 samples with the session in front. Waiting: the Windows App (msrdc) |
-| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | **Built** (#97) for #10, #11, #12 (13.7, "As built"); pure tests and `TestLiveDecoyRows` pass. **Ran in mstsc** on 2026-12-23 (section 11): #10 and #11 positive, their gates already in place (13.8); #12 clean; `attach` brings the session to the front (decision 6). 7b: built on branch `probe-7b` (13.3, "As built (7b)"), not pushed; needs the helper update and one run |
+| 7 | Decoy probes | 13.7 and 7b, as `goui remote probe-input` steps, after step 5 (decision 1 in section 15) | **Built** (#97) for #10, #11, #12 (13.7, "As built"); pure tests and `TestLiveDecoyRows` pass. **Ran in mstsc** on 2026-12-23 (section 11): #10 and #11 positive, their gates already in place (13.8); #12 clean; `attach` brings the session to the front (decision 6). 7b: built (13.3, "As built (7b)"); needs the helper update and one run |
 | 8 | Read side | R5 lock check and pause; R3 restore without activation (optional); measure R4 (R2, R3 and R5 are measured, section 16) | **Built** (#94): the lock pause and the restore behind are unit- and live-tested locally. By hand: lock the workstation during a background command, and R4 |
-| 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | **Built** on branch `queue-lanes` (13.9, "As built"), not pushed: waiting for the owner's OK. `TestPlaceTool`, `TestEveryToolIsPlaced`, `TestSubmitTakesThePlacement` and `TestSharedListWithExclusiveTarget` cover both "done when" items: a remote tool lands in the lane of `GOUI_REMOTE_INPUT`, and two jobs on one app share a lock, so they never overlap |
-| 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code. Helper side built on branch `helper-window-ops` (13.9, "As built (step 10, helper side)"), not pushed, not run; hub side to build (13.9, "Still to build") |
+| 9 | Lanes, docs, audit | 13.9 for the local queue: background limit 2, lane and resources from the tool when the caller gives none; dashboard rows; input-modes rows; input mode of every typed line in `internal/audit` | **Built** (13.9, "As built"). `TestPlaceTool`, `TestEveryToolIsPlaced`, `TestSubmitTakesThePlacement` and `TestSharedListWithExclusiveTarget` cover both "done when" items: a remote tool lands in the lane of `GOUI_REMOTE_INPUT`, and two jobs on one app share a lock, so they never overlap |
+| 10 | Remote parallelism | 13.9 for the hub and helper: yellow only for commands that drive remote windows; a helper flag for `SetMaxParallel` (default 2); a hub worker per lane, exclusive per remote target | two remote shells on different targets overlap on one session; a remote `act` still runs alone; nothing is typed into a yellow code. Helper side built (13.9, "As built (step 10, helper side)"), not run yet; hub side to build (13.9, "Still to build") |
 | 11 | Default | `auto` as the default | only after step 7 is clean and decision 4 in section 15 is made |
 
 ## 15. Decisions needed from the owner
@@ -1293,7 +1292,7 @@ Probe rows
 - [x] #4 `WM_SETFOCUS`, #5 `AttachThreadInput` + `SetFocus`, #6 `SendMessageTimeout`: all work behind, measured with `-direct`
 - [x] #3a upper case not needed (case-insensitive helper)
 - [x] #10, #11, #12 with the decoy (step 7; decided: never real Ctrl, never into the user's app). `goui remote probe-input` (#97), run in mstsc on 2026-12-23: #10 and #11 positive (gates in place), #12 clean (section 11)
-- [ ] 7b with the decoy, after its helper op (step 7). Built on branch `probe-7b` (13.3, "As built (7b)"), not pushed; needs the helper update and one run
+- [ ] 7b with the decoy, after its helper op (step 7). Built (13.3, "As built (7b)"); needs the helper update and one run
 - won't do: #8 wheel (the link does not need it), #9 clipboard
 
 Hub and mode
@@ -1320,7 +1319,7 @@ Typer
 - [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
 - [x] technique ladder with memory (step 6). Built in #92; the local live test passes
 - [ ] first run of the ladder against a redeployed helper: mstsc (done 2026-12-23), then the Windows App (step 6)
-- [x] a ladder rung that brings the session to the front gives the user's window back and is skipped (13.5, "Guard"; branch `ladder-foreground-guard`, not pushed)
+- [x] a ladder rung that brings the session to the front gives the user's window back and is skipped (13.5, "Guard")
 - [ ] (!) whether `attach` stays in the automatic ladder order (decision 6)
 - [ ] find out why `sendtimeout` did not deliver a probe line in mstsc on 2026-12-23, though it answered a ping on 2026-12-22. Hypothesis from the code (not yet run): `sendtimeout` sends the keys with no focus messages around them (`postKeysChecked` wraps only `focus` and `attach`), so it works only while the client believes it has focus. On 2026-12-22 it ran right after `attach`, whose real `SetFocus` leaves the input window focused in mstsc's thread; on 2026-12-23 it ran right after `focus`, which posts `WM_KILLFOCUS` when it ends. To check, hands off, about 20 s: `goui remote probe-input -rows 12 -techniques sendtimeout` alone, then `-techniques attach,sendtimeout` (the guard gives the window back after `attach`). Not delivered, then delivered, confirms it; `sendtimeout` would then need the `WM_SETFOCUS` ... `WM_KILLFOCUS` wrap of `focus` to be a rung of its own
 
@@ -1330,12 +1329,12 @@ Helper
 - [x] idle-code echo of `xj` probe lines (step 5). Done in #91; the local live test passes
 - [x] redeploy the helper in the RDP session so it echoes (`goui remote update`, MCP `goui_remote_update`; done 2026-12-23, build 7c255690)
 - [x] send the probe at connect and act on the result (step 4 of the connect table; step 6). Built in #92
-- [x] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7). `probe-focus`, on branch `probe-7b`, not pushed
+- [x] probe-only op for 7b: suspend focus retake, focus a disposable window (step 7). `probe-focus`
 
 Queue, metrics and docs
 
-- [x] local queue: background limit 2, never two jobs on one app or tab; lane and resources from the tool when the caller gives none (13.9; step 9). Built on branch `queue-lanes`, not pushed
-- [ ] remote: yellow only while driving remote windows; helper parallel limit 2; hub lanes per remote target (13.9; step 10). Helper side built on branch `helper-window-ops` (not pushed, not run); hub side to build
+- [x] local queue: background limit 2, never two jobs on one app or tab; lane and resources from the tool when the caller gives none (13.9; step 9)
+- [ ] remote: yellow only while driving remote windows; helper parallel limit 2; hub lanes per remote target (13.9; step 10). Helper side built (not run yet); hub side to build
 - [x] `type.lines.foreground`/`background`, `type.mode.fallback`
 - [x] dashboard rows for the input-mode counters (step 9; branch `queue-lanes`)
 - [x] input-modes.md measured rows for the remote host (step 9; branch `queue-lanes`)
