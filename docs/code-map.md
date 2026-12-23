@@ -20,7 +20,7 @@ goui is one binary (`cmd/goui`) that plays several roles.
 | Host hub (the one process that talks to the helper) | `cmdRemoteHub` in `cmd/goui/hub.go` | `runViaHub` is how a CLI call or MCP tool reaches it; state in `hub_stats.go` |
 | Helper (runs inside the RDP session) | `cmdHelper` in `cmd/goui/remote.go` -> `internal/rdpbridge` `HelperServe` / `remote_windows.go` | Executor ops are listed in `internal/rdpbridge/ops.go` |
 | Host remote client | `cmdRemote` in `cmd/goui/remote.go` | `remote` subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart, teams, edge, plugin, paste, hub, probe-input, plus the shell family (az, ps, cmd, ctx, adf, sql, recipe, job and others) routed to `cmdRemoteShell` in `remote_shell.go` |
-| Radar hub / dashboard | `cmdRadar` in `cmd/goui/radar.go` (`serve`, watch via `runRadarWatch`); UI in `radar.html`, `radar.js` | `cmdRadar` has no `case` in `main()`: `goui radar serve` prints `unknown command "radar"` until it is registered |
+| Radar hub / dashboard | `cmdRadar` in `cmd/goui/radar.go` (`serve`, watch via `runRadarWatch`); UI in `radar.html`, `radar.js` | `goui radar serve`; the remote families dbx, blob, radar and fix are routed in `cmdRemote` |
 | Web portal / dashboard | `cmd/goui/dashboard.go`, `dashboard_hub.go` -> `internal/portal` | |
 
 ## 2. Local desktop automation (no remote session)
@@ -192,8 +192,7 @@ Docs: [plan-radar.md](plan-radar.md), [radar-notes.md](radar-notes.md),
 
 ## 12. Known wiring gaps
 
-Code that exists but `main()` does not dispatch (checked by running the build):
-`goui radar serve`; `goui remote dbx|blob|radar|fix` (the MCP tools
-`goui_remote_dbx` and `goui_remote_blob` work). The in-process portal
-(`mcp.ServeWith`, `ServeOptions.PortalAddr`) has no caller outside tests, so
-`goui mcp` does not serve it.
+The in-process portal (`mcp.ServeWith`, `ServeOptions.PortalAddr`) has no caller
+outside tests, so `goui mcp` does not serve it; the portal runs through
+`goui dashboard`. `cmd/goui/dispatch_test.go` fails when a command that has code
+behind it is not dispatched.
