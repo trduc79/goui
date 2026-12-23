@@ -154,12 +154,12 @@ commands for read-focused Slack workflows:
 ```powershell
 goui slack status
 goui slack channels
-goui slack open --channel data-incidents
-goui slack read --channel data-incidents
+goui slack open --channel example-channel
+goui slack read --channel example-channel
 goui slack threads
 goui slack open-thread --root-ts 1234567890.123456
 goui slack scroll-thread --direction up --steps 3
-goui slack search --query "lakehouse-flow#741" --channel data-incidents
+goui slack search --query "example-service#741" --channel example-channel
 goui slack open-result --index 1
 goui slack clear-search
 goui slack windows                    # all Slack top-level windows with hwnd/title
@@ -199,7 +199,7 @@ commands:
 ```powershell
 goui teams status
 goui teams chats
-goui teams open --chat "Ha Noi Office"
+goui teams open --chat "Example Office"
 goui teams read [--chat "..."] [--limit 50]
 goui teams scroll --direction up --steps 3
 goui teams windows                    # all Teams windows (main, accounts, popouts)
@@ -276,7 +276,7 @@ commands:
 goui windowsapp status
 goui windowsapp devices
 goui windowsapp open
-goui windowsapp connect --device "CLP Virtual Workspace"
+goui windowsapp connect --device "Example Workspace"
 ```
 
 `windowsapp open` starts the packaged app when it is not running (execution

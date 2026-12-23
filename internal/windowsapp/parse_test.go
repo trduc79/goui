@@ -17,40 +17,40 @@ func TestParseDevices(t *testing.T) {
 	elems := []uia.Element{
 		{Type: "button", Name: "Devices Button Selected", AutomationID: "nav-devices"},
 		{Type: "text", Name: "Devices"},
-		{Type: "button", Name: "CLP Digital Virtual Workspace", AutomationID: "group-header-CLP Digital Virtual Workspace"},
-		card("CLP Digital Virtual Workspace", "AVD-card-aaa", false),
-		{Type: "button", Name: "Favorite CLP Digital Virtual Workspace"},
-		{Type: "button", Name: "Connect to CLP Digital Virtual Workspace. Press Enter to connect."},
-		{Type: "button", Name: "CLP Virtual Workspace", AutomationID: "group-header-CLP Virtual Workspace"},
-		card("CLP Virtual Workspace", "AVD-card-bbb", true),
-		{Type: "button", Name: "Connect to CLP Virtual Workspace. Press Enter to connect."},
+		{Type: "button", Name: "Example Digital Workspace", AutomationID: "group-header-Example Digital Workspace"},
+		card("Example Digital Workspace", "AVD-card-aaa", false),
+		{Type: "button", Name: "Favorite Example Digital Workspace"},
+		{Type: "button", Name: "Connect to Example Digital Workspace. Press Enter to connect."},
+		{Type: "button", Name: "Example Workspace", AutomationID: "group-header-Example Workspace"},
+		card("Example Workspace", "AVD-card-bbb", true),
+		{Type: "button", Name: "Connect to Example Workspace. Press Enter to connect."},
 	}
 	devices := parseDevices(elems)
 	if len(devices) != 2 {
 		t.Fatalf("devices = %+v", devices)
 	}
 	d := devices[0]
-	if d.Name != "CLP Digital Virtual Workspace" || d.Workspace != "" ||
+	if d.Name != "Example Digital Workspace" || d.Workspace != "" ||
 		d.Kind != "avd" || !d.Favorite || !d.Connectable || d.Offscreen || d.connectIndex != 5 || d.cardIndex != 3 {
 		t.Fatalf("device 0 = %+v", d)
 	}
-	if devices[1].Name != "CLP Virtual Workspace" || !devices[1].Offscreen || !devices[1].Connectable {
+	if devices[1].Name != "Example Workspace" || !devices[1].Offscreen || !devices[1].Connectable {
 		t.Fatalf("device 1 = %+v", devices[1])
 	}
 }
 
 func TestFindDevice(t *testing.T) {
 	devices := []Device{
-		{ID: "AVD-card-aaa", Name: "CLP Digital Virtual Workspace", Workspace: "CLP Digital Virtual Workspace"},
-		{ID: "AVD-card-bbb", Name: "CLP Virtual Workspace", Workspace: "CLP Virtual Workspace"},
+		{ID: "AVD-card-aaa", Name: "Example Digital Workspace", Workspace: "Example Digital Workspace"},
+		{ID: "AVD-card-bbb", Name: "Example Workspace", Workspace: "Example Workspace"},
 	}
-	if d, err := findDevice(devices, "clp virtual workspace"); err != nil || d.ID != "AVD-card-bbb" {
+	if d, err := findDevice(devices, "example workspace"); err != nil || d.ID != "AVD-card-bbb" {
 		t.Fatalf("got %+v err=%v", d, err)
 	}
-	if d, err := findDevice(devices, "AVD-card-aaa"); err != nil || d.Name != "CLP Digital Virtual Workspace" {
+	if d, err := findDevice(devices, "AVD-card-aaa"); err != nil || d.Name != "Example Digital Workspace" {
 		t.Fatalf("got %+v err=%v", d, err)
 	}
-	if d, err := findDevice(devices, "CLP Digital"); err != nil || d.ID != "AVD-card-aaa" {
+	if d, err := findDevice(devices, "Example Digital"); err != nil || d.ID != "AVD-card-aaa" {
 		t.Fatalf("got %+v err=%v", d, err)
 	}
 	if _, err := findDevice(devices, "missing"); err == nil {
