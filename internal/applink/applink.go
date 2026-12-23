@@ -132,7 +132,7 @@ var defaultSupports = []Support{
 	// Teams.
 	sup("teams", Native, CapStatus, inputmode.Background, "UIA read of the Teams view"),
 	sup("teams", Native, CapList, inputmode.Background, "left-rail chats, teams and channels read"),
-	sup("teams", Native, CapOpen, inputmode.Background, "UIA selection; the previous conversation is restored"),
+	sup("teams", Native, CapOpen, inputmode.Brief, "UIA selection activates Teams for about 0.4 s; the previous window and conversation are put back"),
 	sup("teams", Native, CapRead, inputmode.Background, "UIA read of the open conversation"),
 	sup("teams", Native, CapSearch, inputmode.Background, "posted click/characters/Enter by default (auto mode)"),
 	sup("teams", Native, CapSnapshot, inputmode.Background, "raw UIA tree (appsnap)"),

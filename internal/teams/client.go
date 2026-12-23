@@ -133,12 +133,17 @@ func (c *Client) PrepareInteraction() (View, error) {
 // RestoreView attempts to return Teams to the captured conversation without
 // sending messages or moving the user's mouse.
 func (c *Client) RestoreView(state View) error {
-	w32.WaitForAppIdle(c.HWND, 10*time.Second)
-	if original := uintptr(state.ForegroundHWND); original != 0 &&
-		w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(c.HWND) &&
-		w32.RootWindow(original) != w32.RootWindow(c.HWND) {
-		_ = w32.EnsureForeground(original, time.Second)
+	original := uintptr(state.ForegroundHWND)
+	// Wait for the user only when they were working in Teams. When another
+	// window was in front, Teams is in front now only because goui's UI
+	// Automation call activated it: waiting for "idle" then kept it there for
+	// the whole timeout before the user's window came back.
+	if original == 0 || w32.RootWindow(original) == w32.RootWindow(c.HWND) {
+		w32.WaitForAppIdle(c.HWND, 10*time.Second)
 	}
+	w32.GiveBackForeground(c.HWND, original)
+	// Selecting the previous conversation below can activate Teams again.
+	defer w32.GiveBackForeground(c.HWND, original)
 	if state.Conversation == nil || state.Conversation.Name == "" {
 		return nil
 	}
@@ -320,7 +325,11 @@ func (c *Client) OpenChat(nameOrID string, limit int) (Conversation, error) {
 	}
 	current := parseView(snap, &sb)
 	if current.Conversation == nil || !strings.EqualFold(current.Conversation.Name, entry.Chat.Name) {
-		if err := c.UIA.Select(snap.Token, entry.Index); err != nil {
+		err := c.UIA.Select(snap.Token, entry.Index)
+		// Select activates Teams; the conversation is read through UI
+		// Automation, which does not need it in front.
+		w32.GiveBackForeground(c.HWND, uintptr(state.ForegroundHWND))
+		if err != nil {
 			return Conversation{}, fmt.Errorf("open %q: %w", nameOrID, err)
 		}
 	}

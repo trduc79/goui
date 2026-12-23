@@ -148,15 +148,20 @@ func (c *Client) PrepareInteraction() (View, error) {
 // RestoreView attempts to return Slack to the captured channel/thread/search
 // view without sending messages or moving the user's mouse.
 func (c *Client) RestoreView(state View) error {
-	w32.WaitForSlackIdle(c.HWND, 10*time.Second)
+	original := uintptr(state.ForegroundHWND)
+	// Wait for the user only when they were working in Slack. When another
+	// window was in front, Slack is in front now only because goui's UI
+	// Automation call activated it: waiting for "idle" then kept it there for
+	// the whole timeout before the user's window came back.
+	if original == 0 || w32.RootWindow(original) == w32.RootWindow(c.HWND) {
+		w32.WaitForSlackIdle(c.HWND, 10*time.Second)
+	}
 
 	// UIA navigation must not leave Slack as foreground. If it did, restore
-	// the window that was foreground before the interaction.
-	if original := uintptr(state.ForegroundHWND); original != 0 &&
-		w32.RootWindow(w32.GetForegroundWindow()) == w32.RootWindow(c.HWND) &&
-		w32.RootWindow(original) != w32.RootWindow(c.HWND) {
-		_ = w32.EnsureForeground(original, time.Second)
-	}
+	// the window that was foreground before the interaction, now and again
+	// after the Invoke and Expand calls below, which can activate Slack again.
+	w32.GiveBackForeground(c.HWND, original)
+	defer w32.GiveBackForeground(c.HWND, original)
 	switch state.View {
 	case "channel":
 		if state.Channel != nil && state.Channel.Name != "" {
@@ -244,7 +249,12 @@ func (c *Client) Channels() (Sidebar, error) {
 	if err != nil {
 		return Sidebar{}, err
 	}
+	// Expanding a collapsed section activates Slack; give the user's window
+	// back even when Slack was not minimized (keepMinimizedForAutomation only
+	// restores the foreground for a minimized window).
+	original := w32.GetForegroundWindow()
 	snap = c.expandSidebarSections(snap)
+	w32.GiveBackForeground(c.HWND, original)
 	sb, _ := c.sidebar(snap)
 	if len(sb.Channels) == 0 && len(sb.Links) == 0 {
 		return Sidebar{}, errors.New("Slack sidebar is unavailable; exit search/Home/other view or invoke slack_clear_search")
