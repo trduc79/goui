@@ -84,6 +84,16 @@ func (h *HubSpec) stateDir() string {
 	return expand(h.StateDir)
 }
 
+// StateDir is the folder the plugin's hub keeps its state in (its orchestrator
+// file, profiles, logs), or empty when the plugin has no hub. The
+// state_dir_env variable overrides the manifest's state_dir.
+func (m *Manifest) StateDir() string {
+	if m.Hub == nil {
+		return ""
+	}
+	return m.Hub.stateDir()
+}
+
 // Alive reports whether the plugin's hub answers: it reads the port the hub
 // published and connects to it on loopback. It never reads a token.
 func (m *Manifest) Alive() (port int, ok bool) {

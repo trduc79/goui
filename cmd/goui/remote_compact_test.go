@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,5 +69,60 @@ func TestPlanEdgeProfile(t *testing.T) {
 	}
 	if call.arg != `{"args":["tabs"],"plugin":"edge","profile":"work"}` {
 		t.Fatalf("arg = %s", call.arg)
+	}
+}
+
+// TestPlanEdgeForce: -force travels to the helper only when given, so an
+// existing clone is made again.
+func TestPlanEdgeForce(t *testing.T) {
+	fs := newFlagSet("remote edge")
+	call, err := planRemoteCall("edge", fs, remoteOpts{pluginName: "edge", pluginArgs: []string{"profile-open", "clone", "--profile", "Default", "--text", "work", "--yes"}, pluginForce: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.arg != `{"args":["profile-open","clone","--profile","Default","--text","work","--yes"],"force":true,"plugin":"edge"}` {
+		t.Fatalf("arg = %s", call.arg)
+	}
+}
+
+// TestEdgeCloneTarget: the clone name is read from --text, in both spellings,
+// and only for a profile-open clone.
+func TestEdgeCloneTarget(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		name string
+		ok   bool
+	}{
+		{[]string{"profile-open", "clone", "--profile", "Default", "--text", "work", "--yes"}, "work", true},
+		{[]string{"profile-open", "clone", "--text=work", "--yes"}, "work", true},
+		{[]string{"profile-open", "clone", "--profile", "Default", "--yes"}, "", false},
+		{[]string{"profile-open", "attach"}, "", false},
+		{[]string{"tabs", "--text", "work"}, "", false},
+	} {
+		name, ok := edgeCloneTarget(tc.args)
+		if name != tc.name || ok != tc.ok {
+			t.Errorf("edgeCloneTarget(%q) = %q, %v; want %q, %v", tc.args, name, ok, tc.name, tc.ok)
+		}
+	}
+}
+
+// TestCloneAlreadyThere: the skip check looks for the profile folder under the
+// state dir, and never skips without one.
+func TestCloneAlreadyThere(t *testing.T) {
+	dir := t.TempDir()
+	if cloneAlreadyThere(dir, "work") {
+		t.Fatal("nothing cloned yet")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "profiles", "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !cloneAlreadyThere(dir, "work") {
+		t.Fatal("the profile folder exists")
+	}
+	if cloneAlreadyThere(dir, "attach") {
+		t.Fatal("another profile is not there")
+	}
+	if cloneAlreadyThere("", "work") {
+		t.Fatal("an unknown state dir must not skip")
 	}
 }
