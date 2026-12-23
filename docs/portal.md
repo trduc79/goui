@@ -33,29 +33,38 @@ provides them from the job store, plugin registry, hub and run records.
 | `POST /api/jobs` | submit a tool call as a job (`tool`, `arguments`, `mode`, `resources`, ...) |
 | `POST /api/jobs/{id}/cancel` | cancel a queued or running job |
 | `POST /api/jobs/{id}/input` | send extra input to a running, input-safe job |
-| `GET /api/audit?limit=` | the newest recorded actions (time, remote, action, target, outcome) |
+| `GET /api/audit?limit=` | the newest recorded actions (time, remote, action, target, outcome, and for remote commands the input mode and technique) from `audit.jsonl` (`GOUI_AUDIT_FILE`) |
 | `GET /api/sessions` | the hub's state and the remote desktop session windows |
 | `GET /api/disk` | results received over the disk path (job, id, progress, rows, bytes) |
 | `GET /api/alerts` | banners worth showing: a recent failed job, no hub, a stale record |
-| `GET /api/radar` | the Radar hub's brief, incidents, alerts and map counts (`GOUI_RADAR_URL`, `GOUI_RADAR_TOKEN`) |
+| `GET /api/radar` | the Radar hub's brief, incidents, alerts and map counts (`GOUI_RADAR_URL`, default `http://127.0.0.1:8788`, and `GOUI_RADAR_TOKEN`); the hub itself is `goui radar serve` (`cmd/goui/radar.go`, not yet dispatched by `main.go`, see plan-radar.md) |
 
 `GET /` serves the page (`internal/portal/page.html`); it hides the tabs whose
 endpoints are not mounted, so the same page works in both places.
 
 Two deployments share the code:
 
-- `goui dashboard` - a standalone portal process: status, the job store,
-  plugins, logs, hub control and performance records.
-- `goui mcp -portal <addr>` (or `GOUI_PORTAL_ADDR`) - the portal served by the
-  agent itself, with the live queue: submit, cancel, and running jobs, plus the
-  same status, plugins, logs and hub control.
+- `goui dashboard [-addr localhost:8787] [-dir <records>] [-token <secret>]` - a
+  standalone portal process: status, the job store (read-only: it shows the
+  jobs of every agent that shares the folder, but has no submit, cancel or input
+  routes), plugins, logs, hub control, performance records, sessions, disk,
+  alerts, audit and Radar.
+- The portal served by the agent itself (`mcp.ServeWith` with
+  `ServeOptions.PortalAddr`, `internal/mcp/portal.go`), with the live queue:
+  submit, cancel and input for running jobs, plus status, audit and the sources
+  the caller provides. **Not reachable from the command line yet:** `goui mcp`
+  takes no flags and reads no address variable (there is no `-portal` flag and
+  no `GOUI_PORTAL_ADDR`); it calls `mcp.Serve`, which starts no portal. Only
+  tests and embedding code use it.
 
-Both take `-token <secret>` (or `GOUI_PORTAL_TOKEN`): when set, actions need
-`Authorization: Bearer <secret>`, while reads and the page stay open. The page
-keeps the token in the browser's local storage. Prefer the environment variable
-over `-token`, since command lines are visible to other processes; and note the
-portal speaks plain HTTP, so a token only protects actions from other programs,
-not from someone watching the network.
+The dashboard takes `-token <secret>` (or `GOUI_PORTAL_TOKEN`): when set, actions
+need `Authorization: Bearer <secret>`, while reads and the page stay open. The
+page keeps the token in the browser's local storage. Prefer the environment
+variable over `-token`, since command lines are visible to other processes; and
+note the portal speaks plain HTTP, so a token only protects actions from other
+programs, not from someone watching the network. Listening on an address that is
+not loopback prints a warning at start. The in-process portal takes its token
+from `ServeOptions.Token`.
 
 Supporting pieces:
 - `internal/jobstore`: `active-<instance>.json` (this process's snapshot,
@@ -76,7 +85,7 @@ The plugin blocklist is per machine and user
 disable it on the machine that runs it.
 
 The page (`internal/portal/page.html`) has tabs: Overview, Jobs, History,
-Plugins, Metrics, Logs. Mutating endpoints require a JSON content type and
+Plugins, Audit, Sessions, Radar, Metrics, Logs. Mutating endpoints require a JSON content type and
 refuse a foreign `Origin`.
 
 ## Feature map (what the hub can grow into)
@@ -132,10 +141,10 @@ refuse a foreign `Origin`.
 ### Operations
 
 - Health endpoint (`/healthz`) for watches and scripts.
-- Audit trail: who did what from the page, when.
+- Audit trail: who did what from the page, when (done: `GET /api/audit`, Audit tab).
 - Auth: a token (or localhost-only by default) before any mutating action.
 - Themes/refresh rate; a compact mobile layout.
-- Alerts: a banner when a job fails, the hub dies or a record goes stale.
+- Alerts: a banner when a job fails, the hub dies or a record goes stale (done: `GET /api/alerts`).
 
 ## API rules
 
@@ -158,8 +167,8 @@ refuse a foreign `Origin`.
 ## Milestones
 
 1. Portal API + job store + scheduler events + tabs (done).
-2. In-process portal: `goui mcp -portal` serves the same API and page from the
-   MCP process (done).
+2. In-process portal: the MCP process can serve the same API and page
+   (`mcp.ServeWith`, done in the library; `goui mcp` does not expose it yet).
 3. Several agents per store: per-process snapshots, instance-keyed ids and an
    inter-process lock (done).
 4. Input for long jobs: a tool can opt into the job's input channel

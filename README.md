@@ -203,7 +203,14 @@ goui teams open --chat "Ha Noi Office"
 goui teams read [--chat "..."] [--limit 50]
 goui teams scroll --direction up --steps 3
 goui teams windows                    # all Teams windows (main, accounts, popouts)
+goui teams search --query "invoice" [--tab Messages] [--search-mode auto|background|foreground]
+goui teams clear-search
+goui teams snapshot [-o file.json] [--max N]   # UI tree to a JSON file (for a remote session)
 ```
+
+`teams search` and `teams clear-search` exist only on the CLI (and as
+`goui remote teams ...`); there is no MCP tool for them. The snapshot is the
+MCP tool `goui_teams_snapshot` (default file `%LOCALAPPDATA%\goui\teams-snapshot.json`).
 
 `teams chats` lists chats, group/meeting chats, teams, channels and communities
 from the left rail with unread, pinned, presence and selected state.
@@ -491,6 +498,13 @@ over the Chrome DevTools Protocol.
 .\build.ps1 -SkipVet -SkipTests  # fastest local build
 ```
 
+The script runs `go vet -unsafeptr=false ./...` (only vet's unsafeptr check is
+off: the COM/UIA layer converts uintptr to pointers on purpose), `go test ./...`
+and `go build` with `CGO_ENABLED=0`, loads a `.env` from the repo root first (so
+tests see `GOUI_*` settings), and stamps the git commit into the exe (shown by
+`goui version`). `-Out <path>` changes the output and `-GoVersion` picks the
+portable Go (default `latest`). The module needs Go 1.22+.
+
 Output: `bin\goui.exe`. `.tools\` and `bin\` are gitignored. To reuse an
 existing portable toolchain, put it at `.tools\` in the repo root (or make a
 junction to it); `scripts\Use-PortableGo.ps1` is also usable standalone:
@@ -712,6 +726,22 @@ log are never deleted no matter how old they are. Nothing is deleted without
 `--apply`, symlinks/junctions are never followed, and a file in use is reported
 instead of being forced.
 
+### Other commands
+
+`goui help` is the full list; the ones not described above:
+
+```powershell
+goui plugins [-name n] [-json] [-check]   # tools the helper can drive in the remote session (docs/plugins.md)
+goui modes [-app name] [-json|-markdown]  # which commands need the foreground (docs/input-modes.md)
+goui applink [-app name] [-capability c]  # native vs web variants of an app
+goui dashboard [-addr localhost:8787] [-dir d] [-token t]   # the web portal (docs/portal.md)
+goui disk collect|ls|get|drop|bench       # the bulk data path over the redirected drive (docs/disk.md)
+goui helper serve ...                     # inside the remote session (docs/operations.md)
+goui remote <sub> ...                     # from this PC: keygen, ping, apps, snapshot, act, teams, edge, plugin,
+                                          # az, ps, cmd, ctx, adf, sql, recipe, job, disk, update, hub, paste, restart
+goui version                              # version, commit, platform, Go version
+```
+
 ## MCP server
 
 `goui mcp` speaks MCP (JSON-RPC 2.0, newline-delimited) on stdin/stdout; logs
@@ -770,7 +800,7 @@ that read it (Claude Code and others): it launches
 relative to the repository and keeps the protocol on stdio without needing
 PowerShell. Build first with `.\build.ps1`.
 
-Tools (all prefixed `goui_`):
+Tools (prefixed `goui_`, except the Radar tools, which are prefixed `radar_`):
 
 | Tool | Purpose |
 | --- | --- |
@@ -831,7 +861,24 @@ Tools (all prefixed `goui_`):
 | `goui_storageexplorer_break_lease` | Check or (with confirm) break a blob lease |
 | `goui_storageexplorer_navigate` | Type a path into the Blob Explorer address bar |
 | `goui_storageexplorer_tree` | Recursive folder/file listing with metadata |
+| `goui_teams_snapshot` | Write the Teams UI Automation tree to a JSON file and return only a summary (for a remote session; the file can hold chat text) |
+| `goui_edge_status` / `goui_edge_tabs` / `goui_edge_navigate` / `goui_edge_activate_tab` / `goui_edge_answer_dialog` | Native Edge (UI Automation): active tab and dialog, tab strip, address bar, modal prompts |
+| `goui_onenote_status` / `goui_onenote_open` / `goui_onenote_read` / `goui_onenote_write` | OneNote pages (writes only on tabs whose name contains `[W]`) |
+| `goui_excel_status` / `goui_excel_sheets` / `goui_excel_open` / `goui_excel_read` / `goui_excel_select` / `goui_excel_snapshot` | Excel sheets and cells (read-focused) |
+| `goui_word_status` / `goui_word_read` / `goui_word_snapshot` | Word document text (read-focused) |
+| `goui_input_modes` | Which commands of which apps stay in the background, need a brief activation or the foreground |
 | `goui_app_link` | Native/web variants per app: capability table, or an ordered backend plan for a capability |
+| `goui_remote_update` | Check (`check`) or install (`install`) the goui helper in the remote session so it runs this build; see docs/operations.md |
+| `goui_remote_adf` / `goui_remote_dbx` / `goui_remote_blob` | Read-only recipes through the helper: Azure Data Factory, Databricks, blob metadata |
+| `goui_remote_az` / `goui_remote_sql` | One read-only Azure CLI command / SQL SELECT through the helper |
+| `goui_remote_ps` / `goui_remote_cmd` | High risk: a PowerShell script / a cmd.exe line, only when the helper was started with `-shell ps` / `-shell cmd` |
+| `goui_remote_job` / `goui_remote_ctx` | The helper's background jobs; its saved context (subscription, factory, SQL alias, ...) |
+| `goui_remote_disk` / `goui_disk_received` | Move a big result over the redirected drive and list what this PC received (docs/disk.md) |
+| `goui_remote_edge` | One edgeai command in the remote session through the helper (plugins.md) |
+| `radar_find` / `radar_lineage` / `radar_eta` / `radar_impact` | Radar map (read from `GOUI_RADAR_DIR`): search, upstream/downstream walk, expected finish, what a node affects |
+| `radar_why` | Live root-cause walk of one ADF run through the helper (needs `-shell az`) |
+| `radar_today` / `radar_brief` / `radar_alerts` | Radar incidents of a day, the morning brief (not posted anywhere) and the alerts raised |
+| `radar_ack` / `radar_note` / `radar_resolve` / `radar_propose` | Write to the Radar folder (refused while the Radar hub holds it): acknowledge, note, resolve an incident; file a proposed map edge or classifier rule for review |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
 block. `goui_pin` persists while the MCP server runs; foreground actions on
@@ -841,7 +888,7 @@ workflows.
 ### Job queue
 
 `goui_queue_submit` runs any other goui tool as a job (see
-`JOB_QUEUE_PLAN.md`). There are two lanes. The foreground lane runs one job at
+`docs/JOB_QUEUE_PLAN.md`). There are two lanes. The foreground lane runs one job at
 a time, alone: it waits for all running jobs to finish and blocks new starts.
 The background lane runs up to 2 jobs at once, but never at the same time as an
 incompatible job: each job holds resource locks, shared readers may overlap and
@@ -936,6 +983,21 @@ either `input` or `eof`, not both).
 - `internal/rdpbridge/` — remote link: GVC billboard, typing, frames, burst link, codecs,
   helper/host sessions, metrics. `internal/jsonb/` — lossless compact binary JSON for
   results. `internal/appsnap/` — generic app snapshot/act. `internal/visualcode/` — GVC code.
+- `internal/onenote/`, `internal/excel/`, `internal/word/` — OneNote, Excel and Word
+  UIA adapters behind `goui onenote|excel|word` and the matching MCP tools.
+- `internal/shellx/`, `internal/shellreq/` — the helper's shell families (Azure CLI,
+  SQL, PowerShell, cmd, the ADF/Databricks/blob recipes) and their request types
+  (docs/shell.md). `internal/disktalk/` — the bulk data path over the redirected
+  drive (docs/disk.md).
+- `internal/plugin/` — plugin manifests and the helper-side plugin runner
+  (docs/plugins.md); `internal/inputmode/` — the table behind `goui modes`.
+- `internal/portal/`, `internal/jobstore/`, `internal/audit/`, `internal/filelock/` —
+  the web portal (`goui dashboard`), the on-disk job store and the audit log it
+  reads, and the lock they share (docs/portal.md).
+- `internal/radar/`, `internal/notify/` — Radar (map, incidents, hub API, desktop
+  toasts); see docs/plan-radar.md and docs/radar-notes.md.
+- `internal/dotenv/`, `internal/envx/` — `.env` loading next to `goui.exe` and
+  environment lookup for long-lived processes (docs/operations.md).
 - `docs/` — project documentation (remote link, protocol, operations, metrics, testing).
 - `scripts/` — portable-Go setup and the project-local MCP launcher.
 - `.opencode/opencode.json` — project-local OpenCode MCP registration.

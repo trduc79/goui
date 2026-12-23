@@ -1,6 +1,9 @@
 # Plan: a Git Bash shell family (`-shell bash`)
 
-Status: plan only, not implemented. The `cmd` family ([shell.md](shell.md)) was written so that
+Status: plan only, not implemented. Checked against the code: there is no `bash` family
+(`shellx.ParseFamilies` accepts only `az`, `ps`, `cmd`, `sql`), no `-shell-bash-exe`, `GOUI_BASH_EXE`,
+`-shell-bash-ttl`, `Service.Bash`, `goui remote bash` or `goui_remote_bash`; the names below are the
+proposal, not existing settings. The opcode in the design is also taken now (see below). The `cmd` family ([shell.md](shell.md)) was written so that
 this is small.
 
 ## Why
@@ -9,11 +12,11 @@ tools (`grep`, `curl`, `ls`, `ipconfig` through `cmd`) and scripts people alread
 
 ## Design
 - A new `plainShell` value in `internal/shellx/plainshell.go` (`shellBash`), its own opcode
-  (`ExecBash 0x2F`, added to `IsShellOp`), `Service.Bash`, and `Config.BashTTL`.
+  (`ExecBash`, added to `IsShellOp`; the planned 0x2F is no longer free, since `ExecProbeFocus` took it, and 0x30 is the next unused code), `Service.Bash`, and `Config.BashTTL`.
 - `spec`: `bash.exe -c "<command>"` through `procSpec`, with arguments quoted by `winQuote`
   (bash, unlike cmd, parses a normal argv). Use `--noprofile --norc` so a profile cannot change
   the output or hang.
-- **Finding bash.exe**: `-shell-bash-exe` / `GOUI_BASH_EXE`, else `%ProgramFiles%\Git\bin\bash.exe`,
+- **Finding bash.exe** (proposed names, neither exists yet): `-shell-bash-exe` / `GOUI_BASH_EXE`, else `%ProgramFiles%\Git\bin\bash.exe`,
   `%ProgramFiles%\Git\usr\bin\bash.exe`, `%ProgramFiles(x86)%\Git\...`, `%LocalAppData%\Programs\Git\...`.
   **Never** take `bash` from PATH or `System32\bash.exe`: that is the WSL launcher, which would run
   commands in a Linux distribution, outside the audit and policy the owner thinks they have.

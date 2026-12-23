@@ -47,8 +47,7 @@ goui remote ctx set rg=rg-data df=adf-prod sub="My Subscription"
 goui remote ctx unset df
 ```
 Kept on the remote in `~/goui/shell/ctx.json`, so they survive a helper restart.
-`sub`, `rg`, `df`, `sql`, `db` and `tz` are the well-known keys (`sql`, `db` and
-`tz` are stored now and used by later phases); any other name made of lower-case
+`sub`, `rg`, `df`, `sql`, `db` and `tz` are the well-known keys (`sql` and `db` are the defaults of `goui remote sql`); any other name made of lower-case
 letters, digits and `_` is your own variable. In an az argument, `@name` is
 replaced by its value (in a whole word or after `=`). `sub` is also added as
 `--subscription` to every az call that accepts it, unless the call has its own.
@@ -138,10 +137,21 @@ goui remote adf -list                            # all recipes
 | `adf.triggers`, `adf.trigger-runs [since=]` | triggers and their runs |
 | `adf.linked`, `adf.datasets`, `adf.ir` | linked services, datasets, integration runtimes |
 | `adf.health [since=]` | failures first; a last row says when more runs existed than were read |
+| `adf.failures [since=]` | the top-level failures of the window with their root cause and whether they recovered |
+| `adf.why <id>` | the failure chain of a run, from the top pipeline down to the root activity |
+| `adf.copy <id> [activity]` | what a copy activity read and wrote |
+| `adf.deps <pipeline> [run id]` | why a dependency check stopped a pipeline |
 
 `rg=` and `df=` on any call replace the context for that call. `since` is `90m`,
 `24h` or `7d` (at most 30 days). A run id is a GUID or a `#short id` from an earlier
 reply. All the usual options work (`-cols`, `-max-rows`, `-json`...).
+
+More recipes exist for the other families and for Radar ([plan-radar.md](plan-radar.md)); `goui remote
+adf -list` shows the recipes: `sql.*` (`hosts`, `dbs`, `tables`, `cols`, `count`, `top`, `pk`, `dups`,
+`refs`, `fresh`; they need `-shell sql`), `ssis.errors` and `ssis.recent`, `dbx.*` (Databricks:
+`run`, `runs`, `jobs`, `job`, `status`, `health`), `blob.*` (`show`, `leased`, `ls`), `map.*`
+(`adf`, `observed`, `sql`, `pbi`), `radar.control` and the one write `fix.lease` (needs `-fix lease`,
+preview then `confirm=<token>`). The `adf`, `blob` and `map` recipes need `-shell az`.
 
 ### Write actions: rerun and cancel
 Off unless the helper runs with `-shell-adf-write` (and az, and the REST fast path). The
@@ -211,7 +221,7 @@ GOUI_SQL_RPT_PASSWORD=...
 ```
 goui remote ctx set sql=rpt db=Reporting
 goui remote sql "SELECT TOP 20 * FROM dbo.Txs WHERE status = @p1 ORDER BY id DESC" -p FAILED
-goui remote sql tables orders        # recipes: hosts, dbs, tables, cols, count, top
+goui remote sql tables orders        # recipes: hosts, dbs, tables, cols, count, top, pk, dups, refs, fresh
 goui remote sql cols sales.orders
 goui remote sql top sales.orders 5
 ```
@@ -333,11 +343,11 @@ off 60 minutes after the helper starts (`-shell-cmd-ttl`, 0 = never), the audit 
 only (full text only with `-shell-audit full`), and output is masked and budgeted like every other
 reply. **There is no safe subset of cmd either**, and turning it on bypasses a deliberate block of
 PowerShell, so it is a decision for whoever owns the VM's policy. The MCP tool is `goui_remote_cmd`.
-Git Bash is planned the same way: [plan-gitbash-shell.md](plan-gitbash-shell.md).
+Git Bash is planned the same way but not implemented: [plan-gitbash-shell.md](plan-gitbash-shell.md).
 
 ## MCP tools
 `goui mcp` offers the same operations to an AI client: `goui_remote_adf`, `goui_remote_az`,
-`goui_remote_sql`, `goui_remote_ps`, `goui_remote_cmd`, `goui_remote_job` and `goui_remote_ctx` (plus the disk tools in
+`goui_remote_sql`, `goui_remote_ps`, `goui_remote_cmd`, `goui_remote_job`, `goui_remote_ctx`, `goui_remote_dbx`, `goui_remote_blob` and `goui_remote_update` (plus the disk tools in
 [disk.md](disk.md)). `adf`, `az` and `sql` take `changed` (the `-changed` mode). Each one runs
 `goui remote <sub> -json ...`, so the hub, the host-side checks and the helper's allowlists are
 exactly those of the command line, and a helper without the family answers that it does not
@@ -351,7 +361,7 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 ## Helper flags
 | Flag | Default | Meaning |
 |---|---|---|
-| `-shell az,ps,cmd` | none (env `GOUI_SHELL`) | families to serve; `adf` and `sql` are planned and refused for now |
+| `-shell az,sql,ps,cmd` | none (env `GOUI_SHELL`) | families to serve; `adf` is refused (its recipes are part of `az`) |
 | `-az-exe <path>` | PATH | path of `az.cmd` (or `az`) |
 | `-shell-exe <path>` (or `GOUI_PS_EXE`), `-shell-pwsh` | powershell.exe | the PowerShell for `ps` |
 | `-shell-max-bytes`, `-shell-max-rows` | 6144, 200 | default reply budget |
@@ -360,9 +370,11 @@ recipes over free `az`, `az` over `ps`, and never to ask for customer data it do
 | `-shell-ps-clm` | off | ConstrainedLanguage for `ps` scripts |
 | `-shell-audit full\|hash\|off` | full | what the audit log records |
 | `-shell-adf-write` | off | allow the adf write actions (rerun, cancel), see "Write actions" |
-| `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` output |
+| `-shell-redact` | true | mask card numbers and e-mail addresses in `ps` and `sql` output |
 | `-shell-script-cache` | 32 | ps scripts kept in memory to run again by hash (0 = none) |
 | `-shell-adf-rest` | true | ADF recipes call the REST API directly (token kept in memory), az as the fallback |
+| `-shell-wait`, `-shell-jobs`, `-shell-job-timeout`, `-shell-keep` | 15s, 2, 30m, 24h | background jobs, see "Jobs" |
+| `-fix lease` | off | enable the `fix.lease` recipe (break a blob lease) |
 | `-shell-dir` | `~/goui/shell` | context, audit log, temp scripts |
 
 At start the helper logs, per family, what is on and whether az and PowerShell

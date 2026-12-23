@@ -39,7 +39,7 @@ and dropping URL query strings. Cap every list.
 7. **Blob**: only if an account/container is known to be allowlisted,
    `goui_remote_blob` recipe `ls <account/container> since=7d`. Otherwise say
    `blob-allow=no`.
-8. **Power BI**: no MCP tool for it yet - say `pbi=skip`.
+8. **Power BI**: no MCP tool for it (the `map.pbi` recipe exists on the helper but has no `goui_remote_*` family) - say `pbi=skip`.
 
 ## The report (reply with exactly this shape)
 

@@ -1,6 +1,6 @@
 ---
 name: radar-triage
-description: Morning triage of the data platform with Radar. Use when the user asks what broke, why a pipeline failed, where a dataset comes from, which reports a table affects, or wants a morning brief or a draft message/ticket about a data incident. Requires the Radar MCP tools (radar_find, radar_lineage, radar_eta, radar_why, radar_today, radar_impact, radar_ack, radar_note, radar_resolve) and the goui remote shell tools.
+description: Morning triage of the data platform with Radar. Use when the user asks what broke, why a pipeline failed, where a dataset comes from, which reports a table affects, or wants a morning brief or a draft message/ticket about a data incident. Requires the Radar MCP tools (radar_find, radar_lineage, radar_eta, radar_why, radar_today, radar_impact, radar_brief, radar_alerts, radar_ack, radar_note, radar_resolve, radar_propose) and the goui remote shell tools.
 ---
 
 # Radar triage
@@ -22,7 +22,7 @@ the data, not from the pipeline.
 
 ## Morning brief
 
-1. `radar_today` for today's incidents, worst impact first.
+1. `radar_brief` for the ready-made brief of the day (incidents worst impact first, with roots, runs, matching commitments, notes and Jira keys), or `radar_today` for the raw incident list. `radar_alerts` lists the alerts raised (missed or at-risk commitments).
 2. For each open incident: `radar_why` with its run id (or read the packet in
    the incident) to get the root, the category and the data involved.
 3. `radar_impact` on the failed dataset for the blocked reports and commitments.
@@ -53,12 +53,22 @@ the data, not from the pipeline.
 - The lineage tool returns node keys; the dashboard shows each edge's source
   and confidence, so say when a link is only a suggestion.
 
+## Suggesting a missing link or rule
+
+When the map lacks an edge or an `unknown` failure needs a rule, file it with
+`radar_propose` (`from`/`to`/`kind` for an edge, or `rule` as JSON, plus `why` and
+`confidence`). It lands on Radar's Review page and is not used until a person
+accepts it. Say so; never treat a proposal as part of the map.
+
 ## Incident state
 
 `radar_ack`, `radar_note` and `radar_resolve` write only to Radar's incident
 log. When you can write, use them for acknowledge, annotate or close, and put
 the Jira key in `resolve` when there is one. They take the hub's lock: while
 `goui radar serve` is running they are refused, so say that instead of retrying.
+`radar_propose` takes the same lock. The read tools (`radar_today`, `radar_brief`,
+`radar_alerts`, `radar_find`, `radar_lineage`, `radar_eta`, `radar_impact`) read the
+folder in `GOUI_RADAR_DIR` and work while the hub runs.
 
 ## Drafts
 

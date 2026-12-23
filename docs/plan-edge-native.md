@@ -1,6 +1,10 @@
 # Plan: native Edge application control (not edgeai/CDP)
 
-Status: milestone 1 implemented (`internal/edge` client + CLI/MCP tools); later milestones open. Goal: control Microsoft Edge as a normal Windows application -
+Status: milestones 1-4 are implemented in part (`internal/edge` client, `goui edge` CLI and `goui_edge_*`
+MCP tools: windows, status, tabs, navigate, activate-tab, answer-dialog; the CLI also has `dialog`, in MCP the open
+dialog is part of `goui_edge_status`). Not implemented: `Find`, `Click` and `TypeText`, the `method` field, the
+probe and live auth-dialog tests, and the hybrid dispatcher (only the router `edge.Route` exists, unused). See
+"Milestones" for the detail. Goal: control Microsoft Edge as a normal Windows application -
 its browser chrome, popup windows, notification bubbles and native dialogs -
 through Win32 window discovery, UI Automation and posted input, with the
 foreground only as an explicit last resort.
@@ -42,6 +46,9 @@ Windows App and Remote Desktop adapters.
 ## Architecture
 
 New client in `internal/edge` (same shape as `teams`/`storageexplorer`):
+
+The sketch below is the plan; what exists is `New`, `Status`, `Tabs`, `ActivateTab(name, index)`, `Navigate`,
+`Dialog` and `AnswerDialog(values, button)`. `Find`, `Click` and `TypeText` are not built.
 
 ```go
 type Client struct { HWND uintptr; UIA *uia.Client }
@@ -158,16 +165,25 @@ Edge windows in parallel (that is what `goui edge windows` is for).
 ## Milestones
 
 0. Probe: with Edge open, dump trees for the main frame, a tab, a download
-   bubble and the HTTP-auth dialog; record classes/ids in this file.
+   bubble and the HTTP-auth dialog; record classes/ids in this file. *Not done:
+   there is no `probe_test.go`, and no classes/ids are recorded here.*
 1. Client skeleton: `New`, `Status`, `Tabs`, `ActivateTab`, `Navigate`; fixture
-   tests.
+   tests. *Done.*
 2. Dialog detection and read-only reporting (never answer); live auth-dialog
-   test.
+   test. *Dialog detection is done (credential and certificate prompts are
+   flagged `security` and refused); the live auth-dialog test is not.
+   `edge_test.go` only has a `GOUIEDGE_LIVE=1` test that lists the Edge windows.*
 3. Actions: click/type/answer non-security dialogs with verification; posted
-   first, foreground opt-in.
-4. CLI (`goui edge status|tabs|navigate|dialog|click|type`) and MCP tools
-   (`goui_edge_*`), with queue resources.
-5. Hybrid dispatcher with edgeai and docs.
+   first, foreground opt-in. *Only `AnswerDialog` (fill fields, press a button,
+   verify the dialog closed) and the tab/omnibox actions; no generic click or
+   type.*
+4. CLI (`goui edge windows|status|tabs|navigate|activate-tab|dialog|answer-dialog`)
+   and MCP tools (`goui_edge_windows|status|tabs|navigate|activate_tab|answer_dialog`),
+   with queue resources (`window:<hwnd>`; the navigate, activate-tab and answer-dialog
+   tools run in the foreground lane). *Done, without `click` and `type`.*
+5. Hybrid dispatcher with edgeai and docs. *The router `edge.Route(action,
+   edgeaiAvailable)` exists with tests (page DOM work to edgeai when it is
+   available, browser UI and dialogs native) but nothing calls it yet.*
 
 ## Non-goals
 

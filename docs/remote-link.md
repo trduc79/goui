@@ -26,8 +26,8 @@ host                                         helper (in the remote session)
    |<-- screenshots decode GVC codes <------- Result (jsonb) -> frames -> codes
 ```
 A session starts with a **knock** (encrypted hello typed by the host), ends with
-a goodbye, and times out on the helper after 20 s without traffic or running
-command (`-session-timeout`).
+a goodbye, and times out on the helper after 30 s (default) without traffic or running
+command (`-session-timeout`, env `GOUI_SESSION_TIMEOUT`, 0 = never).
 
 ## Command set (allowlist)
 `ping`, `apps`, `snapshot <app>`, `act` (click/invoke/select/toggle/expand/
@@ -35,12 +35,15 @@ setvalue/key/type/text), and Teams: `status`, `chats`, `open`, `read`,
 `scroll`, `search`, `clear-search`, `snapshot`. Teams `write` (sending
 messages) is **refused by the helper**; anything else is rejected.
 
-## Shell commands (Azure CLI, PowerShell)
-Off by default. A helper started with `-shell az,ps` also serves `az` (a
+## Shell commands (Azure CLI, SQL, PowerShell, cmd)
+Off by default. A helper started with `-shell az,sql,ps,cmd` (pick the families) also serves `az` (a
 read-only allowlist of Azure CLI commands, for exploring Azure Data Factory and
-the like), `ps` (any PowerShell script; high risk, so it has a time limit,
-an optional Constrained Language mode and an audit log) and `ctx` (a small saved
-context such as `@rg` and `@df`, so requests stay short). The host checks a
+the like, with the `adf`, `dbx`, `blob` and `map` recipes), `sql` (read-only SELECT on
+configured aliases), `ps` (any PowerShell script; high risk, so it has a time limit,
+an optional Constrained Language mode and an audit log), `cmd` (one cmd.exe line, the same safeguards
+as `ps`) and `ctx` (a small saved
+context such as `@rg` and `@df`, so requests stay short). Long calls become background jobs
+(`goui remote job`), and `-to disk` moves big results over the redirected drive ([disk.md](disk.md)). The host checks a
 request before typing it and checks again on the helper; the helper never logs
 arguments. Results come back as small tables. Usage, sizes and limits:
 [shell.md](shell.md); design and open compliance questions:
@@ -65,7 +68,8 @@ the edge allowlist, cloning an Edge profile and how to add a plugin:
 - Sending anything on someone's behalf needs explicit approval; the helper has
   no write path for chat.
 - Shell commands are opt-in per helper. `az` is a positive allowlist (no
-  writes, no token or login commands, no `rest`/`extension`); `ps` is not
+  writes, no token or login commands, no `rest`/`extension`); `sql` is read-only
+  (SELECT guard, read-only intent, rolled-back transaction); `ps` and `cmd` are not
   restricted and needs a compliance decision before real use (plan section 13).
   Both run as the session's user, so use a read-only role (for ADF: Data
   Factory Reader).

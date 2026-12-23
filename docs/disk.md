@@ -81,7 +81,7 @@ number is the transfer's number for `disk status`, `disk ls` and `disk get`.
   mixed columns (22 MB) were read and cut in 4 s on this machine against SQL Server 2022 in Docker.
   Where `Add-Type` is not allowed (constrained language mode) the script falls back to a
   PowerShell loop that writes the same lines, about 2,500 rows/s. The drive is then the limit.
-- The limits are the disk path's: `-disk-job-max` (default 2 GB uncompressed), free space, and the
+- The limits are the disk path's: `-disk-job-max` (default 2 GB, compressed bytes of one transfer), free space, and the
   call's job timeout (`-shell-job-timeout`, default 30 minutes).
 
 ### Updating goui or a plugin (host -> remote)

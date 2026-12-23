@@ -1,12 +1,24 @@
 # Testing
 
 ```powershell
-.\build.ps1          # go vet -unsafeptr=false, all tests, build
+.\build.ps1          # go vet -unsafeptr=false ./..., go test ./..., build bin\goui.exe
+.\build.ps1 -SkipVet -SkipTests   # build only
 go test ./...
 ```
+`build.ps1` loads `.env` from the repo root first, so tests see the `GOUI_*` settings
+(for example `GOUI_PS_EXE`). Use `-SystemGo` to build with a Go already on PATH.
 Unit tests need no UI: frames, link (loss/reorder/burst), argcodec, jsonb
 (round trip, random docs, size), codec Result, hub plan, dashboard, compact
 act, helper allowlist, goodbye-while-unacked.
+
+Also without UI: the job scheduler and queue lanes (`internal/jobs`, `internal/mcp`:
+lanes, guard, queue history and input), the job store and audit log
+(`internal/jobstore`, `internal/audit`, `internal/filelock`), the web portal API with
+fake sources (`internal/portal`, `cmd/goui/dashboard_test.go`), plugin manifests and
+the blocklist (`internal/plugin`), the disk path with a simulated slow drive
+(`internal/disktalk`), `goui remote update` and the helper-build check
+(`cmd/goui/remote_update_test.go`), and Radar (`internal/radar`,
+`cmd/goui/radar_test.go`).
 
 Shell commands (`internal/shellx`, `internal/rdpbridge/shellcodec*`, `cmd/goui`):
 az allowlist and refusals, table shaping (columns, short ids, times, budget),
@@ -32,9 +44,20 @@ skips when Azure CLI is not installed. No Azure sign-in or network is needed.
 | `GOUISLACK_LIVE=1` | Slack adapter live tests (`internal/slack`) |
 | `GOUIASE_LIVE=1` | Azure Storage Explorer live tests (`internal/storageexplorer`) |
 | `GOUIWINAPP_LIVE=1` | Windows App live tests (`internal/windowsapp`) |
+| `GOUIRDP_LIVE=1` | Remote Desktop Connection live tests (`internal/remotedesktop`; they never press Connect) |
+| `GOUIEDGE_LIVE=1` | lists the running Edge windows (`internal/edge`) |
+| `GOUI_EXCEL_LIVE=1`, `GOUI_WORD_LIVE=1` | Excel and Word read-only live tests (`internal/excel`, `internal/word`; the app must be open with a workbook or document) |
+| `GOUITEAMS_LIVE_NAV=1` | with `GOUITEAMS_LIVE=1`, also exercises open/restore navigation (selects chats) |
+| `GOUI_LIVE_TEAMS_BG=1` | `TestLiveTeamsBackgroundSearch` (`cmd/goui`, needs `bin\goui.exe` and an open Teams window) |
+| `GOUI_COMPARE_LIVE=1` | with `GOUI_OPTICAL_LIVE=1` and `GOUI_EDGE_PROFILE=<edgeai profile>`: compares Teams over the optical link with edgeai in the helper (test-only variable) |
+| `GOUI_TYPE_DELAY=<duration>` | typing delay used by the busy-light live test (`remote_busy_live_test.go`; test-only, the product flag is `-type-delay`) |
+| `GOUI_PLUGIN_LIVE=1` | plugin live test: finds edgeai, starts its hub (`internal/plugin`; needs edgeai installed) |
+| `GOUI_KEY_LIVE=1` | stop-key watcher live test (`internal/w32`; presses Insert on this PC) |
+| `GOUI_TEST_AZ_LIVE=1` | read-only `az` calls against the signed-in Azure CLI (`internal/shellx`) |
+| `GOUI_TEST_SQL_ADDR`, `GOUI_TEST_SQL_PW` (`GOUI_TEST_SQL_ROWS`) | SQL streaming test against a SQL Server container (`internal/shellx`; skipped when unset; keep the password out of `.env` files you share) |
 
 Adapter probes also dump live UIA trees when enabled: `GOUITEAMS_PROBE=1`,
-`GOUIASE_PROBE=1` and `GOUIWINAPP_PROBE=1`; see each package's
+`GOUIASE_PROBE=1`, `GOUIRDP_PROBE=1` and `GOUIWINAPP_PROBE=1`; see each package's
 `probe_test.go`.
 
 ```

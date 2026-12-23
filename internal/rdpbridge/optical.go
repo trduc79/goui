@@ -11,7 +11,7 @@ import (
 )
 
 // OpticalHIDTransport is the always-available carrier: host->remote over the
-// keyboard, remote->host over the screen (see WINDOWS_APP_PLAN.md). It is a
+// keyboard, remote->host over the screen (see docs/WINDOWS_APP_PLAN.md). It is a
 // mirror pair sharing two one-way media:
 //
 //   - Keyboard (host types, helper reads): reliable and ordered, like a queue of

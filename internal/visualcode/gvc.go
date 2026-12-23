@@ -1,5 +1,5 @@
 // Package visualcode implements GVC-1, the screen-based framed code the remote
-// helper renders and the host decodes (see WINDOWS_APP_PLAN.md). It is the
+// helper renders and the host decodes (see docs/WINDOWS_APP_PLAN.md). It is the
 // optical uplink's physical layer: bytes in, a high-contrast monochrome module
 // grid out, and bytes back from a (possibly scaled, blurred and noisy) capture.
 //

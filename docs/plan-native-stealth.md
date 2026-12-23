@@ -10,6 +10,23 @@ writing VBA. Section 7
 is the proposed order of work, and section 8 lists the decisions the owner
 needs to make.
 
+Implementation status (checked against the code, 2026-12-23):
+
+- **Built:** B1-B3 fix, `w32.GiveBackForeground` (used by `internal/teams`,
+  `internal/slack`, `internal/excel`), the `TestLiveForegroundGivenBack` live
+  test, the corrected `inputmode.Table` rows (`internal/inputmode/inputmode.go`),
+  and the remote-host rows listing `-input foreground|background|auto` (so the
+  first bullet of section 3 is done).
+- **Not built (still a plan):** everything in sections 2.1-2.3, 6 (N4-N7), 9.2-9.4
+  and 10. There is no COM code in goui (`internal/excel` is UI Automation only),
+  no `goui excel write`, no `-revert`, no VBA access. The Excel commands that
+  exist are `goui excel status|sheets|open|read|select|snapshot` and MCP
+  `goui_excel_status`, `goui_excel_sheets`, `goui_excel_open`, `goui_excel_read`,
+  `goui_excel_select`, `goui_excel_snapshot` (Word has `goui_word_status|read|snapshot`).
+  **`goui_excel_write` (9.4) and `goui_excel_vba` (10.4) do not exist** and no
+  other tool writes Excel cells; section 10 is blocked on the V0 decision.
+  `excel open` and `select` are still UIA and stay "brief".
+
 Goal: drive the native desktop apps goui supports (the `native` backend of
 [plan-app-link.md](plan-app-link.md)) without bringing them to the front,
 without moving the user's mouse or using their keyboard, and without changing
@@ -348,13 +365,15 @@ B3 lacks.
 
 ### 9.4 New commands
 
+Planned, none built: the commands and tool below do not exist in the code yet.
+
 | Command | Does | Mode (expected) |
 | --- | --- | --- |
 | `goui excel write -sheet S -cell B2 -value V` | one value | background (COM) |
 | `goui excel write -sheet S -range A1:C3 -values <json 2-D array>` | a block of values in one `Value2` call | background (COM) |
 | `goui excel write ... -formula "=SUM(B2:B6)"` | a formula | background (COM) |
 | `goui excel write ... -dry-run` | shows old and new values, writes nothing | background (COM read) |
-| MCP `goui_excel_write` | the same, with `dry_run` defaulting to **true** | background |
+| MCP `goui_excel_write` (planned, not built) | the same, with `dry_run` defaulting to **true** | background |
 
 Rules for writing:
 
@@ -461,7 +480,7 @@ V0 is a decision, not code. Nothing below starts until it is made.
 3. **V2** – `vba list` and `vba read`: read-only, and they also feed the
    events note in 9.4.
 4. **V3** – `vba write` with dry-run, backup, checks and confirmation.
-5. **V4** – an MCP tool `goui_excel_vba`, with the same rules.
+5. **V4** – an MCP tool `goui_excel_vba` (planned, not built), with the same rules.
 
 ### 10.5 Decisions needed (in addition to section 8)
 

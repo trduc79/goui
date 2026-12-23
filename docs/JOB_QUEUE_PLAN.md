@@ -1,6 +1,18 @@
 # Job Queue & Dispatcher Plan
 
-Status: draft. Scope: a general scheduler for goui that can run many jobs
+Status: implemented (milestones 1-5 below are done). Code: `internal/jobs`
+(scheduler), `internal/jobstore` (durable active/history view for the portal),
+`internal/mcp/queue.go` (MCP tools), `internal/mcp/lanes.go` (default lane and
+locks per tool). MCP tools shipped as `goui_queue_submit`, `goui_queue_status`,
+`goui_queue_input`, `goui_queue_cancel` (the `goui_job_*` names in the
+"MCP surface" section are superseded). Not implemented: the `goui queue` CLI
+only shows the foreground queue and pin state, it does not submit jobs. Batch
+jobs (`batch_argument`) were replaced by input-taking tools (`runInput`, today
+`goui_remote_ps` with `stream`), which are submitted input-safe. Persistence
+across restarts is still a non-goal, but `internal/jobstore` writes a
+read-only view of queued, running and finished jobs for the portal.
+
+Original scope: a general scheduler for goui that can run many jobs
 against local apps or a remote machine, with a foreground (exclusive) lane, a
 parallel background lane, safe extra input for long-running jobs, and
 per-resource locking so jobs that can run together do, and jobs that cannot
@@ -172,12 +184,16 @@ func (j *Job) SendInput(s string) error
 func (j *Job) Result() (any, error)
 ```
 
-## MCP surface (next milestone)
+## MCP surface (done; names superseded)
 
-- `goui_job_submit` {op/tool, args, mode?, resources?} -> job_id
-- `goui_job_status` {job_id?} -> state, queue positions, result
-- `goui_job_input` {job_id, input} -> accepted/refused
-- `goui_job_cancel` {job_id}
+Superseded: the tools shipped as `goui_queue_submit`, `goui_queue_status`,
+`goui_queue_input`, `goui_queue_cancel`. Extra `goui_queue_submit` parameters:
+`name`, `access`, `priority`; `tool`/`arguments` name the call to run.
+
+- `goui_job_submit` (now `goui_queue_submit`) {tool, arguments, name?, mode?, access?, resources?, priority?} -> job_id
+- `goui_job_status` (now `goui_queue_status`) {job_id?} -> state, queue positions, result
+- `goui_job_input` (now `goui_queue_input`) {job_id, input} -> accepted/refused
+- `goui_job_cancel` (now `goui_queue_cancel`) {job_id}
 - Existing tools keep working; they can internally go through the scheduler
   with implicit resources (`window:<resolved hwnd>`).
 
@@ -203,7 +219,7 @@ func (j *Job) Result() (any, error)
 2. `appwin.List` for detached windows (done); adapters accept explicit hwnd
    everywhere.
 3. MCP job tools backed by one scheduler in the server process (done:
-   submit/status/cancel/input; batch jobs consume input lines).
+   submit/status/cancel/input as `goui_queue_*`; the batch-job mechanism (`batch_argument`) was later replaced by tools with `runInput`, e.g. `goui_remote_ps` stream; default lanes and locks come from `internal/mcp/lanes.go`: background limit 2, foreground for input/activation/brief commands; job history in `internal/jobstore`).
 4. Slack/Teams popout discovery (done: `teams windows` / `slack windows` list
    every top-level window so jobs can target each hwnd separately); Edge
    multi-window helper (done for discovery: `goui edge windows` /
