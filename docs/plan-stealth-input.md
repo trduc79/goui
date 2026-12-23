@@ -816,6 +816,19 @@ As built (#92):
   With an old helper the connect is as before: no probe, `focus` or the
   remembered technique, and the knock decides.
 
+**Guard (branch `ladder-foreground-guard`, 2026-12-23, not pushed).** A rung
+whose probe line brings the session to the front by itself (it was behind
+before the line, in front after) is not a background technique:
+`lineTyper.probe` gives the user's window back at once (`giveForegroundBack`,
+`ActivateWithoutKeys`) and answers `errTookFront`; `runLadder` logs it, counts
+`type.probe.tookfront`, names it in the failure ("attach: brought the session
+to the front") and goes on to the next rung. It is never remembered. This
+protects every rung (a remembered or asked-for technique too), whatever
+decision 6 says about `attach`'s place in the order; the order is unchanged.
+`goui remote probe-input` uses the same answer for its `takes_foreground`
+list. Not covered: a helper without echo gets no probe, so a requested
+`-technique attach` there still types its knock with it.
+
 ### 13.6 Code watcher and line delivery (lands first)
 
 Split `ForegroundTyper` along the line section 8.1 already drew. The watcher
@@ -1112,7 +1125,10 @@ default throughout.
    automatic ladder (`focus`, then `sendtimeout`) and keep it for an explicit
    `-technique attach` (recommended); B, keep it, and when a rung brings the
    session forward, give the user's window back and count the rung as
-   failed. Open.
+   failed. Open. B's guard is built for every rung (13.5, "Guard"), so the
+   session is no longer left in front either way; what remains is A, whether
+   `attach` stays in the automatic order. With the guard, keeping it costs
+   one brief flash of the session and up to 1.5 s, only when `focus` fails.
 
 ## 16. Implementation checklist
 
@@ -1164,8 +1180,9 @@ Typer
 - [x] `attach`: `LockOSThread` and the hung-client ping (B6; #81)
 - [x] technique ladder with memory (step 6). Built in #92; the local live test passes
 - [ ] first run of the ladder against a redeployed helper: mstsc (done 2026-12-23), then the Windows App (step 6)
-- [ ] (!) `attach` brings the session to the front in mstsc: drop it from the ladder or give the window back (decision 6)
-- [ ] find out why `sendtimeout` did not deliver a probe line in mstsc on 2026-12-23, though it answered a ping on 2026-12-22
+- [x] a ladder rung that brings the session to the front gives the user's window back and is skipped (13.5, "Guard"; branch `ladder-foreground-guard`, not pushed)
+- [ ] (!) whether `attach` stays in the automatic ladder order (decision 6)
+- [ ] find out why `sendtimeout` did not deliver a probe line in mstsc on 2026-12-23, though it answered a ping on 2026-12-22. Hypothesis from the code (not yet run): `sendtimeout` sends the keys with no focus messages around them (`postKeysChecked` wraps only `focus` and `attach`), so it works only while the client believes it has focus. On 2026-12-22 it ran right after `attach`, whose real `SetFocus` leaves the input window focused in mstsc's thread; on 2026-12-23 it ran right after `focus`, which posts `WM_KILLFOCUS` when it ends. To check, hands off, about 20 s: `goui remote probe-input -rows 12 -techniques sendtimeout` alone, then `-techniques attach,sendtimeout` (the guard gives the window back after `attach`). Not delivered, then delivered, confirms it; `sendtimeout` would then need the `WM_SETFOCUS` ... `WM_KILLFOCUS` wrap of `focus` to be a rung of its own
 
 Helper
 

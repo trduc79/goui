@@ -102,7 +102,7 @@ func TestLayoutError(t *testing.T) {
 
 // fakeProbes answers each rung's probe the way its outcome says.
 type fakeProbes struct {
-	outcome map[InputTechnique]string // deliver, caps, layout, incomplete, none, refuse
+	outcome map[InputTechnique]string // deliver, caps, layout, incomplete, none, refuse, front
 	inFront bool
 	tried   []InputTechnique
 }
@@ -122,6 +122,8 @@ func (f *fakeProbes) attempt(ctx context.Context, tech InputTechnique, probe str
 		return probe[:10], f.inFront, nil
 	case "refuse":
 		return "", f.inFront, errRefused
+	case "front": // the technique brought the session forward (attach in mstsc)
+		return "", false, errTookFront
 	}
 	return "", f.inFront, nil
 }
@@ -148,6 +150,8 @@ func TestRunLadder(t *testing.T) {
 		{"a refusal ends it", map[InputTechnique]string{F: "refuse", A: "deliver"}, false, 0, 0, false, errRefused, []InputTechnique{F}},
 		{"in front: delivered, but not measured", map[InputTechnique]string{F: "deliver"}, true, F, echoDelivered, false, nil, []InputTechnique{F}},
 		{"in front: one probe is enough", map[InputTechnique]string{A: "deliver"}, true, 0, 0, false, ErrNoTechnique, []InputTechnique{F}},
+		{"a rung that takes the front is skipped", map[InputTechnique]string{F: "none", A: "front", S: "deliver"}, false, S, echoDelivered, true, nil, []InputTechnique{F, A, S}},
+		{"taking the front is never delivering", map[InputTechnique]string{A: "front"}, false, 0, 0, false, ErrNoTechnique, []InputTechnique{F, A, S}},
 	} {
 		f := &fakeProbes{outcome: c.outcome, inFront: c.inFront}
 		res, err := runLadder(context.Background(), rungs, newProbeLine, f.attempt)
@@ -174,6 +178,15 @@ func TestRunLadderNamesWhatItTried(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v does not mention %q", err, want)
 		}
+	}
+}
+
+// A rung that brought the session forward is named as such in the failure.
+func TestRunLadderNamesARungThatTookTheFront(t *testing.T) {
+	f := &fakeProbes{outcome: map[InputTechnique]string{InputAttachFocus: "front"}}
+	_, err := runLadder(context.Background(), []InputTechnique{InputAttachFocus}, newProbeLine, f.attempt)
+	if !errors.Is(err, ErrNoTechnique) || !strings.Contains(err.Error(), "attach: brought the session to the front") {
+		t.Fatalf("err %v", err)
 	}
 }
 

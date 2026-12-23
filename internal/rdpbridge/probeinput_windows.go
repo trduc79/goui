@@ -140,10 +140,11 @@ func ProbeInput(ctx context.Context, session, input uintptr, p visualcode.Params
 			return rep, errors.New("rdpbridge: the session was in front during the baseline; leave it behind your windows and run this again")
 		}
 		echo, inFront, err := typer.probe(ctx, tech, probe)
-		if err != nil {
+		tookFront := errors.Is(err, errTookFront) // the probe gave the user's window back
+		if err != nil && !tookFront {
 			return rep, err
 		}
-		if inFront {
+		if tookFront || inFront {
 			Logf("host: probe-input baseline with %s: it brought the session to the front; not a background technique, left out", tech)
 			rep.TakesForeground = append(rep.TakesForeground, tech.String())
 			giveBack()
