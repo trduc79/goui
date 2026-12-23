@@ -46,7 +46,7 @@ Radar turns that into three layers, each useful on its own:
 | The `az` family is a read-only allowlist; writes need a person (shell plan section 7.8) | Every tool here is read-only. The one fix in scope (break a lease) is a separate, opt-in capability with a preview and an explicit confirmation. |
 | Error messages can hold data values (duplicate keys, API payload pieces, file names, SAS URLs) | The helper redacts them before they leave (section 10.3). |
 | goui has no third-party dependencies | Databricks is read through the **Databricks CLI with a login profile** on the remote (an external program, like `az`); the CLI keeps its own tokens. Power BI is called through its REST API from Go with an AAD token the helper gets through `az` (internal only, never on the wire). No SDKs, no SQLite. |
-| OR Tech: write actions need a preview and confirmation; Jira is the source of truth for work status; no customer data | Fixes, Jira tickets and messages are always drafted and confirmed by a person. Incidents link to Jira; they do not replace it. |
+| Company: write actions need a preview and confirmation; Jira is the source of truth for work status; no customer data | Fixes, Jira tickets and messages are always drafted and confirmed by a person. Incidents link to Jira; they do not replace it. |
 
 ## 3. Architecture
 
@@ -1571,10 +1571,10 @@ fires about as fast, usually long before `by`.
    dashboard closed.
 3. **Teams, Slack or e-mail: drafted, then sent by a person.** Radar prepares
    the message (who, what, cause, impact, the commitment's `ref`, the dashboard
-   link). You see the preview and press **Send**. This follows the OR Tech rule
+   link). You see the preview and press **Send**. This follows the Company rule
    that outbound messages need a preview and a confirmation (10.8).
 4. **Automatic posting** to a team channel, only if it is approved (open
-   question 13.17). It would then be listed with OR Tech's other approved
+   question 13.17). It would then be listed with Company's other approved
    automated reports. A webhook URL or token would be kept in the Windows
    Credential Manager, never in `config\` or in a repo.
 
@@ -1640,7 +1640,7 @@ gap visible.
   map, with confidence shown.
 - **Drafts**: a Jira ticket for a recurring incident, or a Teams or Slack message
   to a report's audience ("Sales Daily is late, ETA 09:40"). They are drafts:
-  under OR Tech rules the full text is shown and a person confirms before
+  under Company rules the full text is shown and a person confirms before
   anything is sent or created.
 
 ### 8.3 AI-assisted lineage
@@ -2069,7 +2069,7 @@ events. It also has the group filter (6.9) and commitments with alerts (9.5).
    (default `pause`).
 8. **No automatic outbound messages.** Briefs and alerts are never posted to
    Slack, Teams or e-mail without a preview and a confirmation. If an automatic
-   daily post is wanted, it needs the same explicit approval that OR Tech gives
+   daily post is wanted, it needs the same explicit approval that Company gives
    to its existing automated reports. Late-dataset alerts (7.5) are not covered
    by the current approved exception (the transaction success rate reports);
    they stay drafted-and-confirmed until compliance approves them (13.17).

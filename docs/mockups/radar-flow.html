@@ -1257,7 +1257,7 @@ function sideAlerts(sc) {
     <h3>Earlier, last 2 days (${closed.length})</h3>${closed.map(card).join("") || "<div class='muted'>none</div>"}`;
   wire();
   side.querySelectorAll("a[data-draft]").forEach(x => x.onclick = e => { e.preventDefault(); const a = alerts().find(v => v.n === +x.dataset.draft);
-    document.getElementById("draft" + a.n).innerHTML = `<pre class="draft">${esc(draftText(a))}</pre><div class="muted" style="font-size:11px">Sending is a separate step: you review it and press Send (OR Tech rule, plan 10.8). Mockup: nothing is sent.</div>`; });
+    document.getElementById("draft" + a.n).innerHTML = `<pre class="draft">${esc(draftText(a))}</pre><div class="muted" style="font-size:11px">Sending is a separate step: you review it and press Send (Company rule, plan 10.8). Mockup: nothing is sent.</div>`; });
 }
 
 function sideT(t) {
