@@ -37,7 +37,7 @@ provides them from the job store, plugin registry, hub and run records.
 | `GET /api/sessions` | the hub's state and the remote desktop session windows |
 | `GET /api/disk` | results received over the disk path (job, id, progress, rows, bytes) |
 | `GET /api/alerts` | banners worth showing: a recent failed job, no hub, a stale record |
-| `GET /api/radar` | the Radar hub's brief, incidents, alerts and map counts (`GOUI_RADAR_URL`, default `http://127.0.0.1:8788`, and `GOUI_RADAR_TOKEN`); the hub itself is `goui radar serve` (`cmd/goui/radar.go`, not yet dispatched by `main.go`, see plan-radar.md) |
+| `GET /api/radar` | the Radar hub's brief, incidents, alerts and map counts (`GOUI_RADAR_URL`, default `http://127.0.0.1:8788`, and `GOUI_RADAR_TOKEN`); the hub itself is `goui radar serve` (`cmd/goui/radar.go`, see plan-radar.md) |
 
 `GET /` serves the page (`internal/portal/page.html`); it hides the tabs whose
 endpoints are not mounted, so the same page works in both places.

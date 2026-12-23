@@ -153,6 +153,8 @@ AI / MCP:
                                devices, open, connect
   helper serve                 run INSIDE a remote session: shows the link billboard
                                and serves allowlisted read-only operations
+  radar serve [-addr 127.0.0.1:8788] [-dir <folder>] [-token <token>]
+                    the Radar hub: one writer of the Radar folder, its JSON API and dashboard
   dashboard [-addr localhost:8787]  web page of host/helper performance and logs,
                                read from the run records both sides write; start it
                                any time, on either machine
@@ -303,6 +305,8 @@ func run() error {
 		return cmdRemote(rest)
 	case "disk":
 		return cmdDisk(rest)
+	case "radar":
+		return cmdRadar(rest)
 	case "dashboard":
 		return cmdDashboard(rest)
 	case "storageexplorer":

@@ -25,8 +25,6 @@ notes say so.
 | R5 dashboard | implemented as its own page served by `goui radar serve`; tabs Today, Flow map (with time bar, compare, groups lens), Timeline, Reports, Review, Columns, Brief, Alerts, Warnings. Not built: Explorer, History, the commitment edit form, the pipeline-tree panel | `cmd/goui/radar.go`, `radar.html`, `radar.js` |
 | R6 MCP tools | `radar_find`, `radar_lineage`, `radar_eta`, `radar_why`, `radar_today`, `radar_impact`, `radar_ack`, `radar_note`, `radar_resolve`, `radar_brief`, `radar_alerts`, `radar_propose`; skills `radar-triage`, `radar-discover` | `internal/mcp/radar.go`, `.claude/skills/` |
 
-> **Wiring gap:** `cmdRadar` (`cmd/goui/radar.go`) is not registered in `main()` of `cmd/goui/main.go`, so `goui radar serve` prints `unknown command "radar"`. Likewise `goui remote dbx`, `blob`, `radar` and `fix` (code in `cmd/goui/remote_shell.go`) print `unknown remote subcommand`; only the MCP tools `goui_remote_dbx` and `goui_remote_blob` and the `adf` and `recipe` commands work. Where this plan says a CLI command exists, read it as "code written, not yet dispatched".
-
 The host side runs as one hub (`goui radar serve`, default `127.0.0.1:8788`, token
 printed at start, header `X-Radar-Token`). The folder is `%LOCALAPPDATA%\goui\radar`
 or `-dir`; the MCP tools and the portal read it with `GOUI_RADAR_DIR` (MCP) and
