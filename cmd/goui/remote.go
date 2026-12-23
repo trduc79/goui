@@ -769,7 +769,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|paste|update> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -781,7 +781,7 @@ func cmdRemote(args []string) error {
 	if sub == "probe-input" {
 		return cmdRemoteProbeInput(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
+	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "dbx" || sub == "blob" || sub == "radar" || sub == "fix" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {
