@@ -11,7 +11,7 @@
         "message": ["(?i)lease"]
       },
       "extract": ["(?i)(?P<blob>https?://[^\\s\"'<>]+)", "(?i)execution\\s*(?:id)?\\s*[:=]?\\s*(?P<execution_id>\\d{3,})"],
-      "followups": ["blob.show", "blob.leased"],
+      "followups": ["blob.show", "blob.leased", "adf.ssis-outputs"],
       "runbook": "docs/runbooks/lease.md"
     },
     {
@@ -86,7 +86,7 @@
         "activity_types": ["ExecuteSSISPackage"]
       },
       "extract": ["(?i)execution\\s*(?:id)?\\s*[:=]?\\s*(?P<execution_id>\\d{3,})"],
-      "followups": ["ssis.errors"],
+      "followups": ["ssis.errors", "adf.ssis-outputs"],
       "runbook": "docs/runbooks/ssis.md"
     },
     {

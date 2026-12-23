@@ -58,6 +58,12 @@ func TestSSISRecipes(t *testing.T) {
 	if strings.Join(got.Params, ",") != "12345" {
 		t.Errorf("ssis.errors params = %v", got.Params)
 	}
+	if _, err := s.Recipe(context.Background(), recipeArg(t, "ssis.status", "host=rpt", "12345")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Query, "catalog.executions") || !strings.Contains(got.Query, "execution_id = @p1") || strings.Join(got.Params, ",") != "12345" {
+		t.Errorf("ssis.status query/params = %q %v", got.Query, got.Params)
+	}
 
 	s.now = func() time.Time { return time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC) }
 	got = sqlInput{}
@@ -75,6 +81,9 @@ func TestSSISRecipes(t *testing.T) {
 
 	if _, err := s.Recipe(context.Background(), recipeArg(t, "ssis.errors", "host=rpt", "12; DROP")); err == nil {
 		t.Error("a non-numeric execution id was accepted")
+	}
+	if _, err := s.Recipe(context.Background(), recipeArg(t, "ssis.status", "host=rpt", "12; DROP")); err == nil {
+		t.Error("a non-numeric status id was accepted")
 	}
 }
 

@@ -59,7 +59,11 @@ func TestFsProbeAndRun(t *testing.T) {
 		t.Errorf("first = %+v (time is before the write time)", obs[0])
 	}
 	// Only the file with the marker is complete.
-	if obs[0].Complete || !obs[1].Complete {
+	complete := make(map[string]bool, len(obs))
+	for _, o := range obs {
+		complete[o.Key] = o.Complete
+	}
+	if complete["orders/orders_20261220_1.csv"] || !complete["orders/orders_20261220_2.csv"] {
 		t.Errorf("completeness: %+v", obs)
 	}
 
@@ -68,8 +72,8 @@ func TestFsProbeAndRun(t *testing.T) {
 	if _, err := RunProbes(context.Background(), pf, "blob:lake/raw/orders/", Targets{}, map[string]Prober{"fs": fake}, ""); err == nil || fake.calls != 0 {
 		t.Errorf("not refused: %v, calls %d", err, fake.calls)
 	}
-	// A kind with no prober on this helper is skipped, not failed.
-	if _, err := RunProbes(context.Background(), pf, "blob:lake/raw/orders/", targets, map[string]Prober{}, ""); err != nil {
-		t.Errorf("missing prober = %v", err)
+	// A configured kind with no prober cannot quietly produce no evidence.
+	if _, err := RunProbes(context.Background(), pf, "blob:lake/raw/orders/", targets, map[string]Prober{}, ""); err == nil {
+		t.Error("missing prober was ignored")
 	}
 }

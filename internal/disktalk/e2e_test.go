@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -129,6 +130,7 @@ func TestEndToEndOverAHealthyFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(tr.Chunks) < 3 {
 		t.Fatalf("only %d chunks", len(tr.Chunks))
 	}
@@ -149,6 +151,59 @@ func TestEndToEndOverAHealthyFolder(t *testing.T) {
 		if !strings.Contains(joined, ev) {
 			t.Errorf("audit lacks %s: %s", ev, joined)
 		}
+	}
+}
+
+func TestRadarDiskAckWaitsForHubAndSurvivesCollectorRestart(t *testing.T) {
+	e := newE2E(t, OSFS{}, nil)
+	e.c.Close()
+	var permitted atomic.Bool
+	ingest := func(source, path string) (int64, error) {
+		if source != e.ns {
+			return 0, fmt.Errorf("wrong source %q", source)
+		}
+		if !permitted.Load() {
+			return 0, fmt.Errorf("hub unavailable")
+		}
+		if _, err := os.Stat(path); err != nil {
+			return 0, err
+		}
+		return 7, nil
+	}
+	open := func() {
+		t.Helper()
+		c, err := NewCollector(CollectorConfig{Dir: e.share, RecvDir: e.recv, Keys: e.keys,
+			AckEvery: 20 * time.Millisecond, MinFree: -1, RadarIngest: ingest,
+			Free: func(string) (int64, error) { return 1 << 40, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.c = c
+		c.Start(15 * time.Millisecond)
+	}
+	open()
+	e.h.Start()
+	if _, err := e.h.Export(Source{Job: 71, Family: "radar", Verb: e.ns, Format: FmtText,
+		Text: `{"seq":7,"kind":"run"}`, Name: "radar-batch"}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitDone(71, 15*time.Second)
+	if got := e.h.RadarAck(e.ns); got != 0 {
+		t.Fatalf("disk completion acknowledged unprocessed Radar events: %d", got)
+	}
+	permitted.Store(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for e.h.RadarAck(e.ns) != 7 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := e.h.RadarAck(e.ns); got != 7 {
+		t.Fatalf("missing Radar acknowledgement: %d", got)
+	}
+	e.c.Close()
+	open()
+	e.c.Scan()
+	if got := e.c.radar[e.ns][e.ns]; got != 7 {
+		t.Fatalf("collector did not restore applied cursor: %d", got)
 	}
 }
 

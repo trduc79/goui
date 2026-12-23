@@ -241,15 +241,29 @@ func TestRecipePipelineActivities(t *testing.T) {
 		"datafactory pipeline show": `{"name":"load_sales","activities":[
 		 {"name":"lookup","type":"Lookup","dependsOn":[],"typeProperties":{"dataset":{"referenceName":"ds_cfg","type":"DatasetReference"}}},
 		 {"name":"copy","type":"Copy","dependsOn":[{"activity":"lookup","dependencyConditions":["Succeeded"]}],
-		  "inputs":[{"referenceName":"ds_src"}],"outputs":[{"referenceName":"ds_dst"}]}]}`,
+		  "inputs":[{"referenceName":"ds_src"}],"outputs":[{"referenceName":"ds_dst"}]},
+		 {"name":"run_package","type":"ExecuteSSISPackage","typeProperties":{"packageLocation":{"type":"SSISDB","packagePath":"Ops/Load/Orders.dtsx"}}}]}`,
 	})
 	out, err := s.Recipe(context.Background(), recipeArg(t, "adf.pipeline", "load_sales"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rr := rows(t, out)
-	if len(rr) != 2 || fmt.Sprint(rr[0]) != "[lookup Lookup  ds_cfg]" || fmt.Sprint(rr[1]) != "[copy Copy lookup ds_src,ds_dst]" {
+	if len(rr) != 3 || fmt.Sprint(rr[0]) != "[lookup Lookup  ds_cfg ]" || fmt.Sprint(rr[1]) != "[copy Copy lookup ds_src,ds_dst ]" ||
+		fmt.Sprint(rr[2]) != "[run_package ExecuteSSISPackage   Ops/Load/Orders.dtsx]" {
 		t.Errorf("rows = %v", rr)
+	}
+	s, _ = recipeSvc(t, map[string]string{
+		"datafactory pipeline show": `{"activities":[{"name":"flat","type":"ExecuteSSISPackage",
+			"packageLocation":{"packagePath":"Ops/Load/Flat.dtsx"}}]}`,
+	})
+	out, err = s.Recipe(context.Background(), recipeArg(t, "adf.pipeline", "load_sales"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rr = rows(t, out)
+	if len(rr) != 1 || rr[0][4] != "Ops/Load/Flat.dtsx" {
+		t.Fatalf("flattened ADF SSIS package path was missed: %v", rr)
 	}
 }
 

@@ -26,11 +26,14 @@
   .issues .mark.bad { background:var(--bad); }
   svg .box { fill:var(--card); stroke:var(--line); }
   svg .arrow { stroke:var(--muted); fill:none; color:var(--muted); }
+  svg .arrow.new { stroke:var(--ok); color:var(--ok); stroke-width:2; }
+  svg .arrow.gone { stroke:var(--bad); color:var(--bad); stroke-dasharray:4 3; opacity:.7; }
   svg text { fill:var(--fg); font-size:12px; font-family:inherit; }
   svg .lbl { fill:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
   svg .n.new rect { stroke:var(--ok); stroke-width:2; }
   svg .n.gone { opacity:.45; }
   svg .n.gone text { text-decoration:line-through; }
+  #mapOut { overflow-x:auto; }
   .card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--muted); border-radius:8px; padding:10px 14px; margin-bottom:10px; }
   .card.open, .card.acknowledged { border-left-color:var(--warn); }
   .card.resolved { border-left-color:var(--ok); }
@@ -91,6 +94,12 @@
 
   <section id="timeline" hidden>
     <div class="toolbar">
+      <input id="historyNode" placeholder="node or dataset (optional)" aria-label="Filter history by node or dataset" size="40">
+      <input id="historyAt" type="datetime-local" aria-label="History as known at">
+      <button id="historyGo">Show history</button>
+    </div>
+    <div id="historyOut"></div>
+    <div class="toolbar">
       <input id="etaTarget" placeholder="target node" size="40">
       <input id="etaDue" placeholder="due (RFC3339, optional)" size="24">
       <button id="etaGo">ETA</button>
@@ -103,6 +112,14 @@
       <thead><tr><th>id</th><th>dataset</th><th>every</th><th>by</th><th>tier</th></tr></thead>
       <tbody></tbody>
     </table>
+    <h3>Edit commitments</h3>
+    <label for="commitJSON">Reviewed commitments JSON</label>
+    <textarea id="commitJSON" rows="12" spellcheck="false" style="width:100%"></textarea>
+    <div class="toolbar">
+      <label for="commitReason">Reason for change</label>
+      <input id="commitReason" placeholder="required for audit" size="40">
+      <button id="commitSave">Save reviewed commitments</button>
+    </div>
   </section>
 
   <section id="review" hidden>

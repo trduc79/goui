@@ -20,6 +20,7 @@ import (
 
 	"goui/internal/notify"
 	"goui/internal/radar"
+	"goui/internal/rdpbridge"
 	"goui/internal/shellx"
 )
 
@@ -32,15 +33,33 @@ var radarJS []byte
 // cmdRadar: the Radar hub. `serve` runs the one-writer JSON API the dashboard,
 // the CLI and the MCP tools use.
 func cmdRadar(args []string) error {
-	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: goui radar serve [-addr 127.0.0.1:8788] [-dir <folder>] [-token <token>]")
+	if len(args) == 0 {
+		return errors.New("usage: goui radar serve|find|eta|map|config|incident ...")
+	}
+	if args[0] != "serve" {
+		return cmdRadarClient(args)
 	}
 	fs := flag.NewFlagSet("radar serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8788", "listen address (localhost only)")
 	dir := fs.String("dir", "", "the Radar folder (default: %LOCALAPPDATA%\\goui\\radar)")
 	token := fs.String("token", "", "API token (default: random, printed at start)")
+	diskDir := fs.String("disk-dir", "", "receive sealed Radar events from this redirected drive (exclusive collector; requires GOUI_LINK_KEY)")
+	diskRecv := fs.String("disk-recv", "", "collector receive journal (default: host disk receive folder)")
+	evaluate := fs.Bool("evaluate", false, "evaluate local Radar commitments every minute without remote reads or notifications")
+	zone := fs.String("zone", "", "IANA business time zone for -evaluate (required when enabled)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	var loc *time.Location
+	if *evaluate {
+		if *zone == "" {
+			return errors.New("radar: -evaluate requires -zone <business IANA time zone>")
+		}
+		var err error
+		loc, err = time.LoadLocation(*zone)
+		if err != nil {
+			return fmt.Errorf("radar: business time zone: %w", err)
+		}
 	}
 	if *dir == "" {
 		base, err := os.UserCacheDir()
@@ -71,6 +90,44 @@ func cmdRadar(args []string) error {
 	}
 	api.SetNotifier(notify.Toast{})
 	defer api.Close()
+	if *diskDir != "" {
+		key, err := linkKey()
+		if err != nil {
+			return err
+		}
+		collector, err := startRadarCollector(key, *diskDir, *diskRecv, api)
+		if err != nil {
+			return err
+		}
+		defer collector.Close()
+	}
+	if *evaluate {
+		done := make(chan struct{})
+		stopped := make(chan struct{})
+		defer func() {
+			close(done)
+			<-stopped
+		}()
+		go func() {
+			defer close(stopped)
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			run := func(at time.Time) {
+				if _, err := api.EvaluateCommitments(at, loc); err != nil {
+					fmt.Fprintln(os.Stderr, "radar: evaluating commitments:", err)
+				}
+			}
+			run(time.Now())
+			for {
+				select {
+				case <-done:
+					return
+				case at := <-tick.C:
+					run(at)
+				}
+			}
+		}()
+	}
 	srv := &http.Server{Addr: *addr, Handler: radarMux(api, *token),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute}
@@ -103,6 +160,29 @@ func runRadarWatch(ctx context.Context, s *shellx.Service, radarJSON, eventsPath
 		return err
 	}
 	defer rw.Close()
+	s.SetRadarProbeTest(rw)
+	defer s.SetRadarProbeTest(nil)
+	if diskHelper != nil {
+		sender := &radarDiskSender{helper: diskHelper, watch: rw}
+		sendCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for {
+				if err := sender.Step(); err != nil {
+					rdpbridge.Logf("radar disk: %s", shellx.Redact(err.Error()))
+				}
+				select {
+				case <-sendCtx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	return rw.Loop(ctx, tick, control)
 }
 

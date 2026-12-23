@@ -47,7 +47,22 @@ type FsProbe struct{}
 // reports the modification time and size of each. Marker completeness checks
 // for the marker file next to the object.
 func (FsProbe) Probe(ctx context.Context, p Probe, t Target, period string) ([]Observation, error) {
+	if p.Prefix != "" && !filepath.IsLocal(filepath.FromSlash(p.Prefix)) {
+		return nil, fmt.Errorf("%s: prefix must stay within its target", p.ID)
+	}
 	dir := filepath.Join(t.Root, filepath.FromSlash(strings.Trim(p.Prefix, "/")))
+	root, err := filepath.EvalSymlinks(t.Root)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+		return nil, fmt.Errorf("%s: prefix resolves outside its target", p.ID)
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -62,7 +77,7 @@ func (FsProbe) Probe(ctx context.Context, p Probe, t Target, period string) ([]O
 		}
 		info, err := e.Info()
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("%s: reading file attributes: %w", p.ID, err)
 		}
 		obs := Observation{
 			Key:  filepath.ToSlash(filepath.Join(strings.Trim(p.Prefix, "/"), e.Name())),
@@ -71,10 +86,22 @@ func (FsProbe) Probe(ctx context.Context, p Probe, t Target, period string) ([]O
 			Prec: 's',
 			Size: info.Size(),
 		}
+		if p.Complete.Stable != "" {
+			stable, err := time.ParseDuration(p.Complete.Stable)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid stable duration: %w", p.ID, err)
+			}
+			if time.Since(info.ModTime()) < stable {
+				out = append(out, obs)
+				continue
+			}
+		}
 		if p.Complete.Marker != "" {
 			marker := filepath.Join(dir, strings.ReplaceAll(p.Complete.Marker, "{name}", e.Name()))
 			if _, err := os.Stat(marker); err == nil {
 				obs.Complete = true
+			} else if !os.IsNotExist(err) {
+				return nil, fmt.Errorf("%s: reading completeness marker: %w", p.ID, err)
 			}
 		} else {
 			obs.Complete = true // a file with no completeness rule is taken as it is
@@ -101,7 +128,7 @@ func RunProbes(ctx context.Context, pf *ProbeFile, ds string, targets Targets, p
 		}
 		pr, ok := probers[p.Kind]
 		if !ok {
-			continue // no prober for this kind on this helper
+			return nil, fmt.Errorf("%s: no prober for kind %q on this helper", p.ID, p.Kind)
 		}
 		obs, err := pr.Probe(ctx, p, t, period)
 		if err != nil {

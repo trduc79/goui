@@ -10,6 +10,9 @@ func TestRadarControlRecipe(t *testing.T) {
 	if _, err := s.Recipe(context.Background(), recipeArg(t, "radar.control", "pause")); err == nil {
 		t.Error("a control without a running watch was accepted")
 	}
+	if _, err := s.Recipe(context.Background(), recipeArg(t, "radar.probe-test", "orders")); err == nil {
+		t.Error("a probe test without a running watch was accepted")
+	}
 	ch := make(chan RadarControl, 2)
 	s.SetRadarControl(ch)
 	for op, want := range map[string]RadarControl{"pause": RadarPause, "resume": RadarResume, "now": RadarNow} {

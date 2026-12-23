@@ -2,7 +2,9 @@ package radar
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,7 @@ type API struct {
 	token    string
 	mu       sync.Mutex
 	inc      *Incidents
+	ingest   *EventIngest
 	notifier notify.Notifier
 }
 
@@ -50,7 +53,12 @@ func NewAPI(dir, token string) (*API, error) {
 		st.Close()
 		return nil, err
 	}
-	return &API{store: st, token: token, inc: inc}, nil
+	ingest, err := LoadEventIngest(st)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	return &API{store: st, token: token, inc: inc, ingest: ingest}, nil
 }
 
 // Close releases the folder.
@@ -70,11 +78,13 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/radar/map/lineage", a.mapLineage)
 	mux.HandleFunc("GET /api/radar/map/columns", a.mapColumns)
 	mux.HandleFunc("GET /api/radar/eta", a.mapETA)
+	mux.HandleFunc("GET /api/radar/history", a.history)
 	mux.HandleFunc("GET /api/radar/brief", a.brief)
 	mux.HandleFunc("GET /api/radar/alerts", a.listAlerts)
 	mux.HandleFunc("GET /api/radar/warnings", a.listWarnings)
 	mux.HandleFunc("POST /api/radar/map/ingest", a.ingestMap)
 	mux.HandleFunc("POST /api/radar/triage", a.triage)
+	mux.HandleFunc("POST /api/radar/events", a.ingestEvents)
 	mux.HandleFunc("GET /api/radar/config/{name}", a.getConfig)
 	mux.HandleFunc("POST /api/radar/config/{name}", a.putConfig)
 	mux.HandleFunc("GET /api/radar/suggestions", a.listSuggestions)
@@ -107,7 +117,14 @@ func fail(w http.ResponseWriter, code int, format string, args ...any) {
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": a.store.Dir(), "at": time.Now().UTC().Format(time.RFC3339)})
+	a.mu.Lock()
+	heartbeats := make(map[string]time.Time, len(a.ingest.heartbeats))
+	for source, at := range a.ingest.heartbeats {
+		heartbeats[source] = at
+	}
+	a.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": a.store.Dir(),
+		"at": time.Now().UTC().Format(time.RFC3339), "heartbeats": heartbeats})
 }
 
 func (a *API) listIncidents(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +258,22 @@ func (a *API) getConfig(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	tag, err := configETag(v)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	w.Header().Set("ETag", tag)
 	writeJSON(w, http.StatusOK, v)
+}
+
+func configETag(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return `"` + hex.EncodeToString(sum[:]) + `"`, nil
 }
 
 // putConfig is POST /config/{name} with {"value":..., "reason":"...", "who":"..."}.
@@ -280,7 +312,22 @@ func (a *API) putConfig(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	old := configTargets()[r.PathValue("name")]()
 	if err := LoadConfig(path, old); err != nil {
+		if r.Header.Get("If-Match") != "" {
+			fail(w, http.StatusConflict, "cannot compare a newer configuration: %v", err)
+			return
+		}
 		old = map[string]string{"unreadable": err.Error()}
+	}
+	if expected := r.Header.Get("If-Match"); expected != "" {
+		current, err := configETag(old)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "%v", err)
+			return
+		}
+		if expected != current {
+			fail(w, http.StatusPreconditionFailed, "configuration changed; reload before saving")
+			return
+		}
 	}
 	if err := SaveConfig(path, v); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)

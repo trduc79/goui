@@ -31,6 +31,9 @@ type CollectorConfig struct {
 	Metrics     func(Metrics) // the dashboard's view, if it is listening
 	Now         func() time.Time
 	Free        func(dir string) (int64, error)
+	// RadarIngest applies a verified Radar transfer. Its returned sequence is
+	// acknowledged separately from the transfer's byte-level disk ACK.
+	RadarIngest func(source, path string) (int64, error)
 }
 
 func (c *CollectorConfig) fill() {
@@ -86,20 +89,22 @@ type Manifest struct {
 
 // Recv is the host's journal of one transfer (recv\<xid>\state.json).
 type Recv struct {
-	XID      string      `json:"xid"`
-	NS       string      `json:"ns"`
-	Upto     int         `json:"upto"` // chunks 0..upto are in part.gz
-	Have     []int       `json:"have,omitempty"`
-	Bad      []int       `json:"bad,omitempty"`
-	Man      *Manifest   `json:"man,omitempty"`
-	Done     bool        `json:"done"`
-	Output   string      `json:"output,omitempty"`
-	First    time.Time   `json:"first"`
-	Updated  time.Time   `json:"updated"`
-	DoneAt   time.Time   `json:"done_at,omitempty"`
-	Bytes    int64       `json:"bytes"`
-	BadCount map[int]int `json:"bad_count,omitempty"`
-	Err      string      `json:"err,omitempty"`
+	XID          string      `json:"xid"`
+	NS           string      `json:"ns"`
+	Upto         int         `json:"upto"` // chunks 0..upto are in part.gz
+	Have         []int       `json:"have,omitempty"`
+	Bad          []int       `json:"bad,omitempty"`
+	Man          *Manifest   `json:"man,omitempty"`
+	Done         bool        `json:"done"`
+	Output       string      `json:"output,omitempty"`
+	First        time.Time   `json:"first"`
+	Updated      time.Time   `json:"updated"`
+	DoneAt       time.Time   `json:"done_at,omitempty"`
+	Bytes        int64       `json:"bytes"`
+	BadCount     map[int]int `json:"bad_count,omitempty"`
+	Err          string      `json:"err,omitempty"`
+	RadarApplied bool        `json:"radar_applied,omitempty"`
+	RadarUpto    int64       `json:"radar_upto,omitempty"`
 }
 
 // Collector is the host side: it reads the sealed chunks that arrive in the shared
@@ -112,8 +117,9 @@ type Collector struct {
 	seen    map[string]fileSeen
 	dirty   map[string]bool // namespaces whose ack must be rewritten
 	lastAck map[string]time.Time
-	probes  []time.Duration // end-to-end delays of probes (the last few)
-	kick    chan struct{}   // a change in the shared folder: scan now
+	radar   map[string]map[string]int64 // namespace -> source -> applied sequence
+	probes  []time.Duration             // end-to-end delays of probes (the last few)
+	kick    chan struct{}               // a change in the shared folder: scan now
 	stop    chan struct{}
 	wg      sync.WaitGroup
 }
@@ -133,7 +139,8 @@ func NewCollector(cfg CollectorConfig) (*Collector, error) {
 		return nil, err
 	}
 	c := &Collector{cfg: cfg, recv: map[string]*Recv{}, seen: map[string]fileSeen{}, dirty: map[string]bool{}, lastAck: map[string]time.Time{},
-		kick: make(chan struct{}, 1), stop: make(chan struct{})}
+		radar: map[string]map[string]int64{},
+		kick:  make(chan struct{}, 1), stop: make(chan struct{})}
 	ents, _ := os.ReadDir(cfg.RecvDir)
 	for _, e := range ents {
 		if !e.IsDir() {
@@ -147,6 +154,9 @@ func NewCollector(cfg CollectorConfig) (*Collector, error) {
 		if json.Unmarshal(b, &r) == nil && r.XID != "" {
 			c.recv[r.XID] = &r
 			c.dirty[r.NS] = true
+			if r.RadarApplied && r.Man != nil && r.Man.Src == "radar" {
+				c.recordRadarAck(r.NS, r.Man.Verb, r.RadarUpto)
+			}
 		}
 	}
 	return c, nil
@@ -154,14 +164,32 @@ func NewCollector(cfg CollectorConfig) (*Collector, error) {
 
 func (c *Collector) xdir(xid string) string { return filepath.Join(c.cfg.RecvDir, xid) }
 
-func (c *Collector) saveRecv(r *Recv) {
+func (c *Collector) saveRecv(r *Recv) error {
 	r.Updated = c.cfg.Now()
-	_ = os.MkdirAll(c.xdir(r.XID), 0o700)
-	b, _ := json.Marshal(r)
-	tmp := filepath.Join(c.xdir(r.XID), "state.tmp")
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, filepath.Join(c.xdir(r.XID), "state.json"))
+	if err := os.MkdirAll(c.xdir(r.XID), 0o700); err != nil {
+		return err
 	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(c.xdir(r.XID), "state.tmp")
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(c.xdir(r.XID), "state.json"))
 }
 
 // Start scans every interval in the background, and at once when the shared
@@ -217,8 +245,59 @@ func (c *Collector) Scan() {
 		}
 		c.scanNS(ns.Name())
 	}
+	c.ingestRadar()
 	c.expire()
 	c.reportMetrics(err == nil)
+}
+
+func (c *Collector) recordRadarAck(ns, source string, upto int64) {
+	if c.radar[ns] == nil {
+		c.radar[ns] = map[string]int64{}
+	}
+	if upto > c.radar[ns][source] {
+		c.radar[ns][source] = upto
+		c.dirty[ns] = true
+	}
+}
+
+func (c *Collector) ingestRadar() {
+	if c.cfg.RadarIngest == nil {
+		return
+	}
+	c.mu.Lock()
+	var pending []*Recv
+	for _, r := range c.recv {
+		if r.Done && !r.RadarApplied && r.Man != nil && r.Man.Src == "radar" {
+			cp := *r
+			pending = append(pending, &cp)
+		}
+	}
+	c.mu.Unlock()
+	sort.Slice(pending, func(i, j int) bool { return pending[i].First.Before(pending[j].First) })
+	for _, r := range pending {
+		if r.Man.Verb != r.NS {
+			c.cfg.Audit("radar.ingest_failed", map[string]any{"xid": r.XID, "err": "source does not match namespace"})
+			continue
+		}
+		upto, err := c.cfg.RadarIngest(r.Man.Verb, r.Output)
+		if err != nil {
+			c.cfg.Audit("radar.ingest_failed", map[string]any{"xid": r.XID, "err": err.Error()})
+			continue
+		}
+		c.mu.Lock()
+		if current := c.recv[r.XID]; current != nil && !current.RadarApplied {
+			current.RadarApplied, current.RadarUpto = true, upto
+			if err := c.saveRecv(current); err != nil {
+				current.RadarApplied, current.RadarUpto = false, 0
+				c.cfg.Audit("radar.ingest_failed", map[string]any{"xid": r.XID, "err": err.Error()})
+				c.mu.Unlock()
+				continue
+			}
+			c.recordRadarAck(current.NS, r.Man.Verb, upto)
+		}
+		c.mu.Unlock()
+		c.maybeAck(r.NS, true)
+	}
 }
 
 // reportMetrics hands the receive state to the dashboard, if one is listening.
@@ -576,7 +655,7 @@ func (c *Collector) maybeAck(ns string, force bool) {
 		return
 	}
 	free, _ := c.cfg.Free(c.cfg.RecvDir)
-	a := ackFile{V: 1, Epoch: c.cfg.Epoch, T: now.UTC().Format(time.RFC3339), Free: free, X: map[string]ackXfer{}}
+	a := ackFile{V: 1, Epoch: c.cfg.Epoch, T: now.UTC().Format(time.RFC3339), Free: free, X: map[string]ackXfer{}, Radar: c.radar[ns]}
 	for xs, r := range c.recv {
 		if r.NS != ns {
 			continue
@@ -607,7 +686,7 @@ func (c *Collector) expire() {
 	defer c.mu.Unlock()
 	now := c.cfg.Now()
 	for xs, r := range c.recv {
-		if r.Done && now.Sub(r.DoneAt) > c.cfg.Keep {
+		if r.Done && now.Sub(r.DoneAt) > c.cfg.Keep && (r.Man == nil || r.Man.Src != "radar" || r.RadarApplied) {
 			_ = os.RemoveAll(c.xdir(xs))
 			delete(c.recv, xs)
 			c.cfg.Audit("recv.delete", map[string]any{"xid": xs, "why": "retention"})
