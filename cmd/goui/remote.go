@@ -188,6 +188,7 @@ func helperExecutor() *rdpbridge.Executor {
 		}
 		return appsnap.Compact(snap, max)
 	})
+	register("probe-focus", rdpbridge.ExecProbeFocus, probeFocusOp)
 	register("restart", rdpbridge.ExecRestart, func(ctx context.Context, arg string) ([]byte, error) {
 		// Exit once the reply has had time to reach the host.
 		if err := restartHelper(2 * time.Second); err != nil {
@@ -721,6 +722,9 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 				// and focus is retaken once the task is done.
 				continue
 			}
+			if focusHeld() {
+				continue // probe 7b keeps the code red for a while (probe-focus)
+			}
 			if time.Since(lastRetake) < every {
 				continue // the code is red already; retaking is tried every `every`
 			}
@@ -1087,9 +1091,13 @@ func checkHelperOffers(sess *rdpbridge.HostSession, op uint8) error {
 
 var errShellNotOffered = errors.New("the helper does not serve shell commands: start it with -shell az (or az,ps; see docs/shell.md); an older goui build on the remote also answers this way")
 
-// findSession returns hwnd when given, otherwise the first visible remote
+// findSession finds the session window every command connects through; the
+// tests swap it (nolive_test.go) so that none of them reaches a real session.
+var findSession = findSessionWindow
+
+// findSessionWindow returns hwnd when given, otherwise the first visible remote
 // desktop session.
-func findSession(hwnd uintptr) (uintptr, error) {
+func findSessionWindow(hwnd uintptr) (uintptr, error) {
 	if hwnd != 0 {
 		return hwnd, nil
 	}

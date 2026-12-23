@@ -28,13 +28,21 @@ const (
 	// the echo, mean the client takes the user's keys while it believes it has
 	// focus.
 	ProbeLocalCapture ProbeRow = "12"
+	// ProbePostedClick (7b, plan 13.3): the helper makes its code red on
+	// purpose (probe-focus), and the host posts one click on it, wrapped in
+	// the technique, while the session stays behind. Black within 2 s: a
+	// posted click gives the billboard focus. It needs a session, so the link
+	// key, and is run only when asked for by name.
+	ProbePostedClick ProbeRow = "7b"
 )
 
 // ProbeRows are every decoy row, in the order they run: the two with the
-// decoy in front first, so it is brought forward once.
+// decoy in front first, so it is brought forward once. 7b is not among them:
+// it needs the link key.
 var ProbeRows = []ProbeRow{ProbeModifierBleed, ProbeLocalCapture, ProbeRemoteInterleave}
 
-// ParseProbeRows reads a comma list such as "10,12" ("all" or empty: every row).
+// ParseProbeRows reads a comma list such as "10,12" ("all" or empty: rows 10,
+// 12 and 11; 7b only by name, last).
 func ParseProbeRows(s string) ([]ProbeRow, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || s == "all" {
@@ -44,14 +52,14 @@ func ParseProbeRows(s string) ([]ProbeRow, error) {
 	for _, part := range strings.Split(s, ",") {
 		r := ProbeRow(strings.TrimPrefix(strings.TrimSpace(part), "#"))
 		switch r {
-		case ProbeModifierBleed, ProbeRemoteInterleave, ProbeLocalCapture:
+		case ProbeModifierBleed, ProbeRemoteInterleave, ProbeLocalCapture, ProbePostedClick:
 			seen[r] = true
 		default:
-			return nil, fmt.Errorf("unknown probe row %q: use 10, 11 or 12", part)
+			return nil, fmt.Errorf("unknown probe row %q: use 10, 11, 12 or 7b", part)
 		}
 	}
 	var out []ProbeRow
-	for _, r := range ProbeRows {
+	for _, r := range append(append([]ProbeRow(nil), ProbeRows...), ProbePostedClick) {
 		if seen[r] {
 			out = append(out, r)
 		}
@@ -67,6 +75,10 @@ const (
 	ProbePositive     ProbeVerdict = "positive"     // they mixed: the plan's "Then" column applies
 	ProbeInconclusive ProbeVerdict = "inconclusive" // the probe line itself did not come back whole
 	ProbeSkipped      ProbeVerdict = "skipped"      // the row did not run (see Detail)
+	// 7b answers a different question (can a posted click give focus?), so it
+	// has its own two verdicts.
+	ProbeWorks ProbeVerdict = "works" // 7b: the posted click turned the code black
+	ProbeFails ProbeVerdict = "fails" // 7b: it did not, or it brought the session forward
 )
 
 // ProbeOutcome is one row's result.

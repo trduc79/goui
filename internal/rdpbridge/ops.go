@@ -64,6 +64,12 @@ const (
 	// session where PowerShell is missing or blocked. Argument: JSON shellreq.CmdReq.
 	// High risk: only with -shell cmd.
 	ExecCmd uint8 = 0x2E
+	// ExecProbeFocus is probe 7b's helper side (plan 13.3): it holds the
+	// billboard's focus retake back for the seconds in its argument (at most
+	// 15) and gives focus to a small goui window that closes itself then, so
+	// the code turns red while the host tries a posted click on it. It touches
+	// no other window.
+	ExecProbeFocus uint8 = 0x2F
 )
 
 // ExecName names an exec operation for logs and the audit log: the name the

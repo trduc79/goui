@@ -21,7 +21,7 @@ import (
 // seconds, so it warns and counts down first.
 func cmdRemoteProbeInput(args []string) error {
 	fs := newFlagSet("remote probe-input")
-	rowsFlag := fs.String("rows", "all", "rows to run: 10 (modifier bleed), 11 (remote interleave), 12 (local capture); a comma list or all")
+	rowsFlag := fs.String("rows", "all", "rows to run: 10 (modifier bleed), 11 (remote interleave), 12 (local capture), 7b (posted click on a red code; needs the link key); a comma list, or all for 10, 11 and 12")
 	techFlag := fs.String("techniques", "focus,attach,sendtimeout", "background techniques rows 10 and 12 measure (each that first delivers a clean probe line)")
 	hwnd := fs.Uint64("hwnd", 0, "remote desktop session window (default: first visible session)")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
@@ -35,7 +35,7 @@ func cmdRemoteProbeInput(args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return errors.New("usage: goui remote probe-input [-rows 10,11,12] [-techniques focus,attach,sendtimeout] [-hwnd N] [-json]")
+		return errors.New("usage: goui remote probe-input [-rows 10,11,12,7b] [-techniques focus,attach,sendtimeout] [-hwnd N] [-json]")
 	}
 	rows, err := rdpbridge.ParseProbeRows(*rowsFlag)
 	if err != nil {
@@ -89,7 +89,19 @@ func cmdRemoteProbeInput(args []string) error {
 		return ctx.Err()
 	case <-time.After(*countdown):
 	}
-	rep, err := rdpbridge.ProbeInput(ctx, session, input, params, rdpbridge.ProbeInputOptions{Rows: rows, Techniques: techs})
+	echoRows, clickRow := splitProbeRows(rows)
+	var rep rdpbridge.ProbeInputReport
+	if len(echoRows) > 0 {
+		rep, err = rdpbridge.ProbeInput(ctx, session, input, params, rdpbridge.ProbeInputOptions{Rows: echoRows, Techniques: techs})
+	}
+	if clickRow && err == nil {
+		out, cerr := probePostedClick(ctx, session, input, params, techs[0])
+		if cerr != nil {
+			err = cerr
+		} else {
+			rep.Outcomes = append(rep.Outcomes, out)
+		}
+	}
 	if *asJSON {
 		if perr := printJSON(rep); perr != nil {
 			return perr
@@ -98,6 +110,36 @@ func cmdRemoteProbeInput(args []string) error {
 		fmt.Print(probeReportText(rep))
 	}
 	return err
+}
+
+// splitProbeRows separates 7b, which needs a session, from the rows read from
+// the idle echo.
+func splitProbeRows(rows []rdpbridge.ProbeRow) (echoRows []rdpbridge.ProbeRow, clickRow bool) {
+	for _, r := range rows {
+		if r == rdpbridge.ProbePostedClick {
+			clickRow = true
+		} else {
+			echoRows = append(echoRows, r)
+		}
+	}
+	return echoRows, clickRow
+}
+
+// probePostedClick runs 7b: a background session with tech, then
+// rdpbridge.ProbeClickWhileRed, then the session's goodbye.
+func probePostedClick(ctx context.Context, session, input uintptr, params visualcode.Params, tech rdpbridge.InputTechnique) (rdpbridge.ProbeOutcome, error) {
+	key, err := linkKey()
+	if err != nil {
+		return rdpbridge.ProbeOutcome{}, fmt.Errorf("row 7b needs the link key: %w", err)
+	}
+	sess, err := rdpbridge.ConnectHost(ctx, session, input, key, params, rdpbridge.HostOptions{Input: rdpbridge.InputBackground, Technique: tech})
+	if err != nil {
+		return rdpbridge.ProbeOutcome{}, fmt.Errorf("row 7b: %w", err)
+	}
+	defer sess.Close()
+	out := rdpbridge.ProbeClickWhileRed(ctx, sess, session, input, params, tech)
+	rdpbridge.Logf("host: probe-input #%s with %s: %s (%s)", out.Row, out.Technique, out.Verdict, out.Detail)
+	return out, nil
 }
 
 // parseProbeTechniques reads the -techniques list. auto is a request, not a
@@ -135,6 +177,11 @@ func probeWarning(rows []rdpbridge.ProbeRow, stopKey string, countdown time.Dura
 	}
 	if session {
 		b.WriteString("The session comes to the front and \"decoy\" is typed into the helper's billboard. ")
+	}
+	for _, r := range rows {
+		if r == rdpbridge.ProbePostedClick {
+			b.WriteString("Row 7b connects to the helper, which turns its code red for up to 15 s (a small goui window takes focus in the session), and one click is posted on the code; nothing comes to the front here. ")
+		}
 	}
 	fmt.Fprintf(&b, "Keep your hands off the keyboard and mouse until your window comes back (about 10-20 s). Starting in %s; press %s five times to stop.", countdown, stopKey)
 	return b.String()
