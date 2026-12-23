@@ -1,0 +1,39 @@
+{
+  "runs": [
+    {
+      "pipelineName": "Load_To_MI",
+      "runId": "66666666-6666-4666-8666-666666666666",
+      "invokedBy": {"invokedByType": "PipelineActivity"},
+      "status": "Failed",
+      "runStart": "2026-12-19T22:54:47Z",
+      "runEnd": "2026-12-19T22:55:31Z"
+    },
+    {
+      "pipelineName": "Load_To_MI",
+      "runId": "77777777-7777-4777-8777-777777777777",
+      "invokedBy": {"invokedByType": "PipelineActivity"},
+      "status": "Succeeded",
+      "runStart": "2026-12-20T19:55:49Z",
+      "runEnd": "2026-12-20T19:57:00Z"
+    }
+  ],
+  "activities": {
+    "66666666-6666-4666-8666-666666666666": [
+      {
+        "activityName": "Delete_Snapshot",
+        "activityType": "SqlServerStoredProcedure",
+        "status": "Failed",
+        "activityRunStart": "2026-12-19T22:54:48Z",
+        "activityRunEnd": "2026-12-19T22:54:51Z",
+        "error": {"errorCode": "2015", "message": "The Self-hosted Integration Runtime is offline."}
+      },
+      {"activityName": "Log_Failure", "activityType": "DatabricksNotebook", "status": "Succeeded", "activityRunStart": "2026-12-19T22:54:52Z"}
+    ],
+    "77777777-7777-4777-8777-777777777777": [
+      {"activityName": "Delete_Snapshot", "activityType": "SqlServerStoredProcedure", "status": "Succeeded", "activityRunStart": "2026-12-20T19:55:51Z"},
+      {"activityName": "Copy_To_MI", "activityType": "Copy", "status": "Succeeded", "activityRunStart": "2026-12-20T19:55:57Z"},
+      {"activityName": "Update_Statistics", "activityType": "SqlServerStoredProcedure", "status": "Succeeded", "activityRunStart": "2026-12-20T19:56:08Z"},
+      {"activityName": "Log_Success", "activityType": "DatabricksNotebook", "status": "Succeeded", "activityRunStart": "2026-12-20T19:56:23Z"}
+    ]
+  }
+}
