@@ -33,7 +33,8 @@ for($k=0;$k -lt 3;$k++){
  $r['n']=[System.DBNull]::Value
  $t.Rows.Add($r)
 }
-$out=Read-GouiRows $t.CreateDataReader() 2
+$reader=$t.CreateDataReader()
+$out=Read-GouiRows ([ref]$reader) 2
 ConvertTo-Json -InputObject $out -Compress -Depth 4
 `
 	res, err := s.runPS(context.Background(), exe, script, nil, nil)
