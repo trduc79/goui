@@ -243,8 +243,7 @@ connection path up to a refused connection. Check with `goui remote sql "SELECT 
 ## Jobs: long calls and big results
 `az`, `sql`, `ps` and the recipes wait up to 15 seconds for the answer (`-wait N`, at most
 100; helper flag `-shell-wait`). A call that takes longer goes on in the background and
-the reply is just `job 7 is run on the helper`, so the screen link is not blocked and the
-billboard does not stay yellow:
+the reply is just `job 7 is run on the helper`, so the screen link is not blocked:
 
 ```
 goui remote adf runs since=30d               # slow: "job 7 is run"
@@ -377,8 +376,13 @@ does not serve shell commands: start it with -shell az"* before anything is type
   `powershell.exe`, az's Python and anything they started). Raise `-task-timeout`
   and the host's `-timeout` for slow calls. Background jobs that outlive the call
   come with the next phase.
-- One command runs at a time; the billboard code is yellow while it does, so the
-  host does not type into a busy helper.
+- The shell commands leave the billboard code black: they drive no window, so the
+  host may type the next line while one runs, and the helper can run up to
+  `-max-parallel` (default 2) of them at once. The hub still sends one command at a
+  time; sending two at once is the next step (plan-stealth-input.md, 13.9). A command
+  that counts as driving windows (app, Teams, plugin) turns the code yellow and runs
+  alone. A script that opens a program with
+  a window of its own turns the code red until the billboard takes focus back.
 - At most 8 MB of a command's output is read; an az or `-as table|json` result
   over that is an error ("narrow it with --query"), text is cut.
 - az errors are short and secret-free: "az is not logged in on the remote (run az

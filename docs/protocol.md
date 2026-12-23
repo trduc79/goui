@@ -6,7 +6,10 @@ backward compatible.
 ## 1. Physical
 - **helper -> host:** GVC optical code on the billboard (N=32, 12 px module,
   480 px, about 100 bytes per code). Colour of the code is status: **black**
-  focused and idle, **red** no focus, **amber/yellow** a task is running.
+  focused and idle, **red** no focus, **amber/yellow** a task that drives
+  windows is running (app, Teams, plugin; `rdpbridge.DrivesWindows`). Shell,
+  CLI and disk commands leave it black and may overlap, up to the helper's
+  `-max-parallel` (default 2); a task that drives windows runs alone.
   `-dwell` (default 150 ms) is the least time each code of a burst stays up.
 - **host -> helper:** base32 text lines typed with SendInput into the focused
   billboard. Typed in pieces of 24 chars; each piece is checked (code black

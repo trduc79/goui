@@ -124,6 +124,8 @@ func ExecName(op uint8) string {
 		return "ps-stream"
 	case ExecCmd:
 		return "cmd"
+	case ExecProbeFocus:
+		return "probe-focus"
 	}
 	return fmt.Sprintf("op 0x%02x", op)
 }

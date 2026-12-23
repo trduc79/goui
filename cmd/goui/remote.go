@@ -412,7 +412,9 @@ func cmdHelper(args []string) error {
 	var focusEvery, focusIdle, sessionTimeout, taskTimeout time.Duration
 	var stopKey string
 	fs.StringVar(&stopKey, "stop-key", "insert", "press this key five times quickly to stop the helper at once (a single key name, e.g. insert, esc, pause)")
-	fs.DurationVar(&taskTimeout, "task-timeout", 2*time.Minute, "longest one task may run; the billboard code is yellow while a task runs, and goes back to normal after this even if the task has not returned (0 = no limit)")
+	fs.DurationVar(&taskTimeout, "task-timeout", 2*time.Minute, "longest one task may run; the billboard code is yellow while a task that drives windows runs, and goes back to normal after this even if the task has not returned (0 = no limit)")
+	var maxParallel int
+	fs.IntVar(&maxParallel, "max-parallel", 2, "commands that may run at once when none drives windows (shells, az, sql, disk); a command that drives windows always runs alone")
 	fs.DurationVar(&sessionTimeout, "session-timeout", envDuration("GOUI_SESSION_TIMEOUT", 30*time.Second), "end a host session after this long with no traffic and no running command; a new host knock starts a new one (0 = never); env GOUI_SESSION_TIMEOUT, e.g. 45s")
 	fs.BoolVar(&keepFocus, "keep-focus", true, "keep the billboard the focused window so the host's typed frames arrive (set false to share focus)")
 	fs.DurationVar(&focusIdle, "focus-idle", 5*time.Second, "with -keep-focus, do not take focus back while the mouse or keyboard was used in this session less than this long ago (0 = take it back without waiting)")
@@ -607,10 +609,14 @@ func cmdHelper(args []string) error {
 		}
 		go keepBillboardFocusedIdle(ctx, bb, focusEvery, focusIdle)
 	}
-	// The code turns yellow while a task runs, so the host does not type into a
-	// busy helper; it turns itself back after the task limit.
+	// The code turns yellow while a task that drives windows runs, so the host
+	// does not type into it and the billboard leaves the driven window alone;
+	// it turns itself back after the task limit. Shells and the other
+	// windowless commands leave it black and may overlap (plan 13.9).
 	exec = helperExecutor()
 	exec.SetTaskTimeout(taskTimeout)
+	exec.SetMaxParallel(maxParallel)
+	exec.SetWindowOps(rdpbridge.DrivesWindows)
 	bb.SetBusyLimit(taskTimeout)
 	exec.SetWorkHook(bb.SetBusy)
 	resistance, err := visualcode.ParseResistance(codeResistance)

@@ -61,9 +61,16 @@ type Executor struct {
 	taskTimeout time.Duration
 	maxParallel atomic.Int32
 	// sem bounds the commands that run at once (sized by MaxParallel). The
-	// screen link's workers and the disk request queue both take a slot, so the
-	// queue cannot run a family beside a screen request.
+	// screen link's workers and the disk request queue both take a slot, so
+	// with one slot the queue cannot run a family beside a screen request.
 	sem chan struct{}
+	// drives, when set, names the ops that drive windows (SetWindowOps); such
+	// an op takes every slot of sem. Commands take their slots through gate,
+	// one at a time, and an op that runs alone keeps it until it has them
+	// all: a command that arrives later waits behind it, and two such ops
+	// cannot each hold half the slots.
+	drives func(op uint8) bool
+	gate   chan struct{}
 }
 
 // inputState owns stdin routing for one served session. The Executor is reused
@@ -190,8 +197,64 @@ func (e *Executor) MaxParallel() int {
 
 // SetWorkHook registers f to be called when the executor starts working (a
 // command begins) and when it goes idle again. The helper uses it to turn the
-// billboard's code yellow while a task runs. Set it before serving.
+// billboard's code yellow while a task runs. Set it before serving. With
+// SetWindowOps, only the ops that drive windows count as working.
 func (e *Executor) SetWorkHook(f func(working bool)) { e.onWork = f }
+
+// SetWindowOps names the ops that drive windows in the helper's session (real
+// input, focus or a window's state; plan 13.9). Only they turn the work hook
+// on, which makes the code yellow: the host types nothing more and the
+// billboard does not take focus back from the window being driven. Each runs
+// alone: it waits for the commands already running and holds new ones back.
+// The other ops (shells, CLI, disk) leave the code black and may overlap one
+// another up to MaxParallel. Without it every op turns the hook on and none
+// runs alone. Set it before serving.
+func (e *Executor) SetWindowOps(drives func(op uint8) bool) { e.drives = drives }
+
+// drivesWindows reports whether op counts as working (the hook) and whether it
+// runs alone.
+func (e *Executor) drivesWindows(op uint8) (working, alone bool) {
+	if e.drives == nil {
+		return true, false
+	}
+	d := e.drives(op)
+	return d, d
+}
+
+// acquire takes one slot of sem, or every slot for an op that runs alone. It
+// returns the function that gives them back.
+func (e *Executor) acquire(ctx context.Context, alone bool) (func(), error) {
+	if e.sem == nil {
+		return func() {}, nil
+	}
+	sem, want := e.sem, 1
+	if alone {
+		want = cap(sem)
+	}
+	select {
+	case e.gate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	taken := 0
+	release := func() {
+		for ; taken > 0; taken-- {
+			<-sem
+		}
+	}
+	for taken < want {
+		select {
+		case sem <- struct{}{}:
+			taken++
+		case <-ctx.Done():
+			release()
+			<-e.gate
+			return nil, ctx.Err()
+		}
+	}
+	<-e.gate
+	return release, nil
+}
 
 // SetTaskTimeout limits how long one command may run: its context is cancelled
 // after d. Zero means no limit. Set it before serving.
@@ -215,6 +278,7 @@ func NewExecutor() *Executor {
 		ops:     map[uint8]ExecFunc{},
 		streams: map[uint8]ExecStreamFunc{},
 		sem:     make(chan struct{}, 1),
+		gate:    make(chan struct{}, 1),
 	}
 }
 
@@ -233,23 +297,28 @@ func (e *Executor) RegisterStream(op uint8, fn ExecStreamFunc) {
 	e.mu.Unlock()
 }
 
-func (e *Executor) account(ctx context.Context, fn func(context.Context) ([]byte, error)) ([]byte, error) {
-	if e.sem != nil {
-		select {
-		case e.sem <- struct{}{}:
-			defer func() { <-e.sem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+func (e *Executor) account(ctx context.Context, op uint8, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	working, alone := e.drivesWindows(op)
+	if working {
+		// The code turns yellow as soon as the command is in hand, before it
+		// waits for its slots: the host then sends nothing more, so the
+		// commands running finish and none joins them.
+		e.working.Add(1)
+		e.notifyWork()
+		defer func() {
+			e.working.Add(-1)
+			e.notifyWork()
+		}()
 	}
+	release, err := e.acquire(ctx, alone)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	e.running.Add(1)
-	e.working.Add(1)
-	e.notifyWork()
 	defer func() {
-		e.working.Add(-1)
 		e.running.Add(-1)
 		e.lastEnd.Store(time.Now().UnixNano())
-		e.notifyWork()
 	}()
 	if e.taskTimeout > 0 {
 		var cancel context.CancelFunc
@@ -276,7 +345,7 @@ func (e *Executor) Call(ctx context.Context, op uint8, arg string) (out []byte, 
 }
 
 func (e *Executor) run(ctx context.Context, op uint8, arg string) ([]byte, error) {
-	return e.account(ctx, func(ctx context.Context) ([]byte, error) {
+	return e.account(ctx, op, func(ctx context.Context) ([]byte, error) {
 		e.mu.RLock()
 		fn := e.ops[op]
 		e.mu.RUnlock()
@@ -299,7 +368,7 @@ func (e *Executor) runInput(ctx context.Context, st *inputState, id uint32, op u
 	if stream == nil {
 		return e.run(ctx, op, arg)
 	}
-	return e.account(ctx, func(ctx context.Context) ([]byte, error) {
+	return e.account(ctx, op, func(ctx context.Context) ([]byte, error) {
 		stdin, earlyEOF := st.begin(id)
 		if earlyEOF {
 			close(stdin)
