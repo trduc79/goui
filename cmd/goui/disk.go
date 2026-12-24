@@ -834,6 +834,9 @@ func putUpload(args []string, cli shellCLI, c remoteConn) error {
 	if len(data) == 0 || len(data) > disktalk.UploadMax {
 		return fmt.Errorf("disk put: the file must be 1 byte to %d MB", disktalk.UploadMax>>20)
 	}
+	// A large upload must not fail on the fixed 3-minute default; scale the
+	// deadline by the file size unless the user set -timeout.
+	c = c.withSizedTimeout(int64(len(data)))
 	if ns, err = resolveNamespace(dir, ns, c); err != nil {
 		return err
 	}
