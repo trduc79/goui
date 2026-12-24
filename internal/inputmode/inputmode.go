@@ -96,6 +96,7 @@ var Table = []Entry{
 	{"remote host (goui remote ...)", "every command, -input foreground (GOUI_REMOTE_INPUT=foreground)", Foreground, "the host brings the Remote Desktop window forward and types with real keystrokes, so the keyboard must be unused while a command runs (typing stops if the billboard code turns red; Insert x5 stops it)", Code},
 	{"remote host (goui remote ...)", "every command, -input background (the default)", Background, "key messages are posted to the session's input window with the focus technique while it stays behind, and the billboard is read with PrintWindow. In mstsc the session was in front in 0 of 238 samples over 26 s. A line waits while a modifier is held, or while the session is in front and the keyboard or mouse was used in the last 2 s", Measured},
 	{"remote host (goui remote ...)", "every command, -input auto", Foreground, "background when the helper's idle code echoes a probe line and a technique delivers it; otherwise the connect brings the session forward and types the foreground way, before anything else is typed. Counted as foreground because it can be", Code},
+	{"remote host (goui remote ...)", "keepalive (the hub's pings while goui is quiet)", Background, "always background input, whatever -input says; it types only while the billboard is seen focused, and waits while this PC is locked or while the session is in front and in use", Code},
 	{"remote host (goui remote ...)", "paste", Foreground, "types the clipboard into the foreground remote session", Code},
 }
 

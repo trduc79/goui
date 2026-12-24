@@ -19,7 +19,7 @@ goui is one binary (`cmd/goui`) that plays several roles.
 | MCP server (stdio, JSON-RPC) | `case "mcp"` in `main.go` -> `internal/mcp/server.go` | Tools are registered in `internal/mcp/*.go` (section 3) |
 | Host hub (the one process that talks to the helper) | `cmdRemoteHub` in `cmd/goui/hub.go` | `runViaHub` is how a CLI call or MCP tool reaches it; state in `hub_stats.go` |
 | Helper (runs inside the RDP session) | `cmdHelper` in `cmd/goui/remote.go` -> `internal/rdpbridge` `HelperServe` / `remote_windows.go` | Executor ops are listed in `internal/rdpbridge/ops.go` |
-| Host remote client | `cmdRemote` in `cmd/goui/remote.go` | `remote` subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart, teams, edge, plugin, paste, hub, probe-input, plus the shell family (az, ps, cmd, ctx, adf, sql, recipe, job and others) routed to `cmdRemoteShell` in `remote_shell.go` |
+| Host remote client | `cmdRemote` in `cmd/goui/remote.go` | `remote` subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart, teams, edge, plugin, paste, hub, keepalive, probe-input, plus the shell family (az, ps, cmd, ctx, adf, sql, recipe, job and others) routed to `cmdRemoteShell` in `remote_shell.go` |
 | Radar hub / dashboard | `cmdRadar` in `cmd/goui/radar.go` (`serve`, watch via `runRadarWatch`); UI in `radar.html`, `radar.js` | `goui radar serve`; the remote families dbx, blob, radar and fix are routed in `cmdRemote` |
 | Web portal / dashboard | `cmd/goui/dashboard.go`, `dashboard_hub.go` -> `internal/portal` | |
 
@@ -69,6 +69,7 @@ All registered in `internal/mcp`. The portal's view of the MCP process is in
 | `goui_remote_disk`, `goui_disk_received` | `remote_disk.go` |
 | `goui_remote_edge` | `remote_edge.go` |
 | `goui_remote_update` | `remote_update.go` (also `cmd/goui/remote_update.go`) |
+| `goui_remote_keepalive` | `remote_keepalive.go` (also `cmd/goui/hub_keepalive.go`) |
 | `radar_find/lineage/eta/why/today/impact/ack/note/resolve/brief/alerts/propose` | `radar.go` (reads the folder in `GOUI_RADAR_DIR`) |
 
 ## 4. Remote-session link (host <-> helper)
@@ -93,6 +94,7 @@ Docs: [remote-link.md](remote-link.md), [protocol.md](protocol.md),
 | Paste into the session | `cmd/goui/paste.go` |
 | Helper-side app snapshots (`apps`, `snapshot`) | `cmd/goui/apps.go` (`remoteApps`) |
 | Updating the helper (`goui remote update`) | `cmd/goui/remote_update.go`, `internal/mcp/remote_update.go`; doc [operations.md](operations.md) |
+| Keep-alive: the hub pings the helper while goui is quiet (`goui remote keepalive`, hub `-keep-alive`) | `cmd/goui/hub_keepalive.go` (`keepAlive`, `keepAliveTick`, `cmdRemoteKeepAlive`), `internal/mcp/remote_keepalive.go`; doc [operations.md](operations.md) |
 
 ## 5. Shell operations in the session (helper side)
 

@@ -807,7 +807,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|probe-input> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -815,6 +815,9 @@ func cmdRemote(args []string) error {
 	}
 	if sub == "hub" {
 		return cmdRemoteHub(args[1:])
+	}
+	if sub == "keepalive" {
+		return cmdRemoteKeepAlive(args[1:])
 	}
 	if sub == "probe-input" {
 		return cmdRemoteProbeInput(args[1:])
