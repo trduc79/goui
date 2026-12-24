@@ -117,6 +117,8 @@ func (h *Helper) Do(ctx context.Context, req shellreq.DiskReq, jobs JobReader) (
 		return h.pull(ctx, req)
 	case shellreq.DiskInstall:
 		return h.install(req)
+	case shellreq.DiskUnzip:
+		return h.unzip(req)
 	case shellreq.DiskCancel:
 		if err := h.Cancel(req.ID); err != nil {
 			return nil, err

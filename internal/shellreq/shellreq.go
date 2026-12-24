@@ -180,15 +180,16 @@ var CtxKeys = []string{"sub", "rg", "df", "sql", "db", "tz"}
 
 // Disk operations (the bulk path over the redirected drive, docs/plan-disktalk.md).
 const (
-	DiskStatus = "status"
-	DiskProbe  = "probe"
-	DiskExport = "export"
-	DiskResend = "resend"
-	DiskCancel = "cancel"
-	DiskResume = "resume"
-	DiskAck    = "ack"
+	DiskStatus  = "status"
+	DiskProbe   = "probe"
+	DiskExport  = "export"
+	DiskResend  = "resend"
+	DiskCancel  = "cancel"
+	DiskResume  = "resume"
+	DiskAck     = "ack"
 	DiskPull    = "pull"
 	DiskInstall = "install"
+	DiskUnzip   = "unzip"
 )
 
 // DiskReq is one disk operation. ID is the job number.
@@ -203,4 +204,5 @@ type DiskReq struct {
 	SHA    string `json:"sha256,omitempty"` // pull: sha256 of the whole file, 64 hex
 	Name   string `json:"name,omitempty"`   // pull: the file name to keep
 	Target string `json:"target,omitempty"` // install: goui or plugin:<name>
+	To     string `json:"to,omitempty"`     // unzip: destination directory on the remote
 }

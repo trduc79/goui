@@ -445,6 +445,7 @@ func TestDiskCompactRoundTrip(t *testing.T) {
 		{shellreq.DiskReq{Op: shellreq.DiskAck, ID: 7, Upto: 12}, 3},
 		{shellreq.DiskReq{Op: shellreq.DiskPull, UID: "0102030405060708", SHA: strings.Repeat("ab", 32), Name: "goui.exe"}, 0},
 		{shellreq.DiskReq{Op: shellreq.DiskInstall, UID: "0102030405060708", Target: "goui"}, 0},
+		{shellreq.DiskReq{Op: shellreq.DiskUnzip, UID: "0102030405060708", To: `C:\tools\pwsh`}, 0},
 		{shellreq.DiskReq{Op: shellreq.DiskCancel, ID: 7}, 2},
 		{shellreq.DiskReq{Op: shellreq.DiskResume, ID: 7}, 0},
 	}
