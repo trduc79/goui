@@ -8,7 +8,7 @@ import (
 
 func TestParseInputMode(t *testing.T) {
 	for in, want := range map[string]InputMode{
-		"": InputForeground, "foreground": InputForeground, " Background ": InputBackground, "AUTO": InputAuto,
+		"": InputBackground, "foreground": InputForeground, " Background ": InputBackground, "AUTO": InputAuto,
 	} {
 		got, err := ParseInputMode(in)
 		if err != nil || got != want {
@@ -24,7 +24,8 @@ func TestParseInputMode(t *testing.T) {
 }
 
 // A HostOptions left at its zero value types in the foreground and, in
-// background, lets the connect pick the technique.
+// background, lets the connect pick the technique. The default of a command
+// that names no mode is DefaultInputMode (ParseInputMode), not this.
 func TestHostOptionsZeroValue(t *testing.T) {
 	var o HostOptions
 	if o.Input != InputForeground {

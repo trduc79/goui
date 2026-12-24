@@ -41,9 +41,13 @@ func TestPlaceTool(t *testing.T) {
 		{"goui_windows", args{}, "", bg, nil, nil},
 		{"goui_screenshot", args{}, "", bg, nil, nil},
 		{"goui_screenshot", args{"hwnd": 5.0}, "", bg, []jobs.Resource{"window:5"}, nil},
-		// Remote commands: the lane follows the input mode; the session is shared.
-		{"goui_remote_sql", args{}, "", fg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
+		// Remote commands: the lane follows the input mode (empty is the
+		// default, background); the session is shared.
+		{"goui_remote_sql", args{}, "", bg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
+		{"goui_remote_sql", args{}, "foreground", fg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
 		{"goui_remote_sql", args{}, "auto", fg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
+		{"goui_remote_sql", args{}, "sideways", fg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
+		{"goui_remote_update", args{}, "", bg, []jobs.Resource{"session:remote"}, nil},
 		{"goui_remote_sql", args{}, "background", bg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
 		{"goui_remote_edge", args{"profile": "work"}, "background", bg, []jobs.Resource{"remote:edge/work"}, []jobs.Resource{"session:remote"}},
 		{"radar_why", args{}, "background", bg, []jobs.Resource{"remote:adf"}, []jobs.Resource{"session:remote"}},

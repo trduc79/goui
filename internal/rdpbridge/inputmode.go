@@ -18,6 +18,12 @@ const (
 	InputAuto                        // background, or foreground when background fails at connect
 )
 
+// DefaultInputMode is the mode of a remote command that names none (an empty
+// -input and GOUI_REMOTE_INPUT): background, so a command leaves the session
+// behind the user's windows. A HostOptions built in code keeps its zero value,
+// foreground; only ParseInputMode applies this default.
+const DefaultInputMode = InputBackground
+
 // String names the mode as the -input flag spells it.
 func (m InputMode) String() string {
 	switch m {
@@ -29,10 +35,12 @@ func (m InputMode) String() string {
 	return "foreground"
 }
 
-// ParseInputMode reads an -input value; empty means foreground.
+// ParseInputMode reads an -input value; empty means DefaultInputMode.
 func ParseInputMode(s string) (InputMode, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "foreground":
+	case "":
+		return DefaultInputMode, nil
+	case "foreground":
 		return InputForeground, nil
 	case "background":
 		return InputBackground, nil

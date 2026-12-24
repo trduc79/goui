@@ -899,8 +899,9 @@ Without `mode` and `resources`, both come from the tool
 
 - Foreground lane: real input (`foreground: true`), activation (`goui_activate`,
   `goui_pin`, `goui_window_state` activate), the commands `goui_input_modes`
-  calls brief (Slack reads, Edge navigation, ...), and remote tools unless
-  `GOUI_REMOTE_INPUT=background`.
+  calls brief (Slack reads, Edge navigation, ...), and remote tools when
+  `GOUI_REMOTE_INPUT` is `foreground` or `auto` (the default, background,
+  keeps them in the background lane).
 - Locks: `window:<hwnd>` when the arguments name a window, else the tool's app
   (`app:slack`, `app:teams`, ...). A remote tool holds its target alone
   (`remote:sql`, `remote:edge/<profile>`) and shares `session:remote` with the

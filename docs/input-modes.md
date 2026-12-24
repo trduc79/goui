@@ -61,8 +61,8 @@ and not measured.
 | goui CLI / MCP (windows and controls) | the same with --foreground / foreground=true, activate, pin | **foreground** | serialized foreground queue and real SendInput | code |
 | edge plugin (edgeai through the helper) | tabs, text, query, snapshot, teams/slack/mail/powerbi reads, click, type, press, scroll, goto | **background** | Chrome DevTools Protocol over loopback: no desktop focus or input is used | code |
 | edge plugin (edgeai through the helper) | select, open | **brief** | bring a tab to the front inside Edge, which may raise the Edge window | code |
-| remote host (goui remote ...) | every command, -input foreground (the default) | **foreground** | the host brings the Remote Desktop window forward and types with real keystrokes, so the keyboard must be unused while a command runs (typing stops if the billboard code turns red; Insert x5 stops it) | code |
-| remote host (goui remote ...) | every command, -input background (GOUI_REMOTE_INPUT=background) | **background** | key messages are posted to the session's input window with the focus technique while it stays behind, and the billboard is read with PrintWindow. In mstsc the session was in front in 0 of 238 samples over 26 s. A line waits while a modifier is held, or while the session is in front and the keyboard or mouse was used in the last 2 s | measured |
+| remote host (goui remote ...) | every command, -input foreground (GOUI_REMOTE_INPUT=foreground) | **foreground** | the host brings the Remote Desktop window forward and types with real keystrokes, so the keyboard must be unused while a command runs (typing stops if the billboard code turns red; Insert x5 stops it) | code |
+| remote host (goui remote ...) | every command, -input background (the default) | **background** | key messages are posted to the session's input window with the focus technique while it stays behind, and the billboard is read with PrintWindow. In mstsc the session was in front in 0 of 238 samples over 26 s. A line waits while a modifier is held, or while the session is in front and the keyboard or mouse was used in the last 2 s | measured |
 | remote host (goui remote ...) | every command, -input auto | **foreground** | background when the helper's idle code echoes a probe line and a technique delivers it; otherwise the connect brings the session forward and types the foreground way, before anything else is typed. Counted as foreground because it can be | code |
 | remote host (goui remote ...) | paste | **foreground** | types the clipboard into the foreground remote session | code |
 
@@ -101,15 +101,18 @@ modifier, still use the foreground; `-foreground` forces that for any app.
 `goui remote ...` runs on the local PC and types into the Remote Desktop window.
 `-input` (or `GOUI_REMOTE_INPUT`) says how:
 
-- `foreground`, the default: the window comes to the front and gets real
-  keystrokes, so the keyboard must be unused while a command runs. It stops if
-  the billboard code turns red; Insert x5 stops it at once.
-- `background`: key messages are posted to the session while it stays behind
-  your windows, and the billboard is read with PrintWindow. A line waits while
-  a modifier key is held, or while the session is in front and in use.
+- `background`, the default: key messages are posted to the session while it
+  stays behind your windows, and the billboard is read with PrintWindow. A line
+  waits while a modifier key is held, or while the session is in front and in
+  use. If the billboard loses focus inside the session, a line waits for it
+  (up to 12 s) and then fails; it never brings the session forward.
+- `foreground`: the window comes to the front and gets real keystrokes, so the
+  keyboard must be unused while a command runs. It stops if the billboard code
+  turns red; Insert x5 stops it at once. Set `GOUI_REMOTE_INPUT=foreground` to
+  make it the default again.
 - `auto`: background when the helper and the client support it (a probe line
   at connect), otherwise the foreground.
 
-Queued MCP remote tools follow this: with `GOUI_REMOTE_INPUT=background` they
-run in the queue's background lane, otherwise in the foreground lane (see
-`goui_queue_submit`).
+Queued MCP remote tools follow this: by default, and with
+`GOUI_REMOTE_INPUT=background`, they run in the queue's background lane; with
+`foreground` or `auto` in the foreground lane (see `goui_queue_submit`).

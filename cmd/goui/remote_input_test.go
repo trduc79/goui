@@ -22,8 +22,8 @@ func parseInputFlags(t *testing.T, args ...string) (rdpbridge.HostOptions, error
 
 func TestAddInputFlags(t *testing.T) {
 	t.Setenv("GOUI_REMOTE_INPUT", "")
-	if o, err := parseInputFlags(t); err != nil || o != (rdpbridge.HostOptions{}) {
-		t.Fatalf("defaults = %+v, %v; want foreground, auto technique", o, err)
+	if o, err := parseInputFlags(t); err != nil || o != (rdpbridge.HostOptions{Input: rdpbridge.InputBackground}) {
+		t.Fatalf("defaults = %+v, %v; want background, auto technique", o, err)
 	}
 	o, err := parseInputFlags(t, "-input", "auto", "-technique", "attach")
 	if err != nil || o.Input != rdpbridge.InputAuto || o.Technique != rdpbridge.InputAttachFocus {
