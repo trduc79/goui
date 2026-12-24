@@ -1,19 +1,21 @@
-# Portable Go toolchain: downloads Go into .tools\ in this repo and points the
-# current PowerShell session at it. Nothing is installed system-wide, no admin
-# rights are needed, and nothing is written to the user profile (GOPATH,
-# GOCACHE, GOMODCACHE and GOENV all live under .tools\ as well).
+# Portable Go toolchain. The Go toolchain is installed once in the user's ~\.go
+# folder, and every go* repo links its .tools\go to it, so the same Go works in
+# every repo and from any drive. The build caches (GOCACHE, GOPATH, GOMODCACHE
+# and GOENV) stay in each repo's own .tools\, so repos never share cache state.
+# Nothing is installed system-wide, no admin rights are needed, and nothing is
+# written to the Windows profile beyond ~\.go.
 #
 # Usage (dot-source so the environment sticks in your shell):
-#   . .\scripts\Use-PortableGo.ps1                 # latest stable Go
-#   . .\scripts\Use-PortableGo.ps1 -Version 1.22.12
+#   . .\scripts\Use-PortableGo.ps1                  # latest stable Go, shared in ~\.go
+#   . .\scripts\Use-PortableGo.ps1 -Version 1.22.12 # installed in this repo only
 #   go version
 #
-# Delete .tools\ to remove it completely.
+# Delete .tools\ to remove a repo's caches. Delete ~\.go\ to remove the shared Go.
 [CmdletBinding()]
 param(
   # Go version without the "go" prefix, or "latest" for the newest stable release.
   [string]$Version = 'latest',
-  # Where the toolchain and caches go. Defaults to <repo>\.tools.
+  # Where this repo's caches and Go link go. Defaults to <repo>\.tools.
   [string]$ToolsDir = (Join-Path (Split-Path $PSScriptRoot -Parent) '.tools')
 )
 $ErrorActionPreference = 'Stop'
@@ -24,12 +26,27 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
   default { throw "Unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }
 }
 
-$goRoot  = Join-Path $ToolsDir 'go'
-$goExe   = Join-Path $goRoot 'bin\go.exe'
-$current = if (Test-Path $goExe) { ((& $goExe env GOVERSION) -replace '^go', '').Trim() } else { $null }
+# Removes a junction or symlink only, or a real folder with its contents. A
+# junction is never followed, so its target (the shared Go) is left alone.
+function Remove-Link([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $item = Get-Item -LiteralPath $Path -Force
+  if ($item.LinkType) { [IO.Directory]::Delete($Path) } else { Remove-Item -LiteralPath $Path -Recurse -Force }
+}
 
-# Reuse an existing toolchain unless a different, explicit version was asked for.
-$need = -not $current -or ($Version -ne 'latest' -and $Version -ne $current)
+function Get-GoVersion([string]$Root) {
+  $exe = Join-Path $Root 'bin\go.exe'
+  if (-not (Test-Path -LiteralPath $exe)) { return $null }
+  return ((& $exe env GOVERSION) -replace '^go', '').Trim()
+}
+
+# 'latest' uses the shared toolchain in ~\.go. A specific version is installed in
+# this repo's .tools only, so it never replaces the shared toolchain.
+$shared  = $Version -eq 'latest'
+$goHome  = if ($shared) { Join-Path $HOME '.go' } else { $ToolsDir }
+$goRoot  = Join-Path $goHome 'go'
+$current = Get-GoVersion $goRoot
+$need    = -not $current -or (-not $shared -and $Version -ne $current)
 
 if ($need) {
   Write-Host 'Fetching Go release index from go.dev ...'
@@ -45,8 +62,8 @@ if ($need) {
           Select-Object -First 1
   if (-not $file) { throw "No windows/$arch archive for $($release.version)" }
 
-  New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
-  $zip = Join-Path $ToolsDir $file.filename
+  New-Item -ItemType Directory -Force -Path $goHome | Out-Null
+  $zip = Join-Path $goHome $file.filename
   Write-Host "Downloading $($file.filename) ($([math]::Round($file.size/1MB)) MB) ..."
   Invoke-WebRequest "https://go.dev/dl/$($file.filename)" -OutFile $zip
 
@@ -56,13 +73,27 @@ if ($need) {
     throw "SHA256 mismatch for $($file.filename): expected $($file.sha256), got $hash"
   }
 
-  if (Test-Path $goRoot) { Remove-Item $goRoot -Recurse -Force }
+  Remove-Link $goRoot
   Write-Host 'Extracting ...'
-  Expand-Archive $zip -DestinationPath $ToolsDir -Force   # the zip contains a top-level go\ folder
+  Expand-Archive $zip -DestinationPath $goHome -Force   # the zip contains a top-level go\ folder
   Remove-Item $zip -Force
 }
 
-# Point this session at the portable toolchain.
+# With the shared toolchain, this repo's .tools\go is a junction to ~\.go\go, so
+# it resolves from any drive. A repo that installed its own version keeps it.
+if ($shared) {
+  New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
+  $link = Join-Path $ToolsDir 'go'
+  $item = if (Test-Path -LiteralPath $link) { Get-Item -LiteralPath $link -Force } else { $null }
+  if (-not $item -or -not $item.LinkType -or "$($item.Target)" -ne $goRoot) {
+    Remove-Link $link
+    New-Item -ItemType Junction -Path $link -Target $goRoot | Out-Null
+  }
+  $goRoot = $link
+}
+$goExe = Join-Path $goRoot 'bin\go.exe'
+
+# Point this session at the portable toolchain and this repo's caches.
 $env:GOROOT      = $goRoot
 $env:GOPATH      = Join-Path $ToolsDir 'gopath'
 $env:GOMODCACHE  = Join-Path $ToolsDir 'gopath\pkg\mod'
