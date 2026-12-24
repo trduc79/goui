@@ -141,6 +141,20 @@ func placeTool(name string, a args, remoteInput string) placement {
 		}
 		return placement{mode: remoteMode, resources: []jobs.Resource{jobs.Resource("remote:" + target)}, shared: []jobs.Resource{sessionLock}, known: true}
 	}
+	var triageTarget string
+	switch name {
+	case "adf_copy":
+		triageTarget = "adf"
+	case "dbx_run", "dbx_runs":
+		triageTarget = "dbx"
+	case "ssis_errors", "sql_dups":
+		triageTarget = "sql"
+	case "blob_show", "blob_leased", "fix_break_lease":
+		triageTarget = "blob"
+	}
+	if triageTarget != "" {
+		return placement{mode: remoteMode, resources: []jobs.Resource{jobs.Resource("remote:" + triageTarget)}, shared: []jobs.Resource{sessionLock}, known: true}
+	}
 	if name == "radar_why" { // a live walk of a pipeline run through the helper (remote adf)
 		return placement{mode: remoteMode, resources: []jobs.Resource{"remote:adf"}, shared: []jobs.Resource{sessionLock}, known: true}
 	}

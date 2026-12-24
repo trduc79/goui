@@ -21,11 +21,12 @@
 | [plan-powershell-helper.md](plan-powershell-helper.md) | Plan for the shell work: the design behind shell.md (families, wire format, jobs, audit), with the parts still open |
 | [plan-gitbash-shell.md](plan-gitbash-shell.md) | Plan only, not implemented: a Git Bash shell family (`-shell bash`) modelled on the `cmd` family |
 | [plan-disktalk.md](plan-disktalk.md) | Plan for the bulk data path: large job results over the RDP-redirected drive (sealed chunks, drive worker with watchdog, host collector), phases D0-D4 and compliance questions |
-| [radar-notes.md](radar-notes.md) | Radar: what is implemented in this branch (R1 core: classifier, redaction, `adf.why`, `adf.copy`, `adf.failures`, SQL/SSIS triage recipes), the concerns, and what is next |
-| [plan-radar.md](plan-radar.md) | Plan for Radar: ADF failure triage tools (root-cause walk, Databricks, SSIS, copy, leases, dependency checks), the data map (lineage to Power BI, timings, SLAs), the helper-side watch, incidents and impact, the local web dashboard and the Claude layer (`radar_*` MCP tools) |
+| [radar-notes.md](radar-notes.md) | Radar implementation notes, real-environment observations, operational gaps and cross-phase additions |
+| [plan-radar.md](plan-radar.md) | Plan for Radar: ADF failure triage tools (root-cause walk, Databricks, SSIS, copy, leases, dependency checks), the data map (lineage to Power BI, timings, SLAs), the helper-side watch, incidents and impact, the local web dashboard and the `radar_*` MCP tools |
 | [radar-r0.md](radar-r0.md) | Radar phase R0: the checklist of what the remote session needs (az, extensions, Databricks, SQL, Power BI) and the short commands that prove each one |
 | [r0-gather.md](r0-gather.md) | Radar phase R0: a read-only prompt for a model in the remote session to gather the environment facts with the goui MCP tools and reply with a short report |
 | [mockups/radar-flow.html](mockups/radar-flow.html) | Static HTML mockup of the Radar flow map |
+| [radar-implementation-status.md](radar-implementation-status.md) | Current Radar code inventory, implementation gaps, real-environment facts and decisions required before completion |
 
 Plans kept at the repository root (not in `docs/`):
 

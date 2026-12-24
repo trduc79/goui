@@ -47,6 +47,9 @@ func TestPlaceTool(t *testing.T) {
 		{"goui_remote_sql", args{}, "background", bg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
 		{"goui_remote_edge", args{"profile": "work"}, "background", bg, []jobs.Resource{"remote:edge/work"}, []jobs.Resource{"session:remote"}},
 		{"radar_why", args{}, "background", bg, []jobs.Resource{"remote:adf"}, []jobs.Resource{"session:remote"}},
+		{"adf_copy", args{}, "background", bg, []jobs.Resource{"remote:adf"}, []jobs.Resource{"session:remote"}},
+		{"ssis_errors", args{}, "background", bg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
+		{"fix_break_lease", args{}, "background", bg, []jobs.Resource{"remote:blob"}, []jobs.Resource{"session:remote"}},
 		{"goui_remote_update", args{}, "background", bg, []jobs.Resource{"session:remote"}, nil},
 		// The session window itself.
 		{"goui_remotedesktop_connect", args{}, "", bg, []jobs.Resource{"app:remotedesktop", "session:remote"}, nil},

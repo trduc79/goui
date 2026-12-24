@@ -131,6 +131,16 @@ func ssisErrors(ctx context.Context, c *recipeCall) (*Table, error) {
 		"ORDER BY em.message_time", []string{c.p["id"]})
 }
 
+const ssisStatusQuery = "SELECT TOP 1 e.execution_id AS id, e.folder_name AS folder, e.project_name AS project, e.package_name AS pkg, " +
+	"CASE e.status WHEN 1 THEN 'created' WHEN 2 THEN 'running' WHEN 3 THEN 'cancelled' " +
+	"WHEN 4 THEN 'failed' WHEN 5 THEN 'pending' WHEN 6 THEN 'unexpected' " +
+	"WHEN 7 THEN 'succeeded' WHEN 8 THEN 'stopping' WHEN 9 THEN 'completed' ELSE 'other' END AS state, " +
+	"e.start_time AS start, e.end_time AS end FROM catalog.executions e WHERE e.execution_id = @p1"
+
+func ssisStatus(ctx context.Context, c *recipeCall) (*Table, error) {
+	return c.sql(ctx, ssisStatusQuery, []string{c.p["id"]})
+}
+
 // ssisRecent lists recent SSIS executions.
 func ssisRecent(ctx context.Context, c *recipeCall) (*Table, error) {
 	from := c.now.Add(-c.sinceDur()).UTC().Format("2006-01-02T15:04:05")

@@ -50,6 +50,7 @@ func TestIngest(t *testing.T) {
 	if IngestObserved(g, []MapRow{{"from": "pbi:model:x/Y", "kind": "node", "name": "Y", "type": "model", "src": "pbi", "conf": "high", "meta": `{"refresh_status":"Completed"}`}}, at) != 1 {
 		t.Error("a node row was not ingested")
 	}
+
 	if n, ok := g.Node("pbi:model:x/Y"); !ok || n.Name != "Y" || n.Kind != "model" || n.Src != "pbi" || n.Meta["refresh_status"] != "Completed" {
 		t.Errorf("node = %+v", n)
 	}
@@ -58,5 +59,19 @@ func TestIngest(t *testing.T) {
 	IngestObserved(g, []MapRow{{"from": "pbi:model:x/Y", "kind": "node", "name": "Y", "type": "model", "src": "pbi", "conf": "high", "meta": `{"schedule":"Monday"}`}}, at)
 	if n, _ := g.Node("pbi:model:x/Y"); n.Meta["refresh_status"] != "" || n.Meta["schedule"] != "Monday" {
 		t.Errorf("meta = %v", n.Meta)
+	}
+}
+
+func TestIngestADFSeparatesReadsFromWrites(t *testing.T) {
+	g := NewGraph()
+	IngestADF(g, []MapRow{{"kind": "pipeline", "name": "PL_Load",
+		"node": "adf:f1/pl:PL_Load", "datasets": "input,output",
+		"reads": "input", "writes": "output"}}, time.Now())
+	if !g.HasEdge("adf:f1/ds:input", EdgeReads, "adf:f1/pl:PL_Load") ||
+		!g.HasEdge("adf:f1/pl:PL_Load", EdgeWrites, "adf:f1/ds:output") {
+		t.Fatalf("directed pipeline edges = %+v", g.Edges())
+	}
+	if g.HasEdge("adf:f1/ds:output", EdgeReads, "adf:f1/pl:PL_Load") {
+		t.Fatal("an output dataset was incorrectly treated as an input")
 	}
 }

@@ -1,0 +1,56 @@
+{
+  "runs": [
+    {
+      "pipelineName": "SSIS_Extract",
+      "runId": "11111111-1111-4111-8111-111111111111",
+      "runGroupId": "99999999-9999-4999-8999-999999999999",
+      "isLatest": false,
+      "invokedBy": {"invokedByType": "Manual"},
+      "status": "Failed",
+      "runStart": "2026-12-22T01:08:31Z",
+      "runEnd": "2026-12-22T01:11:18Z"
+    },
+    {
+      "pipelineName": "SSIS_Extract",
+      "runId": "22222222-2222-4222-8222-222222222222",
+      "runGroupId": "99999999-9999-4999-8999-999999999999",
+      "isLatest": true,
+      "invokedBy": {"invokedByType": "Manual"},
+      "status": "Succeeded",
+      "runStart": "2026-12-22T01:20:51Z",
+      "runEnd": "2026-12-22T01:22:52Z"
+    }
+  ],
+  "activities": {
+    "11111111-1111-4111-8111-111111111111": [
+      {
+        "activityName": "Extract_Package",
+        "activityType": "ExecuteSSISPackage",
+        "status": "Failed",
+        "activityRunStart": "2026-12-22T01:08:37Z",
+        "activityRunEnd": "2026-12-22T01:11:17Z",
+        "durationInMs": 160000,
+        "error": {"errorCode": "2906", "message": "Package execution failed. For more details, select the output of your activity run on the same row."},
+        "output": {"SsisDBOperationId": 4177, "executionDuration": 160}
+      }
+    ],
+    "22222222-2222-4222-8222-222222222222": [
+      {
+        "activityName": "Extract_Package",
+        "activityType": "ExecuteSSISPackage",
+        "status": "Succeeded",
+        "activityRunStart": "2026-12-22T01:20:58Z",
+        "activityRunEnd": "2026-12-22T01:22:39Z",
+        "output": {"SsisDBOperationId": 4178, "executionDuration": 100}
+      },
+      {
+        "activityName": "Copy_Downstream",
+        "activityType": "Copy",
+        "status": "Succeeded",
+        "activityRunStart": "2026-12-22T01:22:39Z",
+        "activityRunEnd": "2026-12-22T01:22:51Z",
+        "output": {"copyDuration": 12}
+      }
+    ]
+  }
+}

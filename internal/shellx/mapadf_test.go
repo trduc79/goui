@@ -55,7 +55,10 @@ func TestMapADFHashSync(t *testing.T) {
 	answers := map[string]string{
 		"datafactory pipeline list": `[{"name":"PL_Main","activities":[
 			{"type":"ExecutePipeline","typeProperties":{"pipeline":{"referenceName":"PL_Child"}}},
-			{"type":"Copy","inputs":[{"referenceName":"ds_in"}],"outputs":[{"referenceName":"ds_out"},{"referenceName":"ds_out"}]}]}]`,
+			{"type":"Copy","inputs":[{"referenceName":"ds_in"}],"outputs":[{"referenceName":"ds_out"},{"referenceName":"ds_out"}]},
+			{"type":"ForEach","typeProperties":{"activities":[
+			 {"type":"Copy","inputs":[{"referenceName":"ds_nested"}],"outputs":[{"referenceName":"ds_nested_out"}]},
+			 {"type":"ExecutePipeline","typeProperties":{"pipeline":{"referenceName":"PL_Nested"}}}]}}]}]`,
 		"datafactory dataset list":        `[{"name":"ds_in"},{"name":"ds_out"}]`,
 		"datafactory linked-service list": `[{"name":"ls_sql"}]`,
 		"datafactory trigger list":        `[{"name":"tr_daily"}]`,
@@ -66,7 +69,7 @@ func TestMapADFHashSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	cols, rr := rows(t, out)
-	if strings.Join(cols, ",") != "kind,name,node,hash,calls,datasets" {
+	if strings.Join(cols, ",") != "kind,name,node,hash,calls,datasets,reads,writes" {
 		t.Fatalf("cols = %v", cols)
 	}
 	if len(rr) != 5 {
@@ -77,7 +80,9 @@ func TestMapADFHashSync(t *testing.T) {
 		byName[fmt.Sprint(r[1])] = r
 	}
 	p := byName["PL_Main"]
-	if p == nil || p[2] != "adf:adf-prod/pl:PL_Main" || p[4] != "PL_Child" || p[5] != "ds_in,ds_out" {
+	if p == nil || p[2] != "adf:adf-prod/pl:PL_Main" ||
+		p[4] != "PL_Child,PL_Nested" || p[5] != "ds_in,ds_nested,ds_out,ds_nested_out" ||
+		p[6] != "ds_in,ds_nested" || p[7] != "ds_out,ds_nested_out" {
 		t.Errorf("pipeline = %v", p)
 	}
 	if h := fmt.Sprint(byName["ds_in"][3]); len(h) != 8 {

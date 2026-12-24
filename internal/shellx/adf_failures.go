@@ -8,9 +8,9 @@ import (
 // each. A run started by another run (a child of Execute Pipeline) is left out:
 // its failure is part of its parent's chain and adf.why shows it there.
 //
-// A failure is "recovered" when a later run of the same pipeline succeeded and
-// is the latest one: a rerun or the next scheduled run fixed it. The runs query
-// is the only call besides the why walk of each failed run, which is capped.
+// A failure is "recovered" only when a later successful run in the same
+// run group is the latest one. A new scheduled run may process a different
+// period, so it cannot establish that the earlier failure was fixed.
 
 // maxWhyWalks is how many failed runs one adf.failures call walks.
 const maxWhyWalks = 10
@@ -27,6 +27,12 @@ type failureRun struct {
 }
 
 func adfFailures(ctx context.Context, c *recipeCall) (*Table, error) {
+	return adfFailuresWith(ctx, c, nil, nil)
+}
+
+// adfFailuresWith lets the watch use the same walk as the interactive list.
+// The callback runs only for top-level failures, after their chain is known.
+func adfFailuresWith(ctx context.Context, c *recipeCall, skip func(failureRun, string) bool, visit func(failureRun, *whyWalker, string) error) (*Table, error) {
 	rows, more, err := c.runs(ctx)
 	if err != nil {
 		return nil, err
@@ -52,6 +58,16 @@ func adfFailures(ctx context.Context, c *recipeCall) (*Table, error) {
 		if !r.top || r.status != "Failed" {
 			continue
 		}
+		state := "failed"
+		for _, o := range runs {
+			if r.group != "" && o.group == r.group && o.pipeline == r.pipeline && o.start > r.start && o.status == "Succeeded" && o.latest {
+				state = "recovered"
+				break
+			}
+		}
+		if skip != nil && skip(r, state) {
+			continue
+		}
 		if walked >= maxWhyWalks {
 			c.more = true
 			break
@@ -59,8 +75,9 @@ func adfFailures(ctx context.Context, c *recipeCall) (*Table, error) {
 		walked++
 		root, cat, sig := "?", "", ""
 		f := newArmWhyFetcher(c, r.runID, r.o)
-		w := newWhyWalker(f, DefaultRules(), c.s.ctx.Short)
-		if err := w.Walk(ctx, r.runID); err == nil {
+		w := newWhyWalker(f, c.s.rules, c.s.ctx.Short)
+		walkErr := w.Walk(ctx, r.runID)
+		if walkErr == nil {
 			for i := len(w.steps) - 1; i >= 0; i-- {
 				if w.steps[i].Cat != "" {
 					root = w.steps[i].Pipeline + "/" + w.steps[i].Activity
@@ -69,11 +86,12 @@ func adfFailures(ctx context.Context, c *recipeCall) (*Table, error) {
 				}
 			}
 		}
-		state := "failed"
-		for _, o := range runs {
-			if o.pipeline == r.pipeline && o.start > r.start && o.status == "Succeeded" && o.latest {
-				state = "recovered"
-				break
+		if visit != nil {
+			if walkErr != nil {
+				return nil, walkErr
+			}
+			if err := visit(r, w, state); err != nil {
+				return nil, err
 			}
 		}
 		t.Rows = append(t.Rows, []any{r.pipeline, r.runID, r.start, root, cat, sig, state})

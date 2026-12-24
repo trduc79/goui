@@ -153,6 +153,8 @@ func recipeList() []*recipe {
 				recipeParam{Name: "col", Kind: "col", Positional: true, Required: true}), run: sqlFresh},
 		{Name: "ssis.errors", Doc: "the OnError and OnTaskFailed messages of one SSIS execution: ssis.errors <execution id>",
 			Params: append(sqlHostParams(), recipeParam{Name: "id", Kind: "idnum", Positional: true, Required: true}), run: ssisErrors},
+		{Name: "ssis.status", Doc: "one SSISDB execution's package and status: ssis.status <execution id> [host=alias]",
+			Params: append(sqlHostParams(), recipeParam{Name: "id", Kind: "idnum", Positional: true, Required: true}), run: ssisStatus},
 		{Name: "ssis.recent", Doc: "recent SSIS executions: ssis.recent [package] [since=24h]",
 			Params: append([]recipeParam{{Name: "package", Kind: "like", Positional: true}, sinceParam()}, sqlHostParams()...), run: ssisRecent},
 		{Name: "adf.factories", Doc: "data factories you can see (rg= limits to one group)", run: adfFactories},
@@ -173,6 +175,10 @@ func recipeList() []*recipe {
 		{Name: "adf.acts", Doc: "activity runs of one pipeline run: adf.acts <run id> [status=Failed]", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "status", Kind: "enum", Values: adfStatuses}},
 			run:    adfActs},
+		{Name: "adf.ssis", Doc: "SSIS activities in one ADF run, their packages and exact SSISDB execution statuses: adf.ssis <run id>", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfSSIS},
+		{Name: "adf.ssis-outputs", Doc: "read-only SSIS output/lease candidates from ADF metadata and a reviewed package map: adf.ssis-outputs <run id> [activity]", Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "activity", Kind: "name", Positional: true}}, run: adfSSISOutputs},
 		{Name: "adf.why", Doc: "the failure chain of a run, from the top pipeline down to the root activity: adf.why <run id>", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfWhy},
 		{Name: "adf.copy", Doc: "what a copy activity read and wrote: adf.copy <run id> [activity]", Needs: factoryNeeds,
@@ -199,6 +205,8 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "prefix", Kind: "path"}, sinceParam()}, run: blobLS},
 		{Name: "radar.control", Doc: "pause, resume or force the running Radar watch once: radar.control <pause|resume|now>",
 			Params: []recipeParam{{Name: "op", Kind: "enum", Values: []string{"pause", "resume", "now"}, Positional: true, Required: true}}, run: radarControl},
+		{Name: "radar.probe-test", Doc: "read-only test of an approved probe in the running Radar watch: radar.probe-test <id>",
+			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}}, run: radarProbeTest},
 		{Name: "fix.lease", Doc: "break a stuck blob lease (a WRITE: preview first, then confirm=<token>): fix.lease <account/container/path> [confirm]",
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "confirm", Kind: "token"}}, run: fixLease},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
@@ -244,6 +252,8 @@ func recipeList() []*recipe {
 		{Name: "map.sql", Doc: "reads/writes edges of the procedures the pipelines call (sql.refs), one row per edge", Needs: factoryNeeds,
 			Params: sqlHostParams(), run: mapSQL},
 		{Name: "map.pbi", Doc: "Power BI workspaces, models, reports and their lineage rows (a datasource feeds a model, a model serves a report)", run: mapPBI},
+		{Name: "map.dbx", Doc: "one explicitly selected Databricks job and its task dependencies: map.dbx <job id> [ws=alias]",
+			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}, {Name: "ws", Kind: "alias"}}, run: mapDbx},
 	}
 }
 
@@ -716,7 +726,7 @@ func adfPipeline(ctx context.Context, c *recipeCall) (*Table, error) {
 		return nil, err
 	}
 	acts, _ := firstPath(def, "activities", "properties.activities").([]any)
-	t := &Table{Cols: []string{"activity", "type", "after", "uses"}, Rows: [][]any{}}
+	t := &Table{Cols: []string{"activity", "type", "after", "uses", "package"}, Rows: [][]any{}}
 	for _, a := range acts {
 		o, ok := a.(*obj)
 		if !ok {
@@ -731,7 +741,7 @@ func adfPipeline(ctx context.Context, c *recipeCall) (*Table, error) {
 			}
 		}
 		t.Rows = append(t.Rows, []any{
-			str(o.vals["name"]), str(o.vals["type"]), strings.Join(after, ","), activityRefs(o),
+			str(o.vals["name"]), str(o.vals["type"]), strings.Join(after, ","), activityRefs(o), ssisDefinitionPackage(o),
 		})
 	}
 	return t, nil

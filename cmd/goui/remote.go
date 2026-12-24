@@ -492,6 +492,8 @@ func cmdHelper(args []string) error {
 	fs.BoolVar(&shellCfg.ADFWrite, "shell-adf-write", false, "allow the adf write actions (rerun, cancel): two steps, a preview and a confirm token; needs -shell az and the REST path")
 	var radarJSON string
 	fs.StringVar(&radarJSON, "radar", "", "run the Radar watch from this radar.json inside the helper (the schedule is read only from this file; the host can only pause, resume or force it once): see docs/plan-radar.md")
+	fs.StringVar(&shellCfg.RulesPath, "radar-rules", "", "reviewed rules.json for ADF failure classification (replaces the built-in rules; invalid files stop the helper)")
+	fs.StringVar(&shellCfg.SSISOutputsPath, "ssis-outputs", "", "reviewed SSIS package -> allowlisted blob paths/prefixes JSON (invalid files stop the helper)")
 	fs.Func("fix", "enable fixes: lease (break a blob lease on GOUI_FIX_LEASE_ALLOW, preview then confirm)", func(v string) error {
 		switch v {
 		case "lease":
@@ -805,7 +807,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update> [options]")
+		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|probe-input> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -817,7 +819,7 @@ func cmdRemote(args []string) error {
 	if sub == "probe-input" {
 		return cmdRemoteProbeInput(args[1:])
 	}
-	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "sql" || sub == "recipe" || sub == "dbx" || sub == "blob" || sub == "radar" || sub == "fix" || sub == "job" || sub == "disk" || sub == "update" {
+	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "dbx" || sub == "blob" || sub == "sql" || sub == "radar" || sub == "fix" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])
 	}
 	if sub == "keygen" {

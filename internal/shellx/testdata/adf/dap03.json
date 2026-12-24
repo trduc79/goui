@@ -1,0 +1,62 @@
+{
+  "runs": [
+    {
+      "pipelineName": "File_Service_Copy",
+      "runId": "33333333-3333-4333-8333-333333333333",
+      "invokedBy": {"invokedByType": "PipelineActivity"},
+      "status": "Failed",
+      "runStart": "2026-12-20T11:17:34Z",
+      "runEnd": "2026-12-20T11:17:54Z"
+    },
+    {
+      "pipelineName": "File_Service_Copy",
+      "runId": "44444444-4444-4444-8444-444444444444",
+      "invokedBy": {"invokedByType": "PipelineActivity"},
+      "status": "Succeeded",
+      "runStart": "2026-12-22T17:32:33Z",
+      "runEnd": "2026-12-22T17:33:18Z"
+    },
+    {
+      "pipelineName": "Notebook_Processor",
+      "runId": "55555555-5555-4555-8555-555555555555",
+      "invokedBy": {"invokedByType": "PipelineActivity"},
+      "status": "Failed",
+      "runStart": "2026-12-20T13:02:53Z",
+      "runEnd": "2026-12-20T13:04:07Z"
+    }
+  ],
+  "activities": {
+    "33333333-3333-4333-8333-333333333333": [
+      {"activityName": "Lookup_Parameters", "activityType": "Lookup", "status": "Succeeded", "activityRunStart": "2026-12-20T11:17:36Z"},
+      {"activityName": "Get_Filenames", "activityType": "GetMetadata", "status": "Succeeded", "activityRunStart": "2026-12-20T11:17:42Z"},
+      {"activityName": "Filter_Files", "activityType": "Filter", "status": "Succeeded", "activityRunStart": "2026-12-20T11:17:51Z", "output": {"ItemsCount": 0, "FilteredItemsCount": 0, "Value": []}},
+      {
+        "activityName": "If_Files_Exist",
+        "activityType": "IfCondition",
+        "status": "Failed",
+        "activityRunStart": "2026-12-20T11:17:51Z",
+        "error": {"errorCode": "InvalidTemplate", "message": "The expression 'empty(activity('Filter_Files').output.value[0])' cannot be evaluated because array index '0' cannot be selected from empty array."}
+      }
+    ],
+    "44444444-4444-4444-8444-444444444444": [
+      {"activityName": "Lookup_Parameters", "activityType": "Lookup", "status": "Succeeded", "activityRunStart": "2026-12-22T17:32:34Z"},
+      {"activityName": "Get_Filenames", "activityType": "GetMetadata", "status": "Succeeded", "activityRunStart": "2026-12-22T17:32:41Z"},
+      {"activityName": "Filter_Files", "activityType": "Filter", "status": "Succeeded", "activityRunStart": "2026-12-22T17:32:52Z", "output": {"ItemsCount": 2, "FilteredItemsCount": 2, "Value": [{}, {}]}},
+      {"activityName": "If_Files_Exist", "activityType": "IfCondition", "status": "Succeeded", "activityRunStart": "2026-12-22T17:32:52Z"},
+      {"activityName": "Copy_Data", "activityType": "Copy", "status": "Succeeded", "activityRunStart": "2026-12-22T17:32:53Z", "output": {"copyDuration": 7}}
+    ],
+    "55555555-5555-4555-8555-555555555555": [
+      {"activityName": "Lookup_Status", "activityType": "Lookup", "status": "Succeeded", "activityRunStart": "2026-12-20T13:02:57Z"},
+      {
+        "activityName": "Run_Notebook",
+        "activityType": "DatabricksNotebook",
+        "status": "Failed",
+        "activityRunStart": "2026-12-20T13:03:07Z",
+        "error": {"errorCode": "3204", "message": "Databricks execution failed with error state: Terminated, error message: Workload failed, see run output for details."},
+        "output": {"runError": "HTTP 401: API key is throttled", "executionDuration": 33}
+      },
+      {"activityName": "Log_Failure", "activityType": "SqlServerStoredProcedure", "status": "Succeeded", "activityRunStart": "2026-12-20T13:03:46Z"},
+      {"activityName": "Fail_All_Loads", "activityType": "Fail", "status": "Failed", "activityRunStart": "2026-12-20T13:04:06Z", "error": {"errorCode": "-1", "message": "AllTableLoadingFailed"}, "output": {"errorCode": "-1", "message": "AllTableLoadingFailed"}}
+    ]
+  }
+}

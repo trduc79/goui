@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -14,11 +15,14 @@ import (
 
 // The jobs the watch can run.
 const (
-	JobFailures = "failures"
-	JobRuns     = "runs"
-	JobDbx      = "dbx"
-	JobPbi      = "pbi"
-	JobMap      = "map"
+	JobFailures  = "failures"
+	JobRuns      = "runs"
+	JobDbx       = "dbx"
+	JobPbi       = "pbi"
+	JobMap       = "map"
+	JobMapSQL    = "map-sql"
+	JobProbes    = "probes"
+	JobHeartbeat = "heartbeat"
 )
 
 var jobs = []string{JobFailures, JobRuns, JobDbx, JobPbi, JobMap}
@@ -45,6 +49,7 @@ type Every struct {
 	Dbx      string  `json:"dbx,omitempty"`
 	Pbi      string  `json:"pbi,omitempty"`
 	Map      string  `json:"map,omitempty"`
+	Probes   string  `json:"probes,omitempty"`
 }
 
 // Followups are the limits on what one failure may fetch.
@@ -61,7 +66,11 @@ type Schedule struct {
 	Pbi         any       `json:"pbi,omitempty"`
 	Every       Every     `json:"every,omitempty"`
 	Followups   Followups `json:"followups,omitempty"`
+	Probes      string    `json:"probes,omitempty"`  // operator-installed probes.json, relative to radar.json
+	Targets     Targets   `json:"targets,omitempty"` // operator-approved target aliases
+	MapSQLHost  string    `json:"map_sql_host,omitempty"`
 	WhileLocked string    `json:"while_locked,omitempty"` // pause (default), run
+	Heartbeat   bool      `json:"heartbeat,omitempty"`
 }
 
 // LoadSchedule reads and validates radar.json.
@@ -82,11 +91,14 @@ func LoadSchedule(path string) (*Schedule, error) {
 
 // defaultEvery is the interval of a job when radar.json does not set one.
 var defaultEvery = map[string]time.Duration{
-	JobFailures: 10 * time.Minute,
-	JobRuns:     time.Hour,
-	JobDbx:      15 * time.Minute,
-	JobPbi:      30 * time.Minute,
-	JobMap:      24 * time.Hour,
+	JobFailures:  10 * time.Minute,
+	JobRuns:      time.Hour,
+	JobDbx:       15 * time.Minute,
+	JobPbi:       30 * time.Minute,
+	JobMap:       24 * time.Hour,
+	JobMapSQL:    24 * time.Hour,
+	JobProbes:    5 * time.Minute,
+	JobHeartbeat: time.Minute,
 }
 
 // Validate checks the whole file before the watch starts.
@@ -99,6 +111,7 @@ func (s *Schedule) Validate() error {
 	for _, d := range []struct{ name, v string }{
 		{"every.failures", s.Every.Failures}, {"every.runs", s.Every.Runs},
 		{"every.dbx", s.Every.Dbx}, {"every.pbi", s.Every.Pbi}, {"every.map", s.Every.Map},
+		{"every.probes", s.Every.Probes},
 	} {
 		if d.v != "" {
 			if _, err := time.ParseDuration(d.v); err != nil {
@@ -124,6 +137,16 @@ func (s *Schedule) Validate() error {
 	}
 	if s.Followups.PerFailure < 0 || s.Followups.PerHour < 0 {
 		return fmt.Errorf("followups are not negative")
+	}
+	if s.Probes != "" {
+		if !filepath.IsLocal(s.Probes) {
+			return fmt.Errorf("probes=%q must be a relative local file", s.Probes)
+		}
+		for alias, target := range s.Targets {
+			if target.Alias != alias || target.Kind != "fs" || !filepath.IsAbs(target.Root) {
+				return fmt.Errorf("target %q must have matching alias, fs kind and absolute root", alias)
+			}
+		}
 	}
 	return nil
 }
@@ -178,6 +201,8 @@ func (s *Schedule) Interval(job string, at time.Time, loc *time.Location) time.D
 		set = s.Every.Pbi
 	case JobMap:
 		set = s.Every.Map
+	case JobProbes:
+		set = s.Every.Probes
 	}
 	if set != "" {
 		if p, err := time.ParseDuration(set); err == nil && p > 0 {
@@ -215,6 +240,15 @@ func NewWatch(s *Schedule, at time.Time, loc *time.Location) *Watch {
 	for _, j := range jobs {
 		w.next[j] = at
 	}
+	if s.Probes != "" {
+		w.next[JobProbes] = at
+	}
+	if s.MapSQLHost != "" {
+		w.next[JobMapSQL] = at
+	}
+	if s.Heartbeat {
+		w.next[JobHeartbeat] = at
+	}
 	return w
 }
 
@@ -230,6 +264,9 @@ func (w *Watch) Jobs() []string {
 
 // NextRun is when a job runs next.
 func (w *Watch) NextRun(job string) time.Time { return w.next[job] }
+
+// SetSequence continues numbering after the last complete on-disk event.
+func (w *Watch) SetSequence(seq int64) { w.seq = seq }
 
 // Pause stops every job until Resume.
 func (w *Watch) Pause() { w.paused = true }
@@ -284,8 +321,12 @@ func (w *Watch) Tick(at time.Time) []string {
 // Event makes the next event record (the caller writes it to events.jsonl).
 func (w *Watch) Event(at time.Time, kind, ref, line string) Event {
 	w.seq++
-	if len(line) > 300 {
-		line = line[:300]
+	limit := 300
+	if kind == "packet" || kind == "run" || kind == "map" || kind == "update" {
+		return Event{Seq: w.seq, At: at.UTC(), Kind: kind, Ref: ref, Line: strings.TrimSpace(line)}
+	}
+	if len(line) > limit {
+		line = line[:limit]
 	}
 	return Event{Seq: w.seq, At: at.UTC(), Kind: kind, Ref: ref, Line: strings.TrimSpace(line)}
 }

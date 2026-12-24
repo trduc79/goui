@@ -1,6 +1,8 @@
 # Plan: Radar, pipeline triage, data map and daily monitoring
 
-Status: **partly implemented** (see "Implementation status" below). It builds on
+Status: **partially implemented**; see the
+[implementation status table](#implementation-status) below and the current
+[implementation status and gaps](radar-implementation-status.md). It builds on
 the shell work ([plan-powershell-helper.md](plan-powershell-helper.md): `az`,
 `sql`, the `adf.*` recipes and jobs) and on the bulk path
 ([plan-disktalk.md](plan-disktalk.md)). Phase R0 (facts from the real
@@ -2436,6 +2438,46 @@ The tests that exist are named after the code, not the table below: in
 25. Is Unity Catalog column lineage (`system.access.column_lineage`) enabled and
     readable by the Databricks login, and is Snowflake `ACCESS_HISTORY`
     available (Enterprise edition)?
+
+### Answers recorded for the current phase (2026-12-22)
+
+These are the operator's answers, not proof of granted roles, live access, or
+compliance approval. Deferred items remain open. No lease break, remote read,
+automatic message, or deployment is authorized by this record alone.
+
+| Question | Answer / current boundary | Still needed |
+|---|---|---|
+| 2. Blob lease role | Try the break operation and report success or failure; the operator does not want a separate preliminary lease-state check. | Specific approved containers/blob, actual role and access, and confirmation of the write scope. The existing gated preview/confirmation behavior remains until a separately reviewed change; do not infer a blanket lease-break grant. |
+| 3. Rerun | A gated rerun is wanted in a later stage. | Rerun policy and confirmation design later. |
+| 4. Power BI Scanner/Build | Possibly available, but not part of this stage. | Verify permissions when Power BI metadata work resumes. |
+| 5. Reports, SLAs, audiences | Obtain these from a CSV maintained outside this implementation team. | CSV location, schema, owner, and actual rows. |
+| 6. Runbooks | Keep Markdown runbooks in this repository first. | Specific runbook content and review owners. |
+| 7. AI-visible metadata | Decide later, including any in-dashboard Claude call. | Compliance approval before exposing additional redacted material to AI. |
+| 8. Daily brief | Wanted via Slack or Teams, but not in this stage. | Explicit sending approval, destination, and confirmation/routing policy later. |
+| 9. Shared dashboard | May be shared later; keep localhost personal for now. | Hosting and access-control decision later. |
+| 10. Databricks identity | Use an account that can trigger new jobs and write only in its own shared space, while viewing jobs and code. | Specific identity, effective permissions, and re-login owner. |
+| 11. Blob metrics | Possibly SQLite or cached files; cache results so the crawler does not reread unchanged data. A force flag should reread. | Actual source location/format, cursor semantics, and a reviewed persistence choice; this is not yet a decision to add SQLite to goui. |
+| 13. Five-minute datasets | None in this phase. | List for any later phase. |
+| 14. History retention | Keep daily and slower update history indefinitely; provide an explicit prune command. For future five-minute series/runs, default to two years. | Prune safety, backup/preview, and exact series classification. |
+| 15. Business groups | Manage membership in code/configuration rather than assume Power BI workspace groups. | Initial groups and maintenance workflow. |
+| 19. ETL code | Pull the repositories to the host and configure their local paths for discovery. | Repository list, authorized clone/pull access, and paths. |
+| 22. Volume counts | Aggregation is allowed only on explicitly whitelisted/configured aggregate tables, not arbitrary data tables. | Approved table list and query limits. |
+| 23. Probe CLIs | Only `az` and Databricks CLI in this phase; no AWS, Snowflake, or SFTP probes now. | Named profiles and effective access for the two in-scope CLIs. |
+| 25. Column lineage | Databricks Unity Catalog lineage is in scope; Snowflake is not in this phase. | Verify effective UC lineage access and metadata shape in the authorized session. |
+
+Questions 1, 12, 16-18, 20-21, and 24 remain unanswered or need
+separate approval. The questions above with a "Still needed" column are only
+partially settled.
+
+### Host cache and transport preference
+
+Use `~/goui` on the host as the cache location rather than treating the slow
+disktalk drive as the primary store for background-run results. Persist results
+locally first and move only the needed bounded data through disktalk. The
+exact home-path resolution, result format, retention, replay/ack semantics,
+and which commands opt into caching still need design before implementation.
+This preference does not change the current repository checkout or authorize
+an unreviewed migration of existing event logs.
 
 ## 14. Files to add or change
 

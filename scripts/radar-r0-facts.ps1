@@ -1,8 +1,8 @@
 # R0 facts, short enough to type back.
 # Run it in the remote session (where az / databricks / the factory access are):
 #   powershell -ExecutionPolicy Bypass -File radar-r0-facts.ps1
-# It only reads. It prints names, counts, codes and normalized messages - never
-# a token, a secret or a data value. Every section is capped.
+# It only reads. It prints names, counts and bounded codes, not raw CLI JSON,
+# profile records, error messages, tokens or data values. Every section is capped.
 param([string]$Match)
 $ErrorActionPreference = 'SilentlyContinue'
 $cap = 3
@@ -20,19 +20,6 @@ function JsonOf($text) {
   return ($t.Substring($i) | ConvertFrom-Json)
 }
 
-# A message with no data values: numbers, GUIDs and quoted values go.
-function Norm($m) {
-  if (-not $m) { return '' }
-  $m = $m -replace '\s+', ' '
-  $m = $m -replace 'https?://[^\s''"<>]+', { param($u) ($u -split '[?#]')[0] }
-  $m = $m -replace '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', '*'
-  $m = $m -replace "'[^']*'", "'?'"
-  $m = $m -replace '\d+', '#'
-  if ($m.Length -gt 90) { $m = $m.Substring(0, 90) + '...' }
-  return $m
-}
-
-Say 'host' ([Environment]::MachineName)
 Say 'ps' ($PSVersionTable.PSVersion.ToString())
 $goui = Get-Command goui
 Say 'goui' ($(if ($goui) { (goui version 2>$null | Select-Object -First 1) } else { 'no' }))
@@ -86,8 +73,7 @@ if ($az) {
     $hinted = @($names | Where-Object { $_ -match '(?i)ssis|dbx|databricks|master|extract|exec' } | Select-Object -First 10)
     $sample = @($hinted + @($names | Select-Object -First 10)) | Select-Object -Unique -First 10
     foreach ($p in $sample) {
-      $rawShow = (az datafactory pipeline show -g $rg --factory-name $df --name $p -o json 2>$null | Out-String)
-      $d = JsonOf $rawShow
+      $d = JsonOf (az datafactory pipeline show -g $rg --factory-name $df --name $p -o json 2>$null)
       $kids = @()
       $acts = @($d.properties.activities)
       if (-not $d.properties.activities) { $acts = @($d.activities) } # the show form may be flat
@@ -101,8 +87,6 @@ if ($az) {
     }
     Say 'scanned' ($defs.Count.ToString() + ' pipeline definitions (sampled of ' + $names.Count + ')')
     Say 'sample' (($sample | Select-Object -First 3) -join ',')
-    Say 'show-len' $rawShow.Length
-    Say 'show-head' (($rawShow -replace '\s+', ' ').Substring(0, [Math]::Min(90, ($rawShow -replace '\s+', ' ').Length)))
     $max = 0
     foreach ($p in $defs.Keys) {
       $cur, $n, $seen = $p, 1, @{}
@@ -119,19 +103,21 @@ if ($az) {
     Say 'dbx-activities' $databricks
     Say 'activity-types' (($types.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { $_.Key + '=' + $_.Value }) -join ' ')
 
-    # A week of failures: the leaf activity, its code and a safe message.
+    # A week of failures: activity types and bounded error codes, never messages.
     $to = (Get-Date).ToUniversalTime()
     $from = $to.AddDays(-7)
     $a = $from.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $b = $to.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $runs = JsonOf (az datafactory pipeline-run query-by-factory -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --filters operand=Status operator=Equals values=Failed --query "[].{p:pipelineName,id:runId}" -o json 2>$null)
-    Say 'failed-7d' (@($runs).Count)
+    Say 'failed-7d-sampled' (@($runs).Count)
     foreach ($r in @($runs) | Select-Object -First $cap) {
-      $acts = JsonOf (az datafactory activity-run query-by-pipeline-run --run-id $r.id -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --query "[?status=='Failed'].{t:activityType,a:activityName,c:error.errorCode,m:error.message}" -o json 2>$null)
+      $acts = JsonOf (az datafactory activity-run query-by-pipeline-run --run-id $r.id -g $rg --factory-name $df --last-updated-after $a --last-updated-before $b --query "[?status=='Failed'].{t:activityType,c:error.errorCode}" -o json 2>$null)
       foreach ($x in @($acts) | Select-Object -First 2) {
-        Say 'fail' ($x.t + ' ' + $x.c + ' ' + (Norm $x.m))
+        $type = if ("$($x.t)" -cmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') { $x.t } else { 'other' }
+        $code = if ("$($x.c)" -cmatch '^[A-Za-z][A-Za-z0-9_.-]{0,59}$') { $x.c } else { 'other' }
+        Say 'fail' ($type + ' ' + $code)
       }
-      if (-not $acts) { Say 'fail' ('run ' + $r.p + ' (no failed activity in the window)') }
+      if (-not $acts) { Say 'fail' 'no failed activity in the window' }
     }
 
     # Does the helper's az login reach Power BI? (yes/no, no token)
@@ -147,8 +133,11 @@ if ($az) {
 $dbx = Get-Command databricks
 Say 'dbx-cli' ($(if ($dbx) { (databricks --version 2>$null | Select-Object -First 1) } else { 'no' }))
 if ($dbx) {
-  foreach ($l in (databricks auth profiles 2>$null | Select-Object -First 6)) {
-    if ("$l".Trim()) { Say 'dbx-profile' ("$l".Trim()) }
+  $profileLines = @(databricks auth profiles 2>$null)
+  if ($LASTEXITCODE -eq 0) {
+    Say 'dbx-profiles-sampled' (@($profileLines | Select-Object -Skip 1 | Where-Object { "$_".Trim() }).Count)
+  } else {
+    Say 'dbx-profiles-sampled' 'unreadable'
   }
 }
 
