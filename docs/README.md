@@ -12,6 +12,7 @@
 | [plan-app-link.md](plan-app-link.md) | Native and web variants of the same app linked in one table, with capability-based planning and safe fallback (`goui applink`, MCP `goui_app_link`) |
 | [plan-edge-native.md](plan-edge-native.md) | Plan and status: native Edge control through UI Automation, without CDP (`goui edge`, MCP `goui_edge_*`; milestones 1-4 partly built) |
 | [plugins.md](plugins.md) | Driving other tools in the remote session: plugin manifests, the edge (edgeai) and godisktalk plugins, opt-in capabilities, cloning a profile, adding a plugin |
+| [plugin-integration.md](plugin-integration.md) | Setup companion to plugins.md: getting edgeai and godisktalk working end to end — placing the program, starting the edgeai hub, the `edgeai mcp` vs hub relationship, profiles, capabilities, verifying, and the env/flags reference |
 | [operations.md](operations.md) | Commands and flags, environment variables, billboard, safe typing, emergency stop, hub, updating the helper, deployment |
 | [remote-offline-tools.md](remote-offline-tools.md) | Bringing a portable tool (a zip) onto a hardened, offline remote session with `disk unzip`: verify, send, unpack, wire the environment, restart. The `powershell-portable` and `git-portable` skills follow it |
 | [metrics-and-tuning.md](metrics-and-tuning.md) | Metrics, dashboard, test runs, performance history, tuning |
