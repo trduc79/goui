@@ -55,6 +55,10 @@ func TestPlaceTool(t *testing.T) {
 		{"ssis_errors", args{}, "background", bg, []jobs.Resource{"remote:sql"}, []jobs.Resource{"session:remote"}},
 		{"fix_break_lease", args{}, "background", bg, []jobs.Resource{"remote:blob"}, []jobs.Resource{"session:remote"}},
 		{"goui_remote_update", args{}, "background", bg, []jobs.Resource{"session:remote"}, nil},
+		// The keep-alive tool only talks to the hub: background whatever the
+		// input mode, and it does not wait for the session.
+		{"goui_remote_keepalive", args{"action": "on"}, "", bg, []jobs.Resource{"remote:keepalive"}, nil},
+		{"goui_remote_keepalive", args{"action": "on"}, "foreground", bg, []jobs.Resource{"remote:keepalive"}, nil},
 		// The session window itself.
 		{"goui_remotedesktop_connect", args{}, "", bg, []jobs.Resource{"app:remotedesktop", "session:remote"}, nil},
 		{"goui_remotedesktop_status", args{}, "", bg, []jobs.Resource{"app:remotedesktop"}, nil},

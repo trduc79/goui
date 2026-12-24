@@ -34,7 +34,7 @@ import (
 // is not running.
 
 type hubRequest struct {
-	Cmd         string  `json:"cmd"` // call | status | stop | input | reload | credentials
+	Cmd         string  `json:"cmd"` // call | status | stop | input | reload | credentials | keepalive
 	Auth        string  `json:"auth"`
 	Call        string  `json:"call,omitempty"` // per-call token: routes input to its command
 	Op          uint8   `json:"op,omitempty"`
@@ -51,6 +51,9 @@ type hubRequest struct {
 	Technique   string  `json:"technique,omitempty"` // background delivery: post, focus, attach, sendtimeout, char
 	Strict      bool    `json:"strict,omitempty"`
 	TypeDelayMs float64 `json:"type_delay_ms,omitempty"`
+	KeepAlive   string  `json:"keep_alive,omitempty"` // keepalive: on, off or status
+	EveryMs     int64   `json:"every_ms,omitempty"`   // keepalive on: quiet time before a ping
+	ForMs       int64   `json:"for_ms,omitempty"`     // keepalive on: when it ends by itself (0 = no end)
 }
 
 type hubReply struct {
@@ -88,6 +91,9 @@ type hubJob struct {
 	ctx    context.Context
 	reply  chan hubReply
 	queued time.Time
+	// keepAlive marks the hub's own keep-alive ping: it is not counted as a
+	// command in the hub status.
+	keepAlive bool
 }
 
 type hubServer struct {
@@ -104,6 +110,12 @@ type hubServer struct {
 	stats *hubStats
 	// locate finds the remote session window for a request (tests replace it).
 	locate func(hwnd uintptr) (session, input uintptr, err error)
+
+	// ka is the keep-alive (hub_keepalive.go); isLocked and inUse replace its
+	// checks of this PC and the session window in tests.
+	ka       keepAlive
+	isLocked func() bool
+	inUse    func(session uintptr, within time.Duration) bool
 
 	// stdin routing for the running command, shared with the connection
 	// goroutines that carry input requests
@@ -648,7 +660,9 @@ func (h *hubServer) runJob(job *hubJob, aud *remoteAudit) hubReply {
 			rep.Err = "helper: " + string(res.Data)
 			return rep
 		}
-		h.stats.commandDone() // a successful command, not a retried attempt
+		if !job.keepAlive {
+			h.stats.commandDone() // a successful command, not a retried attempt
+		}
 		rep.OK, rep.Data = true, res.Data
 		return rep
 	}
@@ -692,14 +706,25 @@ func (h *hubServer) worker(ctx context.Context, stop context.CancelFunc) {
 				lastActive = time.Now()
 				continue
 			}
-			job.reply <- h.run(job)
+			rep := h.run(job)
+			var reached *hubRequest
+			if rep.Session != 0 {
+				reached = &job.req // the keep-alive pings where commands work
+			}
+			h.ka.activity(time.Now(), reached)
+			job.reply <- rep
 			h.stats.setQueued(len(h.jobs))
 			lastActive = time.Now()
 		case <-tk.C:
 			if h.sess != nil && (!h.sess.Alive() || time.Since(h.lastDone) >= h.reuse) {
 				h.dropSession(true) // free the helper and give the window back
 			}
-			if h.sess == nil && h.idle > 0 && time.Since(lastActive) >= h.idle {
+			if h.keepAliveTick(ctx) {
+				lastActive = time.Now()
+			}
+			// A hub keeping the session alive stays up: it exits only when
+			// keep-alive is off (or has ended) and the idle time has passed.
+			if h.sess == nil && h.idle > 0 && !h.ka.enabled() && time.Since(lastActive) >= h.idle {
 				rdpbridge.Logf("hub: idle for %v, exiting", h.idle)
 				stop()
 			}
@@ -745,7 +770,10 @@ func (h *hubServer) handle(ctx context.Context, stop context.CancelFunc, c net.C
 	}
 	switch req.Cmd {
 	case "status":
-		reply(hubReply{OK: true, Status: h.stats.String()})
+		reply(hubReply{OK: true, Status: h.stats.String() + "; " + h.ka.status(time.Now())})
+		return
+	case "keepalive":
+		reply(h.keepAliveRequest(req))
 		return
 	case "stop":
 		reply(hubReply{OK: true, Status: "stopping"})
@@ -797,6 +825,7 @@ func cmdRemoteHub(args []string) error {
 	var diskDir, diskRecv string
 	fs.StringVar(&diskDir, "disk-dir", "", "run the disk collector on this folder (the one the RDP client redirects, e.g. G:\\goui-disk); env GOUI_DISK_DIR")
 	fs.StringVar(&diskRecv, "disk-recv", "", "where received results are kept (default %LOCALAPPDATA%\\goui\\disk\\recv)")
+	keepAliveEvery, keepAliveFor := addKeepAliveHubFlags(fs)
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -876,6 +905,7 @@ func cmdRemoteHub(args []string) error {
 	}
 	h := &hubServer{key: key, auth: auth, reuse: reuse, idle: idle, jobs: make(chan *hubJob, 64), stats: newHubStats(reuse), locate: locateSession}
 	rdpbridge.Logf("hub: started (key fingerprint %s), session kept %v after the last command", fingerprint(key), reuse)
+	h.startKeepAliveFromFlags(*keepAliveEvery, *keepAliveFor)
 	h.listen(ctx, stop, ln)
 	rdpbridge.Logf("hub: stopped")
 	return nil

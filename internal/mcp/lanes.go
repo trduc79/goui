@@ -132,7 +132,12 @@ func placeTool(name string, a args, remoteInput string) placement {
 		remoteMode = jobs.Background
 	}
 
-	// Remote commands, through the hub.
+	// Remote commands, through the hub. goui_remote_keepalive only sets or
+	// reads the hub's keep-alive (the hub sends the pings itself, in the
+	// background), so it never waits for the session.
+	if name == "goui_remote_keepalive" {
+		return placement{mode: jobs.Background, resources: []jobs.Resource{"remote:keepalive"}, known: true}
+	}
 	if name == "goui_remote_update" {
 		return placement{mode: remoteMode, resources: []jobs.Resource{sessionLock}, known: true}
 	}
