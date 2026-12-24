@@ -32,7 +32,7 @@ remote session) or both. A flag, where there is one, wins over the variable.
 | `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen`); must be equal on both sides |
 | `GOUI_STRICT=1` | host | same as `-strict`: never press Enter unless the target was just verified |
 | `GOUI_CODE_RESISTANCE` | both | billboard code error correction `low` (default), `medium`, `high`; must match |
-| `GOUI_REMOTE_INPUT` | host | input mode of every remote command: `foreground` (default), `background` or `auto` (same as `-input`; the MCP remote tools follow it) |
+| `GOUI_REMOTE_INPUT` | host | input mode of every remote command: `background` (default), `foreground` or `auto` (same as `-input`; the MCP remote tools follow it) |
 | `GOUI_DEBUG=1` | helper | same as `-debug` |
 | `GOUI_SESSION_TIMEOUT` | helper | same as `-session-timeout`, e.g. `45s` |
 | `GOUI_SHELL` | helper | same as `-shell` (`az`, `sql`, `ps`, `cmd`) |

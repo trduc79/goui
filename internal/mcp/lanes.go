@@ -108,8 +108,8 @@ var windowTools = map[string]bool{
 }
 
 // remoteInputMode is the input mode the MCP remote tools run with: they pass
-// no -input, so the goui remote child takes GOUI_REMOTE_INPUT (default
-// foreground).
+// no -input, so the goui remote child takes GOUI_REMOTE_INPUT (empty means
+// background, rdpbridge.DefaultInputMode).
 func remoteInputMode() string {
 	return strings.ToLower(strings.TrimSpace(os.Getenv("GOUI_REMOTE_INPUT")))
 }
@@ -124,8 +124,11 @@ func placeTool(name string, a args, remoteInput string) placement {
 		}
 		return nil
 	}
-	remoteMode := jobs.Foreground // foreground and auto may bring the session forward (13.2)
-	if remoteInput == "background" {
+	// Empty is the default, background. Foreground and auto may bring the
+	// session forward (13.2); an unknown mode is refused by the child, and
+	// waits in the foreground lane meanwhile.
+	remoteMode := jobs.Foreground
+	if remoteInput == "" || remoteInput == "background" {
 		remoteMode = jobs.Background
 	}
 

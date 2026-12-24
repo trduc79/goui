@@ -969,7 +969,7 @@ func cmdRemote(args []string) error {
 // GOUI_REMOTE_INPUT), and returns a function that reads them once the flags
 // are parsed.
 func addInputFlags(fs *flag.FlagSet) func() (rdpbridge.HostOptions, error) {
-	mode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: foreground (default), background (post key/mouse messages instead of taking focus) or auto (background, or foreground when background fails while connecting); env GOUI_REMOTE_INPUT")
+	mode := fs.String("input", os.Getenv("GOUI_REMOTE_INPUT"), "input mode: background (default: post key/mouse messages while the session stays behind your windows), foreground (bring the session to the front and type real keystrokes) or auto (background, or foreground when background fails while connecting); env GOUI_REMOTE_INPUT")
 	technique := fs.String("technique", "auto", "background input delivery (with -input background or auto): auto (probe lines pick focus, attach or sendtimeout when the helper echoes them; otherwise the last that worked, or focus), focus (WM_SETFOCUS), attach (AttachThreadInput+SetFocus), sendtimeout, post or char (WM_CHAR, known negative)")
 	return func() (rdpbridge.HostOptions, error) {
 		m, err := rdpbridge.ParseInputMode(*mode)

@@ -26,8 +26,10 @@ lanes (#101, `internal/mcp/lanes.go`: `goui_queue_submit` tool, background
 limit 2) and probe 7b (#102, op `ExecProbeFocus` 0x2F, `cmd/goui/remote_probefocus.go`).
 Step 10 is half built: the helper side (`Executor.SetMaxParallel`,
 `rdpbridge.DrivesWindows`, #103) is in `cmd/goui/remote.go`; the hub side (a
-worker per lane, exclusive per remote target) is not built. Step 11 (`auto` as
-the default) is not done: the default is still `foreground`. Open by hand: R4,
+worker per lane, exclusive per remote target) is not built. Step 11 was
+decided by the owner on 2026-12-24 in favour of `background`, not `auto`, as
+the default: an empty `-input`/`GOUI_REMOTE_INPUT` never brings the session
+forward, and `foreground` or `auto` are opt-in. Open by hand: R4,
 the lock run, holding Shift, the Windows App ladder run, 7b's live run, and
 decisions 3 to 6 of section 15.
 
@@ -268,7 +270,8 @@ to Word or Excel, then Ctrl+Z) disappears. The remaining risks are remote:
    A fallback in the middle of a command brings the session forward while a
    local foreground job may be running, which breaks the lane rule (13.9).
    The mode is decided once, at connect (13.2).
-   Default: `foreground` until the owner approves (section 6).
+   Default: `background` since 2026-12-24 (owner decision; it was
+   `foreground` until then).
 4. **Queue:** in background mode remote jobs leave `jobs.Foreground` and run
    in the background lane with `window:<session>` and `session:<sid>`
    exclusive.

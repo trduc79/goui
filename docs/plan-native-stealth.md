@@ -154,7 +154,8 @@ modifier state from the real keyboard. The options, from safest to riskiest:
 - [input-modes.md](input-modes.md) and `inputmode.Table` say that **remote
   host: every command** is foreground. Since #88-#93 the link can run with
   `-input background` (or `auto`), and the shell commands take `-input`. The
-  default is still foreground (`GOUI_REMOTE_INPUT` empty). The rows should list
+  default is now background (`GOUI_REMOTE_INPUT` empty, decision 1 in section
+  8). The rows should list
   both modes, and the background one should be marked measured
   (plan-stealth-input section 11).
 - `act` rows: once 2.2 lands, "app with no web view" becomes background with
@@ -291,7 +292,9 @@ sections 2 and 9.3.
 ## 8. Decisions needed from the owner
 
 1. Should remote app commands default to background input when the helper
-   supports it, or stay opt-in through `GOUI_REMOTE_INPUT`?
+   supports it, or stay opt-in through `GOUI_REMOTE_INPUT`? **Decided
+   2026-12-24: background is the default for every remote command;
+   `GOUI_REMOTE_INPUT=foreground` (or `-input foreground`) opts back in.**
 2. Is the AutoIt `SetKeyboardState` approach for modifier chords acceptable,
    or must chords always use UIA, `WM_COMMAND` or the foreground?
 3. When a background attempt cannot be verified, should a read-only command
