@@ -1,6 +1,7 @@
 package disktalk
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1448,6 +1450,152 @@ func (h *Helper) install(req shellreq.DiskReq) ([]byte, error) {
 	_ = os.RemoveAll(dir) // consumed
 	h.cfg.Audit("disk.install", map[string]any{"uid": XIDString(uid), "target": req.Target, "msg": msg})
 	return marshalJSON(map[string]any{"target": req.Target, "msg": msg})
+}
+
+// Bounds on one unzip, so a crafted archive cannot exhaust the remote's disk or
+// its file table (a zip bomb). The staged upload is kept, not removed, so the
+// operator can retry to a different place.
+const (
+	maxUnzipFiles = 50000
+	maxUnzipBytes = 2 << 30 // uncompressed, in all
+	maxUnzipFile  = 1 << 30 // one entry
+)
+
+// unzip extracts a verified staged upload (a .zip) into a directory on the
+// remote. It needs -disk-update like pull and install: the disk path alone must
+// never put files on this machine. It refuses entries that would escape the
+// destination (zip slip), is bounded against zip bombs, and never runs anything
+// it writes.
+func (h *Helper) unzip(req shellreq.DiskReq) ([]byte, error) {
+	if !h.cfg.Update {
+		return nil, errors.New("disk unzip: uploads are off; start the helper with -disk-update to allow them")
+	}
+	uid, err := ParseXID(req.UID)
+	if err != nil {
+		return nil, fmt.Errorf("disk unzip: %w", err)
+	}
+	dest := filepath.Clean(strings.TrimSpace(req.To))
+	if req.To == "" {
+		return nil, errors.New("disk unzip: give the destination directory (-to)")
+	}
+	if !filepath.IsAbs(dest) {
+		return nil, errors.New("disk unzip: the destination must be an absolute path")
+	}
+	dir := join(h.cfg.UploadDir, XIDString(uid))
+	b, err := os.ReadFile(join(dir, uploadMetaName))
+	if err != nil {
+		return nil, fmt.Errorf("disk unzip: nothing verified was uploaded as %s", req.UID)
+	}
+	var meta uploadMeta
+	if json.Unmarshal(b, &meta) != nil || meta.Name == "" || meta.SHA == "" {
+		return nil, fmt.Errorf("disk unzip: %s has no upload record", req.UID)
+	}
+	src := join(dir, filepath.Base(meta.Name))
+	if err := verifySHA(src, meta.SHA); err != nil {
+		return nil, fmt.Errorf("disk unzip: %w", err)
+	}
+	zr, err := zip.OpenReader(src)
+	if err != nil {
+		return nil, fmt.Errorf("disk unzip: %s is not a readable zip: %w", filepath.Base(src), err)
+	}
+	defer zr.Close()
+	if len(zr.File) > maxUnzipFiles {
+		return nil, fmt.Errorf("disk unzip: the archive holds %d entries (limit %d)", len(zr.File), maxUnzipFiles)
+	}
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		return nil, err
+	}
+	var files, dirs int
+	var total int64
+	for _, f := range zr.File {
+		full, ok := safeJoin(dest, f.Name)
+		if !ok {
+			return nil, fmt.Errorf("disk unzip: entry %q would escape the destination", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(full, 0o700); err != nil {
+				return nil, err
+			}
+			dirs++
+			continue
+		}
+		if f.UncompressedSize64 > maxUnzipFile {
+			return nil, fmt.Errorf("disk unzip: %q is larger than %d MB", f.Name, maxUnzipFile>>20)
+		}
+		total += int64(f.UncompressedSize64)
+		if total > maxUnzipBytes {
+			return nil, fmt.Errorf("disk unzip: the archive expands past %d MB", maxUnzipBytes>>20)
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			return nil, err
+		}
+		if err := writeZipEntry(f, full); err != nil {
+			return nil, fmt.Errorf("disk unzip: %q: %w", f.Name, err)
+		}
+		files++
+	}
+	h.cfg.Audit("disk.unzip", map[string]any{"uid": XIDString(uid), "to": dest, "files": files, "dirs": dirs, "bytes": total})
+	return marshalJSON(map[string]any{"uid": XIDString(uid), "to": dest, "files": files, "dirs": dirs, "bytes": total})
+}
+
+// verifySHA streams a file and checks its sha256 (lower hex) without reading it
+// whole into memory.
+func verifySHA(path, want string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return err
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != want {
+		return errors.New("the staged file no longer matches its sha256")
+	}
+	return nil
+}
+
+// safeJoin joins a zip entry name onto base and reports whether it stays inside
+// base: no absolute path, no drive letter and no ".." escape. A backslash counts
+// as a separator too, since a zip made on Windows may use one.
+func safeJoin(base, name string) (string, bool) {
+	name = strings.ReplaceAll(name, `\`, "/")
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, ":") {
+		return "", false
+	}
+	clean := filepath.Clean(filepath.FromSlash(name))
+	if clean == ".." || clean == "." || filepath.IsAbs(clean) {
+		return "", false
+	}
+	full := filepath.Join(base, clean)
+	rel, err := filepath.Rel(base, full)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return full, true
+}
+
+// writeZipEntry copies one file entry to dest, bounded so a lying header cannot
+// write more than maxUnzipFile bytes.
+func writeZipEntry(f *zip.File, dest string) error {
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, &io.LimitedReader{R: rc, N: maxUnzipFile + 1})
+	if err == nil && n > maxUnzipFile {
+		err = fmt.Errorf("entry is larger than %d MB", maxUnzipFile>>20)
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // gc removes the staging of finished transfers after Keep.

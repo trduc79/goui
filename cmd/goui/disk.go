@@ -469,14 +469,64 @@ func planDiskCall(args []string, c shellCLI) (remoteCall, error) {
 				req.Upto = n
 			}
 		}
+	case shellreq.DiskUnzip:
+		// goui remote disk unzip <upload-id> -to <dir>: unpack a staged upload
+		// (from disk put) into a directory on the remote. The helper needs
+		// -disk-update, like install.
+		uid, to, uerr := parseUnzipArgs(args[1:])
+		if uerr != nil {
+			return remoteCall{}, uerr
+		}
+		req.Fmt, req.UID, req.To = "", uid, to
+		render = func(res []byte, _ uintptr) error {
+			var m map[string]any
+			if e := json.Unmarshal(res, &m); e != nil {
+				return e
+			}
+			if c.asJSON {
+				return printJSON(m)
+			}
+			fmt.Printf("unzipped %v files (%v bytes) to %v\n", num0(m["files"]), num0(m["bytes"]), m["to"])
+			return nil
+		}
 	default:
-		return remoteCall{}, fmt.Errorf("unknown disk command %q (status, probe, export, resend, cancel, resume, ack)", req.Op)
+		return remoteCall{}, fmt.Errorf("unknown disk command %q (status, probe, export, resend, cancel, resume, ack, unzip)", req.Op)
 	}
 	if err != nil {
 		return remoteCall{}, err
 	}
 	arg, err := marshalArg(req)
 	return remoteCall{op: rdpbridge.ExecDisk, arg: arg, render: render}, err
+}
+
+// parseUnzipArgs reads "<upload-id> -to <dir>" (the flag may come before or
+// after the id, and -to=<dir> is accepted too).
+func parseUnzipArgs(args []string) (uid, to string, err error) {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "-to" || args[i] == "--to":
+			if i+1 >= len(args) {
+				return "", "", errors.New("disk unzip: -to needs a directory")
+			}
+			i++
+			to = args[i]
+		case strings.HasPrefix(args[i], "-to="):
+			to = strings.TrimPrefix(args[i], "-to=")
+		case strings.HasPrefix(args[i], "--to="):
+			to = strings.TrimPrefix(args[i], "--to=")
+		default:
+			pos = append(pos, args[i])
+		}
+	}
+	if len(pos) != 1 || to == "" {
+		return "", "", errors.New("usage: goui remote disk unzip <upload-id> -to <dir>")
+	}
+	uid = strings.TrimPrefix(pos[0], "@")
+	if b, e := hex.DecodeString(uid); e != nil || len(b) != 8 {
+		return "", "", fmt.Errorf("disk unzip: %q is not a 16-hex upload id (from disk put)", pos[0])
+	}
+	return uid, to, nil
 }
 
 func diskRenderer(c shellCLI) func(res []byte, session uintptr) error {
