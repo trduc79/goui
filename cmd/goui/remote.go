@@ -1011,9 +1011,43 @@ type remoteConn struct {
 	module, quiet     int
 	resistance        string
 	timeout           time.Duration
+	timeoutSet        bool // the user passed -timeout; do not override it with a size-based default
 	typeDelay         time.Duration
 	input             rdpbridge.HostOptions
 	helper            *string // when set, receives the helper's goui build (helperBuild)
+}
+
+// sizedTimeout is a conservative client deadline for moving or expanding `bytes`
+// over the redirected drive: a base (connect, hashing, a possible restart) plus
+// a pessimistic floor throughput, capped. It is only a default; an explicit
+// -timeout always wins (remoteConn.timeoutSet). The numbers are deliberately
+// generous and meant to be tuned once real throughput is profiled.
+func sizedTimeout(bytes int64) time.Duration {
+	const (
+		base  = 2 * time.Minute
+		floor = 256 << 10 // bytes/sec assumed on a loaded VM over the share
+		limit = 30 * time.Minute
+	)
+	if bytes < 0 {
+		bytes = 0
+	}
+	d := base + time.Duration(bytes/floor)*time.Second
+	if d > limit {
+		d = limit
+	}
+	return d
+}
+
+// withSizedTimeout raises c.timeout to a size-based default when the user did not
+// set -timeout and the default is larger. A large upload or unpack no longer
+// fails on the fixed 3-minute default.
+func (c remoteConn) withSizedTimeout(bytes int64) remoteConn {
+	if !c.timeoutSet {
+		if t := sizedTimeout(bytes); t > c.timeout {
+			c.timeout = t
+		}
+	}
+	return c
 }
 
 // hubInputFields are the input settings of a hub request. Posted is still set

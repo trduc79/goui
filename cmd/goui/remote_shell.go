@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -565,6 +566,11 @@ func cmdRemoteShell(sub string, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "timeout" {
+			c.timeoutSet = true
+		}
+	})
 	if cli.list {
 		if sub == "adf" || sub == "dbx" || sub == "blob" || sub == "recipe" || sub == "sql" {
 			for _, l := range shellx.RecipeNames() {
@@ -609,6 +615,13 @@ func cmdRemoteShell(sub string, args []string) error {
 	}
 	if sub == "disk" && len(fs.Args()) > 0 && fs.Args()[0] == "queue" {
 		return queueRequest(fs.Args()[1:], cli, c)
+	}
+	if sub == "disk" && len(fs.Args()) > 0 && fs.Args()[0] == "unzip" && !c.timeoutSet {
+		// Expanding a large archive on a loaded VM can take several minutes; the
+		// host does not know the staged size, so use a generous default.
+		if t := 15 * time.Minute; t > c.timeout {
+			c.timeout = t
+		}
 	}
 	call, err := planShellCall(sub, fs.Args(), cli)
 	if err != nil {
