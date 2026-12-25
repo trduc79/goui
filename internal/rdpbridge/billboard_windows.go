@@ -65,8 +65,10 @@ type Billboard struct {
 	logFont  uintptr // created on the UI thread at first paint
 
 	// The tab of a docking helper is a second Billboard that never activates
-	// (passive): it runs onClick when clicked.
+	// (passive): it shows caption under its code and runs onClick when clicked.
 	passive bool
+	caption string
+	capFont uintptr // created on the UI thread at first paint
 	onClick func()
 	// Docking: leaving draws the code red while the focus is still held, hidden
 	// says the window is off screen, lastInput is the last typed character or
@@ -558,6 +560,31 @@ func (bb *Billboard) show() {
 	bb.invalidate()
 }
 
+// paintCaption writes the tab's caption in the strip under its code, in a font
+// that reaches the scripts of the greetings. Caller holds bb.mu.
+func (bb *Billboard) paintCaption(hdc uintptr, w, h int32) {
+	if bb.caption == "" {
+		return
+	}
+	if bb.capFont == 0 {
+		face := utf16ptr("Segoe UI")
+		bb.capFont, _, _ = procCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(face))) // height -14
+	}
+	r := rectStruct{0, h - tabLabelHeight, w, h}
+	old, _, _ := procSelectObject.Call(hdc, bb.capFont)
+	procSetBkMode.Call(hdc, 1) // TRANSPARENT
+	procSetTextColor.Call(hdc, 0x00202020)
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(bb.caption))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	procSelectObject.Call(hdc, old)
+}
+
+func (bb *Billboard) setCaption(s string) {
+	bb.mu.Lock()
+	bb.caption = s
+	bb.mu.Unlock()
+	bb.invalidate()
+}
+
 // expirePartial drops a half-typed line older than partialTTL. It runs on the
 // UI thread.
 func (bb *Billboard) expirePartial(now time.Time) {
@@ -696,6 +723,7 @@ func (bb *Billboard) paint(hwnd uintptr) {
 	}
 	bb.paintLog(target)
 	bb.paintButtons(target)
+	bb.paintCaption(target, w, h)
 	bb.mu.Unlock()
 
 	if target == memdc && memdc != 0 {

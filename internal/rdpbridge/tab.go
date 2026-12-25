@@ -52,8 +52,8 @@ const tabInUseBit = 0x80
 // on a client scaled below 0.75), 120 px with its quiet zone, 12 bytes.
 var TabParams = visualcode.Params{N: 16, Module: 6, Quiet: 2, Resistance: visualcode.ResistanceLow}
 
-// tabLabelHeight is the blank strip under the tab's code. The host clicks there,
-// so the pointer does not rest on the code.
+// tabLabelHeight is the strip under the tab's code that holds its greeting. The
+// host clicks there, so the pointer does not rest on the code.
 const tabLabelHeight = 20
 
 // TabSize is the size of the tab window.
