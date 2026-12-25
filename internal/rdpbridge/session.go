@@ -682,13 +682,22 @@ func (s *HostSession) setInput(mode InputMode, fallback string, tech InputTechni
 	s.input, s.fallback, s.technique = mode, fallback, tech
 }
 
-// NotSentError reports that a command was not delivered to the helper, so the
-// caller may reconnect and send it again. (If only the last acknowledgement was
-// lost the helper may already have run it, so retry only commands that are safe
-// to repeat or only on a session that was kept open.)
+// NotSentError reports that the delivery of a command to the helper was not
+// confirmed. Unless MaybeDelivered is true, nothing of it was written and the
+// caller may reconnect and send it again.
 type NotSentError struct{ Err error }
 
-func (e *NotSentError) Error() string { return "command not delivered: " + e.Err.Error() }
+// MaybeDelivered reports that the command was written but not acknowledged: the
+// helper may have run it, so sending it again could run it twice.
+func (e *NotSentError) MaybeDelivered() bool { return errors.Is(e.Err, ErrSendAbandoned) }
+
+func (e *NotSentError) Error() string {
+	if e.MaybeDelivered() {
+		return "command delivery not confirmed (it may have run: check before repeating it): " + e.Err.Error()
+	}
+	return "command not delivered: " + e.Err.Error()
+}
+
 func (e *NotSentError) Unwrap() error { return e.Err }
 
 // SetRelease registers what Release does.
@@ -770,9 +779,12 @@ func (s *HostSession) Close() error {
 	for _, f := range bye {
 		f()
 	}
-	bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// The timeout covers typing the goodbye, not only its acknowledgement. On a
+	// link closed by an abandoned command this fails at once and the helper
+	// leaves the session on its idle timeout or at the next knock.
+	bctx, bcancel := context.WithTimeout(context.Background(), 8*time.Second)
 	if err := s.pipe.SendMessage(bctx, Pack([]byte{OpBye})); err != nil {
-		Logf("host: goodbye sent, no acknowledgement (%v)", err)
+		Logf("host: goodbye not acknowledged (%v)", err)
 	} else {
 		Logf("host: goodbye sent")
 	}
@@ -828,7 +840,7 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
 		defer c()
 	}
-	if err := s.pipe.SendMessage(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	if err := s.pipe.SendMessageOrClose(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
 		if ctx.Err() == nil {
 			return Result{}, &NotSentError{Err: err}
 		}
@@ -894,7 +906,7 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
 		defer c()
 	}
-	if err := s.pipe.SendMessage(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	if err := s.pipe.SendMessageOrClose(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
 		if ctx.Err() == nil {
 			return Result{}, &NotSentError{Err: err}
 		}
@@ -918,8 +930,9 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 		go func() {
 			defer func() {
 				// Best effort: never leave the remote stdin open when we stop
-				// streaming (input closed, send failed or call returned).
-				eofCtx, c := context.WithTimeout(context.Background(), time.Second)
+				// streaming (input closed, send failed or call returned). The
+				// timeout covers typing the line, not only its acknowledgement.
+				eofCtx, c := context.WithTimeout(context.Background(), 10*time.Second)
 				_ = s.pipe.SendMessage(eofCtx, Pack(Input{ID: id, EOF: true}.Encode()))
 				c()
 			}()

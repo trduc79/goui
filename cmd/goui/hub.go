@@ -415,14 +415,14 @@ func inputPump(ctx context.Context, sess inputSender, in <-chan execInput, idCh 
 	var id uint32
 	haveID := false
 	var buf []execInput
+	// Bounded by the command's own context only: a shorter limit would cut off
+	// the typing of a line, and the last line (EOF) has no later send to finish it.
 	deliver := func(item execInput) {
-		ictx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
 		var err error
 		if item.eof {
-			err = sess.SendInputEOF(ictx, id)
+			err = sess.SendInputEOF(ctx, id)
 		} else {
-			err = sess.SendInput(ictx, id, item.data)
+			err = sess.SendInput(ctx, id, item.data)
 		}
 		if err != nil {
 			rdpbridge.Logf("hub: input delivery failed: %v", err)
@@ -643,10 +643,9 @@ func (h *hubServer) runJob(job *hubJob, aud *remoteAudit) hubReply {
 		rep.CallMs = time.Since(t0).Milliseconds()
 		h.lastDone = time.Now()
 		if err != nil {
-			var ns *rdpbridge.NotSentError
-			if reused && errors.As(err, &ns) && attempt == 0 && !rdpbridge.IsStreamOp(req.Op) { // a stream cannot replay its stdin
-				// The helper dropped the session while the hub kept it open: start
-				// over with a fresh one and send the command again.
+			if attempt == 0 && mayResend(err, reused, job.keepAlive, req.Op) {
+				// The kept-open session failed before the command left (or it was
+				// the hub's ping): start over with a fresh one and send it again.
 				rdpbridge.Logf("hub: the open session is gone (%v), reconnecting", err)
 				h.dropSession(false)
 				continue
@@ -668,6 +667,15 @@ func (h *hubServer) runJob(job *hubJob, aud *remoteAudit) hubReply {
 	}
 	rep.Err = "could not reconnect to the helper"
 	return rep
+}
+
+// mayResend reports whether a failed command may be sent again on a new session
+// without the risk of running it twice: it went to a kept-open session and
+// either nothing of it was written or it is the hub's own ping. A stream cannot
+// replay its stdin.
+func mayResend(err error, reused, keepAlive bool, op uint8) bool {
+	var ns *rdpbridge.NotSentError
+	return reused && errors.As(err, &ns) && (keepAlive || !ns.MaybeDelivered()) && !rdpbridge.IsStreamOp(op)
 }
 
 // reloadJob runs on the worker (it may drop the session) and answers a

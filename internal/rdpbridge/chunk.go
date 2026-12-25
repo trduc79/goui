@@ -46,8 +46,19 @@ var (
 )
 
 // SendMessage splits msg into chunks and sends them in order. It blocks until
-// the last chunk is acknowledged.
+// the last chunk is acknowledged. An abandoned message may still be delivered
+// later, ahead of the next one.
 func (m *MessagePipe) SendMessage(ctx context.Context, msg []byte) error {
+	return m.send(ctx, msg, m.link.SendBatch)
+}
+
+// SendMessageOrClose is SendMessage for a message that must not arrive after the
+// caller has given up on it; see Link.SendBatchOrClose.
+func (m *MessagePipe) SendMessageOrClose(ctx context.Context, msg []byte) error {
+	return m.send(ctx, msg, m.link.SendBatchOrClose)
+}
+
+func (m *MessagePipe) send(ctx context.Context, msg []byte, batch func(context.Context, [][]byte) error) error {
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()
 
@@ -68,7 +79,7 @@ func (m *MessagePipe) SendMessage(ctx context.Context, msg []byte) error {
 		chunk = append(chunk, msg[start:end]...)
 		chunks = append(chunks, chunk)
 	}
-	return m.link.SendBatch(ctx, chunks)
+	return batch(ctx, chunks)
 }
 
 // ReceiveMessage returns the next fully reassembled message.
