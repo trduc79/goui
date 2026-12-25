@@ -46,7 +46,7 @@ func TestBillboardMenu(t *testing.T) {
 		t.Errorf("wrong item ran: edge=%d all=%d", one.Load(), all.Load())
 	}
 	x, y = center(bb.menuButtonRect())
-	bb.click(x, y) // open again
+	bb.click(x, y)     // open again
 	bb.click(100, 100) // somewhere else
 	if isOpen() {
 		t.Error("menu stayed open after a click elsewhere")
