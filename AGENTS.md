@@ -61,3 +61,10 @@ Instructions for agents working in this repository.
   `--force-with-lease`, never a bare `--force`.
 - Keep unrelated gofmt-only changes out of a commit: format the files you
   edited, not whole folders.
+
+## Local-only branches
+
+- A local branch that has no remote ref always stays local. Never push it,
+  never give it an upstream (`git push -u`), and never create a remote branch
+  from it. Only a branch that goes through the pull request steps above gets
+  a remote ref.
