@@ -8,7 +8,7 @@ import (
 func TestExecNameKnowsEveryOp(t *testing.T) {
 	for _, op := range []uint8{ExecNop, ExecReadFile, ExecWriteFile, ExecClick, ExecType, ExecKey, ExecQuery, ExecScreenshot,
 		ExecLinkPing, ExecAppSnapshot, ExecAppList, ExecAppAct, ExecRestart, ExecTeams, ExecPlugin,
-		ExecPS, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob, ExecDisk, ExecPSStream, ExecCmd} {
+		ExecPS, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob, ExecDisk, ExecPSStream, ExecCmd, ExecProbeFocus, ExecWakeStats} {
 		if n := ExecName(op); strings.HasPrefix(n, "op ") {
 			t.Errorf("op %#x has no name", op)
 		}

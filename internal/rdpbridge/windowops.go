@@ -14,7 +14,7 @@ package rdpbridge
 func DrivesWindows(op uint8) bool {
 	switch op {
 	case ExecNop, ExecReadFile, ExecWriteFile, ExecLinkPing, ExecAppList,
-		ExecPS, ExecPSStream, ExecCmd, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob, ExecDisk:
+		ExecPS, ExecPSStream, ExecCmd, ExecAz, ExecCtx, ExecRecipe, ExecSQL, ExecJob, ExecDisk, ExecWakeStats:
 		return false
 	}
 	return true

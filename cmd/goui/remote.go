@@ -192,6 +192,7 @@ func helperExecutor() *rdpbridge.Executor {
 		return appsnap.Compact(snap, max)
 	})
 	register("probe-focus", rdpbridge.ExecProbeFocus, probeFocusOp)
+	register("wake-stats", rdpbridge.ExecWakeStats, wakeStatsOp)
 	register("restart", rdpbridge.ExecRestart, func(ctx context.Context, arg string) ([]byte, error) {
 		// Exit once the reply has had time to reach the host.
 		if err := restartHelper(2 * time.Second); err != nil {
@@ -458,6 +459,8 @@ func cmdHelper(args []string) error {
 	fs.BoolVar(&keepFocus, "keep-focus", true, "keep the billboard the focused window so the host's typed frames arrive (set false to share focus)")
 	fs.DurationVar(&focusIdle, "focus-idle", 5*time.Second, "with -keep-focus, do not take focus back while the mouse or keyboard was used in this session less than this long ago (0 = take it back without waiting)")
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
+	var wakeSpec string
+	fs.StringVar(&wakeSpec, "wake-keys", rdpbridge.DefaultWakeKeys, "keys F13 to F24 (up to four, comma separated, in order) the helper registers as hotkeys so the host can reach it without the focus; off = none")
 	var dwell time.Duration
 	fs.DurationVar(&dwell, "dwell", rdpbridge.HelperDwell, "least time each code of a burst stays on the billboard; the host must read it in this time (raise it if frames are missed, lower it to go faster)")
 	fs.Func("plugin-exe", "path of a plugin's program, as name=path (default: the plugin's environment variable, PATH, then its usual folders); repeatable", func(v string) error {
@@ -555,6 +558,11 @@ func cmdHelper(args []string) error {
 		delete(pluginAllow[name], c)
 	}
 	diskCfg.apply(&shellCfg)
+	wakeKeys, err := rdpbridge.ParseWakeKeys(wakeSpec)
+	if err != nil {
+		warnDefault("-wake-keys", wakeSpec, err, rdpbridge.DefaultWakeKeys)
+		wakeKeys, _ = rdpbridge.ParseWakeKeys(rdpbridge.DefaultWakeKeys)
+	}
 	stopVK, err := parseStopKey(stopKey)
 	if err != nil {
 		warnDefault("-stop-key", stopKey, err, "insert")
@@ -666,6 +674,7 @@ func cmdHelper(args []string) error {
 	// The helper runs inside the remote session, where the person's keys may
 	// arrive marked as injected, so it counts those too.
 	go emergencyStop(ctx, stopVK, true)
+	startWakeKeys(ctx, wakeKeys)
 	if keepFocus {
 		// The host types into the remote desktop, which only delivers keys to its
 		// focused window. Take focus now and retake it whenever it is lost.
@@ -834,7 +843,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|keyimport|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input> [options]")
+		return errors.New("usage: goui remote <keygen|keyimport|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input|wake-probe> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -848,6 +857,9 @@ func cmdRemote(args []string) error {
 	}
 	if sub == "probe-input" {
 		return cmdRemoteProbeInput(args[1:])
+	}
+	if sub == "wake-probe" {
+		return cmdRemoteWakeProbe(args[1:])
 	}
 	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "dbx" || sub == "blob" || sub == "sql" || sub == "radar" || sub == "fix" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])

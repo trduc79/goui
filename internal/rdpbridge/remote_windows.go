@@ -261,6 +261,7 @@ func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, 
 	sess.OnClose(func() { link.Close() })
 	sess.OnClose(typer.Restore)
 	sess.SetRelease(typer.Restore)
+	sess.wake = typer.sendWake
 	return sess, 0, nil
 }
 

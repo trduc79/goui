@@ -658,6 +658,9 @@ type HostSession struct {
 	SendTimeout time.Duration
 
 	release func() // gives the user's window back; set by ConnectHost
+	// wake posts wake keys into the session's window (PostWakeKeys); set by
+	// ConnectHost.
+	wake func(context.Context, []uint16, InputTechnique) (InputTechnique, error)
 
 	input     InputMode      // how the lines are typed: foreground or background, decided at connect
 	fallback  string         // the connect step at which auto fell back to the foreground, if it did
