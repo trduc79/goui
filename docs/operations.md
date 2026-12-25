@@ -125,11 +125,11 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 | `-focus-idle` | 5s | do not retake focus while the mouse or keyboard was used in the VM less than this ago (0 = retake at once) |
 | `-fix lease` | off | allow the `fix.lease` recipe (break a blob lease listed in `GOUI_FIX_LEASE_ALLOW`; preview, then confirm token) |
 | `-radar <radar.json>` | off | run the Radar watch from this schedule file inside the helper (the host can only pause, resume or force a run; see plan-radar.md) |
-| `-module`, `-quiet` | defaults | must equal the host's |
+| `-module`, `-quiet` | 6, 2 | module size in px and quiet zone in modules (a 216 px code); give the host the same values |
 | `-code-resistance` | low (env `GOUI_CODE_RESISTANCE`) | billboard code error correction `low`, `medium` or `high`; must equal the host's |
-| `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
+| `-x -y -corner -margin -w -h` | br, 16, fitted (260x236 and the 44 px button bar) | billboard placement and size |
 
-The billboard has **Stop** and **Restart** buttons, and **Restart plugins** (a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
+The billboard has **Stop** and **Restart** buttons, and **Plugins** (restart plugins: a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
 goodbye before exiting a session and sends results from a goroutine so it
 still hears goodbye while a result is unacked.
 

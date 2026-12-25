@@ -527,8 +527,8 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
 	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
 	fs.BoolVar(&debug, "debug", envBool("GOUI_DEBUG"), "TURN ON EVERY OPTIONAL CAPABILITY (all -shell families, adf write, -fix lease, plugin opt-ins, the disk path with update and queue; a flag or setting you give wins), show the last few log lines in small text under the code on the billboard, and log plugin metrics; env GOUI_DEBUG=1 turns on the logging only")
-	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
-	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
+	fs.IntVar(&w, "w", 0, "billboard width (must hold the whole code; 0 = to fit the code and the buttons)")
+	fs.IntVar(&h, "h", 0, "billboard height above the button bar (must hold the whole code; 0 = to fit the code, the version line and the -debug log)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
@@ -579,6 +579,17 @@ func cmdHelper(args []string) error {
 	default:
 		warnDefault("-shell-audit", shellCfg.Audit, errors.New("use full, hash or off"), "full")
 		shellCfg.Audit = "full"
+	}
+	logLines := 0
+	if debug {
+		logLines = helperLogLines
+	}
+	autoW, autoH := rdpbridge.BoardSize(rdpbridge.CodeSide(visualcode.Params{N: visualcode.Default().N, Module: module, Quiet: quiet}), logLines)
+	if w <= 0 {
+		w = autoW
+	}
+	if h <= 0 {
+		h = autoH
 	}
 	if !explicit["x"] && !explicit["y"] {
 		sw := int(w32.SystemMetric(w32.SM_CXSCREEN))
@@ -1240,11 +1251,12 @@ func callOK(ctx context.Context, sess *rdpbridge.HostSession, op uint8, arg stri
 	return res.Data, nil
 }
 
-// Default code geometry for the optical link. Helper and host must agree; the
-// defaults are the original 480 px code.
+// Default code geometry for the optical link: 6 px modules and a 2 module quiet
+// zone, a 216 px picture. The host takes the module size from the screen, so it
+// also reads a helper with the older 12 px default.
 const (
-	defaultCodeModule = 12
-	defaultCodeQuiet  = 4
+	defaultCodeModule = 6
+	defaultCodeQuiet  = 2
 )
 
 // emergencyStop ends this goui process at once when the stop key (Insert by
@@ -1298,7 +1310,7 @@ var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": tru
 
 // logPlugins notes at helper start which plugins can be used, so a missing
 // install or an opt-in that is off shows up in the log before the first command.
-// setupPluginMenu adds a "Restart plugins" button to the billboard. Clicking it
+// setupPluginMenu adds a "Plugins" (restart plugins) button to the billboard. Clicking it
 // opens a row with "All" and one entry per installed plugin that has a hub which
 // can be stopped, so a hub left in a bad state can be replaced from inside the
 // session, one plugin or all of them.
@@ -1352,7 +1364,7 @@ func setupPluginMenu(bb *rdpbridge.Billboard) {
 	for _, t := range targets {
 		items = append(items, rdpbridge.MenuItem{Label: t.name, Run: restart([]target{t})})
 	}
-	bb.SetMenuButton("Restart plugins", items)
+	bb.SetMenuButton("Plugins", items)
 }
 
 // setEdgeProfile is the -edgeai-profile / -ep flag of the helper.
@@ -1452,8 +1464,11 @@ func restartHelper(after time.Duration) error {
 
 // showLogOnBoard mirrors every log line onto the billboard (the last 5 lines,
 // small text, under the code) as well as stderr.
+// helperLogLines is how many log lines -debug shows under the code.
+const helperLogLines = 5
+
 func showLogOnBoard(bb *rdpbridge.Billboard) {
-	bb.EnableLog(5)
+	bb.EnableLog(helperLogLines)
 	prev := rdpbridge.Logf
 	rdpbridge.Logf = func(format string, args ...any) {
 		prev(format, args...)

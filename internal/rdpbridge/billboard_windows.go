@@ -166,27 +166,45 @@ func (bb *Billboard) SetMenuButton(label string, items []MenuItem) {
 	bb.invalidate()
 }
 
+// layoutLocked is the layout for the window's size and code. The caller holds
+// bb.mu.
+func (bb *Billboard) layoutLocked() boardLayout { return layoutBoard(bb.w, bb.h, bb.ch) }
+
 // menuButtonRect is the menu button's rectangle (client coords).
 func (bb *Billboard) menuButtonRect() rectStruct {
-	top := int32(bb.h - ButtonBarHeight + 6)
-	return rectStruct{336, top, 336 + 150, top + 32}
+	return toRect(layoutBoard(bb.w, bb.h, 0).Menu)
 }
 
-// menuItemRect is the rectangle of menu item i (client coords), in a column at
-// the top right of the board: an open menu must never cover the code.
+// menuCellsLocked are the cells of the open menu: one per item and a last one
+// that only closes it. The caller holds bb.mu.
+func (bb *Billboard) menuCellsLocked() []rectStruct {
+	codeH := bb.ch
+	if codeH == 0 {
+		codeH = bb.h - ButtonBarHeight - versionLineHeight
+	}
+	var out []rectStruct
+	for _, r := range menuCells(bb.w, bb.h, codeH, len(bb.menuItems)+1) {
+		out = append(out, toRect(r))
+	}
+	return out
+}
+
+// menuItemRect is the rectangle of menu item i (client coords): below the code,
+// so an open menu never covers it.
 func (bb *Billboard) menuItemRect(i int) rectStruct {
-	const w, h, gap = 116, 32, 4
-	top := int32(12 + i*(h+gap))
-	left := int32(bb.w) - 12 - w
-	return rectStruct{left, top, left + w, top + h}
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	return bb.menuCellsLocked()[i]
 }
 
 // buttonRects returns the Stop and Restart button rectangles (client coords).
 func (bb *Billboard) buttonRects() (stop, restart rectStruct) {
-	top := int32(bb.h - ButtonBarHeight + 6)
-	stop = rectStruct{12, top, 12 + 150, top + 32}
-	restart = rectStruct{174, top, 174 + 150, top + 32}
-	return
+	l := layoutBoard(bb.w, bb.h, 0)
+	return toRect(l.Stop), toRect(l.Restart)
+}
+
+func toRect(r image.Rectangle) rectStruct {
+	return rectStruct{int32(r.Min.X), int32(r.Min.Y), int32(r.Max.X), int32(r.Max.Y)}
 }
 
 // click handles a left click at (x, y): it takes keyboard focus and runs a button
@@ -207,28 +225,24 @@ func (bb *Billboard) click(x, y int32) {
 		bb.invalidate()
 	}
 	if open {
+		// The open menu lies over the buttons: whatever is clicked closes it, and
+		// only one of its items runs.
 		for i, it := range items {
-			if bb.menuItemRect(i).contains(x, y) {
-				setOpen(false)
-				if it.Run != nil {
-					go it.Run()
-				}
-				return
+			if bb.menuItemRect(i).contains(x, y) && it.Run != nil {
+				go it.Run()
 			}
 		}
+		setOpen(false)
+		return
 	}
 	stop, restart := bb.buttonRects()
 	switch {
 	case hasMenu && bb.menuButtonRect().contains(x, y):
-		setOpen(!open)
+		setOpen(true)
 	case onStop != nil && stop.contains(x, y):
 		go onStop()
 	case onRestart != nil && restart.contains(x, y):
 		go onRestart()
-	default:
-		if open {
-			setOpen(false)
-		}
 	}
 }
 
@@ -236,46 +250,54 @@ func (r rectStruct) contains(x, y int32) bool {
 	return x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-// paintButtons draws the button bar on hdc. The caller holds bb.mu.
+// paintButtons draws the version line, the button bar and the open menu on hdc.
+// The caller holds bb.mu.
 func (bb *Billboard) paintButtons(hdc uintptr) {
 	hasMenu := bb.menuLabel != "" && len(bb.menuItems) > 0
 	if bb.onStop == nil && bb.onRestart == nil && !hasMenu {
 		return
 	}
-	bar := rectStruct{0, int32(bb.h - ButtonBarHeight), int32(bb.w), int32(bb.h)}
-	barBrush, _, _ := procCreateSolidBrush.Call(0x00F0F0F0)
-	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&bar)), barBrush)
-	procDeleteObject.Call(barBrush)
+	l := bb.layoutLocked()
+	fill := func(r rectStruct, color uintptr) {
+		brush, _, _ := procCreateSolidBrush.Call(color)
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), brush)
+		procDeleteObject.Call(brush)
+	}
+	text := func(r rectStruct, s string, format uintptr) {
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(s))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), format|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+	}
+	fill(toRect(l.Bar), 0x00F0F0F0)
 	procSetBkMode.Call(hdc, 1) // TRANSPARENT
 	procSetTextColor.Call(hdc, 0x00202020)
-	stop, restart := bb.buttonRects()
 	for _, b := range []struct {
-		r     rectStruct
+		r     image.Rectangle
 		text  string
 		shown bool
-	}{{stop, "Stop helper", bb.onStop != nil}, {restart, "Restart helper", bb.onRestart != nil}, {bb.menuButtonRect(), bb.menuLabel, hasMenu}} {
+	}{{l.Stop, "Stop", bb.onStop != nil}, {l.Restart, "Restart", bb.onRestart != nil}, {l.Menu, bb.menuLabel, hasMenu}} {
 		if !b.shown {
 			continue
 		}
-		fill, _, _ := procCreateSolidBrush.Call(0x00D8D8D8)
-		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&b.r)), fill)
-		procDeleteObject.Call(fill)
-		r := b.r
-		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(b.text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+		fill(toRect(b.r), 0x00D8D8D8)
+		text(toRect(b.r), b.text, dtCenter)
 	}
-	if bb.version != "" {
-		top := int32(bb.h - ButtonBarHeight + 6)
-		r := rectStruct{492, top, int32(bb.w) - 8, top + 32}
-		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(bb.version))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+	if bb.version != "" && !l.Version.Empty() {
+		text(toRect(l.Version), bb.version, dtRight)
 	}
-	if hasMenu && bb.menuOpen {
-		for i, it := range bb.menuItems {
-			r := bb.menuItemRect(i)
-			fill, _, _ := procCreateSolidBrush.Call(0x00F8E8D0) // light blue: it is a choice, not a bar button
-			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), fill)
-			procDeleteObject.Call(fill)
-			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(it.Label))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+	if !hasMenu || !bb.menuOpen {
+		return
+	}
+	cells := bb.menuCellsLocked()
+	if len(cells) == 0 {
+		return
+	}
+	fill(rectStruct{0, cells[0].top - 2, int32(bb.w), int32(bb.h)}, 0x00F0F0F0)
+	for i, r := range cells {
+		label := "Close"
+		if i < len(bb.menuItems) {
+			label = bb.menuItems[i].Label
 		}
+		fill(r, 0x00F8E8D0) // light blue: it is a choice, not a bar button
+		text(r, label, dtCenter)
 	}
 }
 
