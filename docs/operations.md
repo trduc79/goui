@@ -131,6 +131,18 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 | `-dock-after`, `-dock-trial` | 8s, 10m | how long after a session, key or click the board docks; a helper never woken shows the board again after the trial and stays shown |
 | `-x -y -corner -margin -w -h` | br, 16, fitted (260x236 and the 44 px button bar) | billboard placement and size |
 
+### One helper per session
+
+A helper starts only when no other helper of the same or a newer build runs in
+its Windows session. Start a newer build and it stops the older one first: it
+closes the older helper's board, and ends the process if it has not exited
+after 5 seconds, so commands that helper was still running are cut off. Builds
+are ordered by commit time; a helper from before this rule counts as older.
+Stopping a helper that runs elevated needs the new one to be elevated too.
+
+To replace a newer helper with an older build, stop the newer one first (its
+**Stop** button).
+
 ### Docking (`-dock`)
 
 With `-dock` the billboard leaves the screen while nothing needs it: when no

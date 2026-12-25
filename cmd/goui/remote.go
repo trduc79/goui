@@ -633,6 +633,13 @@ func cmdHelper(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Only one helper per session, settled before the disk helper touches
+	// state the two would share.
+	claimed, err := claimHelper(rdpbridge.Logf)
+	if err != nil {
+		return err
+	}
+	defer claimed()
 	// The executor is made after the disk helper (it registers the disk op), so
 	// -disk-yield asks through a closure.
 	var exec *rdpbridge.Executor
@@ -650,6 +657,8 @@ func cmdHelper(args []string) error {
 		return err
 	}
 	defer bb.Close()
+	stampHelper(bb.HWND())
+	claimed()
 	if rec, rerr := rdpbridge.StartRecorder("helper"); rerr == nil {
 		defer rec.Stop()
 	} else {
@@ -1504,6 +1513,9 @@ func runLocalTeams(ctx context.Context, args []string) ([]byte, error) {
 	}
 }
 
+// restarting is set once a replacement helper has been started.
+var restarting atomic.Bool
+
 // restartHelper starts a fresh helper process with the same arguments and exits
 // this one after `after`, so a reply or a click has time to finish.
 func restartHelper(after time.Duration) error {
@@ -1512,8 +1524,13 @@ func restartHelper(after time.Duration) error {
 		return fmt.Errorf("find helper executable: %w", err)
 	}
 	cmd := goexec.Command(exe, os.Args[1:]...)
-	cmd.Env = os.Environ()
+	// The new helper waits for this one to exit before it looks for others.
+	cmd.Env = append(os.Environ(), envReplaces+"="+strconv.Itoa(os.Getpid()))
+	if !restarting.CompareAndSwap(false, true) {
+		return nil // a second click while the first restart is under way
+	}
 	if err := cmd.Start(); err != nil {
+		restarting.Store(false)
 		return fmt.Errorf("start new helper: %w", err)
 	}
 	go func() {
