@@ -332,6 +332,10 @@ default (`-shell-redact`): card-like numbers (13-19 digits that pass the Luhn
 check) become `****1234` and e-mail addresses `a***@domain`. This is a safety
 net, not a guarantee.
 
+The host also writes the remote profile folder (`X:\Users\<name>`) as `~` in
+every error reply of the helper and in plugin output. The output of a command
+that succeeded keeps its paths, so they can be used again.
+
 ## `goui remote cmd` (free cmd.exe, high risk)
 A fallback for a session where PowerShell is missing or blocked. It runs **one line** with
 `cmd.exe /d /s /c` as the helper's user (code page switched to UTF-8), for example

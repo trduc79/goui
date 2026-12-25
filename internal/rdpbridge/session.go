@@ -966,7 +966,7 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 	select {
 	case r := <-ch:
 		Stats.Since("call.wait", t1)
-		return r, nil
+		return maskResult(op, r), nil
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	case <-s.ctx.Done():
@@ -1088,7 +1088,7 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 	select {
 	case r := <-ch:
 		Stats.Since("call.wait", t1)
-		return r, nil
+		return maskResult(op, r), nil
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	case <-s.ctx.Done():
