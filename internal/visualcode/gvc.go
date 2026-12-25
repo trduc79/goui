@@ -196,21 +196,34 @@ func (p Params) Decode(img image.Image) (Header, []byte, error) {
 // DecodeLocated is Decode that also returns the box the code was found in, in
 // img coordinates, so a caller can point at it.
 func (p Params) DecodeLocated(img image.Image) (image.Rectangle, Header, []byte, error) {
-	if !p.valid() {
-		return image.Rectangle{}, Header{}, nil, ErrTooSmall
+	_, box, h, payload, err := DecodeAny(img, p)
+	return box, h, payload, err
+}
+
+// DecodeAny searches img once for a code of any of the given grids, which may
+// differ in size and in resistance, and returns the index of the one that read
+// it. For each candidate region the grids are tried in the order given.
+func DecodeAny(img image.Image, grids ...Params) (int, image.Rectangle, Header, []byte, error) {
+	fail := func(err error) (int, image.Rectangle, Header, []byte, error) {
+		return -1, image.Rectangle{}, Header{}, nil, err
+	}
+	for _, p := range grids {
+		if !p.valid() {
+			return fail(ErrTooSmall)
+		}
 	}
 	lo, hi, ok := lumaRange(img)
 	if !ok {
-		return image.Rectangle{}, Header{}, nil, ErrNotFound
+		return fail(ErrNotFound)
 	}
 	// Try the midpoint first, then darker and lighter cuts: scaling or
 	// compression can grey the code's edges, which moves the best threshold.
 	var firstErr error
 	for _, thr := range []int{(lo + hi) / 2, lo + (hi-lo)/4, lo + 3*(hi-lo)/4} {
 		for _, box := range codeCandidates(img, thr) {
-			h, payload, err := p.decodeBox(img, box, thr)
+			i, h, payload, err := decodeGrids(img, box, thr, grids)
 			if err == nil {
-				return box, h, payload, nil
+				return i, box, h, payload, nil
 			}
 			if err != ErrNotFound && firstErr == nil {
 				firstErr = err
@@ -218,57 +231,126 @@ func (p Params) DecodeLocated(img image.Image) (image.Rectangle, Header, []byte,
 		}
 	}
 	if firstErr != nil {
-		return image.Rectangle{}, Header{}, nil, firstErr
+		return fail(firstErr)
 	}
-	return image.Rectangle{}, Header{}, nil, ErrNotFound
+	return fail(ErrNotFound)
 }
 
-// decodeBox reads a code whose outline (its dark border) fills box.
-func (p Params) decodeBox(img image.Image, box image.Rectangle, thr int) (Header, []byte, error) {
-	pitchX := float64(box.Dx()) / float64(p.N)
-	pitchY := float64(box.Dy()) / float64(p.N)
-	if pitchX < 1 || pitchY < 1 {
-		return Header{}, nil, ErrNotFound
-	}
-	win := int(min(pitchX, pitchY) * 0.3)
-
-	sample := func(r, c int) bool { // true = dark
-		cx := float64(box.Min.X) + (float64(c)+0.5)*pitchX
-		cy := float64(box.Min.Y) + (float64(r)+0.5)*pitchY
-		return meanLuma(img, int(cx), int(cy), win) < thr
-	}
-
-	// Validate the border ring: if it is not mostly dark, we did not find a code.
-	ringDark, ringTotal := 0, 0
-	for r := 0; r < p.N; r++ {
-		for c := 0; c < p.N; c++ {
-			if r == 0 || c == 0 || r == p.N-1 || c == p.N-1 {
-				ringTotal++
-				if sample(r, c) {
-					ringDark++
+// decodeGrids reads the code outlined by box with each grid in turn. Grids of
+// the same size share one sampling of the modules.
+func decodeGrids(img image.Image, box image.Rectangle, thr int, grids []Params) (int, Header, []byte, error) {
+	var levels []int
+	var cuts [2]int
+	n, firstErr := 0, ErrNotFound
+	for i, p := range grids {
+		if p.N != n {
+			n = p.N
+			if levels = p.sampleBox(img, box); levels != nil {
+				cuts = [2]int{thr, localThreshold(levels, thr)}
+			}
+		}
+		if levels == nil {
+			continue
+		}
+		// The image's threshold first; then one taken from this code's own
+		// modules, which a dark desktop or a tinted code can move far from it.
+		for k, cut := range cuts {
+			if k > 0 && cut == cuts[0] {
+				break
+			}
+			code := p.codeBytes(levels, cut)
+			if code == nil {
+				continue
+			}
+			// Correct damaged bytes with the Reed-Solomon parity, then parse.
+			msg, err := rsDecode(code, p.Resistance.ParityBytes())
+			if err == nil {
+				var h Header
+				var payload []byte
+				if h, payload, err = parseFrame(msg); err == nil {
+					return i, h, payload, nil
 				}
+			}
+			if firstErr == ErrNotFound {
+				firstErr = err
 			}
 		}
 	}
-	if ringDark*100 < ringTotal*85 {
-		return Header{}, nil, ErrNotFound
-	}
+	return -1, Header{}, nil, firstErr
+}
 
-	// Read interior data modules in the same order Encode wrote them.
-	full := make([]bool, p.interiorModules())
-	i := 0
-	for r := 1; r < p.N-1; r++ {
-		for c := 1; c < p.N-1; c++ {
-			full[i] = sample(r, c)
-			i++
+// sampleBox returns the brightness at each module of a code whose outline (its
+// dark border) fills box, row by row, or nil if box is too small to hold one.
+func (p Params) sampleBox(img image.Image, box image.Rectangle) []int {
+	pitchX := float64(box.Dx()) / float64(p.N)
+	pitchY := float64(box.Dy()) / float64(p.N)
+	if pitchX < 1 || pitchY < 1 {
+		return nil
+	}
+	pitch := min(pitchX, pitchY)
+	win := int(pitch * 0.3)
+	levels := make([]int, 0, p.N*p.N)
+	for r := 0; r < p.N; r++ {
+		for c := 0; c < p.N; c++ {
+			x := int(float64(box.Min.X) + (float64(c)+0.5)*pitchX)
+			y := int(float64(box.Min.Y) + (float64(r)+0.5)*pitchY)
+			// Under smallPitch a 3x3 vote reaches into the neighbouring
+			// modules, so only the centre pixel is read.
+			if pitch < smallPitch {
+				levels = append(levels, lumaAt(img, x, y))
+			} else {
+				levels = append(levels, meanLuma(img, x, y, win))
+			}
 		}
 	}
-	// Correct damaged bytes with the Reed-Solomon parity, then parse the frame.
-	msg, err := rsDecode(bitsToBytes(full), p.Resistance.ParityBytes())
-	if err != nil {
-		return Header{}, nil, err
+	return levels
+}
+
+// smallPitch is the module size, in captured pixels, under which a module is
+// read from its centre pixel alone.
+const smallPitch = 4
+
+// localThreshold moves thr to midway between the means of the dark and the light
+// modules in levels.
+func localThreshold(levels []int, thr int) int {
+	for range 4 {
+		dark, nd, light, nl := 0, 0, 0, 0
+		for _, v := range levels {
+			if v < thr {
+				dark, nd = dark+v, nd+1
+			} else {
+				light, nl = light+v, nl+1
+			}
+		}
+		if nd == 0 || nl == 0 {
+			break
+		}
+		thr = (dark/nd + light/nl) / 2
 	}
-	return parseFrame(msg)
+	return thr
+}
+
+// codeBytes returns the interior's bytes from the sampled levels, or nil if the
+// border ring is not mostly dark: then there is no code here.
+func (p Params) codeBytes(levels []int, thr int) []byte {
+	ringDark, ringTotal := 0, 0
+	full := make([]bool, 0, p.interiorModules())
+	for i, v := range levels {
+		r, c := i/p.N, i%p.N
+		if r == 0 || c == 0 || r == p.N-1 || c == p.N-1 {
+			ringTotal++
+			if v < thr {
+				ringDark++
+			}
+			continue
+		}
+		// Interior modules, in the order Encode wrote them.
+		full = append(full, v < thr)
+	}
+	if ringDark*100 < ringTotal*85 {
+		return nil
+	}
+	return bitsToBytes(full)
 }
 
 // parseFrame validates one copy of a frame and returns its header and payload.
@@ -349,9 +431,18 @@ func fill(img *image.Gray, c color.Gray) {
 }
 
 func lumaAt(img image.Image, x, y int) int {
-	b := img.Bounds()
-	if x < b.Min.X || x >= b.Max.X || y < b.Min.Y || y >= b.Max.Y {
+	if !(image.Point{x, y}.In(img.Bounds())) {
 		return 0xFF // outside the image reads as background white
+	}
+	// Captures are NRGBA: reading the pixels directly is much faster than At.
+	switch m := img.(type) {
+	case *image.NRGBA:
+		p := m.Pix[m.PixOffset(x, y):]
+		if p[3] == 0xFF {
+			return (int(p[0]) + int(p[1]) + int(p[2])) / 3
+		}
+	case *image.Gray:
+		return int(m.Pix[m.PixOffset(x, y)])
 	}
 	r, g, bl, _ := img.At(x, y).RGBA()
 	return int((r>>8 + g>>8 + bl>>8) / 3)
