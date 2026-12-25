@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -42,10 +40,15 @@ func linkKey() ([]byte, error) {
 	// envx also reads the .env file and the Windows user/machine environment, so
 	// a long-lived process (the hub, an MCP server) finds a key set after it
 	// started. The value itself is never put into an error.
-	v, src, ok := envx.Lookup(linkKeyEnv)
-	if !ok {
-		return nil, fmt.Errorf("set %s (in the environment, a .env next to goui.exe, or the Windows user environment) to the shared link key (create one with: goui remote keygen)", linkKeyEnv)
+	// Values that a rotation replaced are passed over (linkkey.go).
+	found := linkKeyCandidates()
+	if len(found) == 0 {
+		if len(envx.Candidates(linkKeyEnv)) > 0 {
+			return nil, fmt.Errorf("every configured %s was replaced by a newer one that is not here: run goui remote keygen on one machine and goui remote keyimport on the other", linkKeyEnv)
+		}
+		return nil, fmt.Errorf("%s is not set: run goui remote keygen on one machine and goui remote keyimport on the other", linkKeyEnv)
 	}
+	v, src := found[0].Value, found[0].Source
 	key, err := rdpbridge.ParseLinkKey(v)
 	if err != nil {
 		return nil, fmt.Errorf("%s from the %s environment: %w", linkKeyEnv, src, err)
@@ -807,7 +810,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input> [options]")
+		return errors.New("usage: goui remote <keygen|keyimport|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -825,13 +828,8 @@ func cmdRemote(args []string) error {
 	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "dbx" || sub == "blob" || sub == "sql" || sub == "radar" || sub == "fix" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])
 	}
-	if sub == "keygen" {
-		b := make([]byte, 32)
-		if _, err := rand.Read(b); err != nil {
-			return err
-		}
-		fmt.Println(hex.EncodeToString(b))
-		return nil
+	if sub == "keygen" || sub == "keyimport" {
+		return cmdRemoteKey(sub, args[1:], systemKeyHost(), os.Stdout)
 	}
 	switch sub {
 	case "ping", "apps", "snapshot", "teams-snapshot", "act", "restart", "teams", "edge", "plugin":

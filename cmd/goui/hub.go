@@ -164,9 +164,9 @@ func authMatches(got, want string) bool {
 
 // linkKeyCandidates lists every configured link key, in precedence order. The
 // hub normally uses the first; recovery tries them all because the process
-// environment can hold an older value than the Windows environment. Tests
-// replace it.
-var linkKeyCandidates = func() []envx.Found { return envx.Candidates(linkKeyEnv) }
+// environment can hold an older value than the Windows environment. Keys that a
+// rotation replaced are left out. Tests replace it.
+var linkKeyCandidates = func() []envx.Found { return usableLinkKeys(envx.Candidates(linkKeyEnv)) }
 
 // onlyTrustedKeySources is true when a planted HKCU/.env key must not be
 // adopted: the hub is elevated, or its token cannot be read (fail closed).
@@ -211,6 +211,11 @@ var credentialNames = []string{
 func credentialsSummary() string {
 	var parts []string
 	for _, e := range envx.Summary(credentialNames) {
+		if e.Name == linkKeyEnv && e.Set { // name the source in use, not a replaced one
+			if found := linkKeyCandidates(); len(found) > 0 {
+				e.Source = found[0].Source
+			}
+		}
 		if e.Set {
 			parts = append(parts, e.Name+"="+string(e.Source))
 		} else {
