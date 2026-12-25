@@ -68,6 +68,7 @@ type Billboard struct {
 	// (passive): it shows caption under its code and runs onClick when clicked.
 	passive bool
 	caption string
+	capFont uintptr // created on the UI thread at first paint
 	onClick func()
 	// Docking: leaving draws the code red while the focus is still held, hidden
 	// says the window is off screen, lastInput is the last typed character or
@@ -97,10 +98,10 @@ func NewBillboard(title string, x, y, w, h int) (*Billboard, error) {
 	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h})
 }
 
-// newTabWindow creates the tab: topmost, never activated, with caption under
-// its code. onClick runs on the window's thread and must not block.
-func newTabWindow(title string, x, y, w, h int, caption string, onClick func()) (*Billboard, error) {
-	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h, passive: true, caption: caption, onClick: onClick})
+// newTabWindow creates the tab: topmost and never activated. onClick runs on
+// the window's thread and must not block.
+func newTabWindow(title string, x, y, w, h int, onClick func()) (*Billboard, error) {
+	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h, passive: true, onClick: onClick})
 }
 
 func startBillboard(bb *Billboard) (*Billboard, error) {
@@ -559,6 +560,31 @@ func (bb *Billboard) show() {
 	bb.invalidate()
 }
 
+// paintCaption writes the tab's caption in the strip under its code, in a font
+// that reaches the scripts of the greetings. Caller holds bb.mu.
+func (bb *Billboard) paintCaption(hdc uintptr, w, h int32) {
+	if bb.caption == "" {
+		return
+	}
+	if bb.capFont == 0 {
+		face := utf16ptr("Segoe UI")
+		bb.capFont, _, _ = procCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(face))) // height -14
+	}
+	r := rectStruct{0, h - tabLabelHeight, w, h}
+	old, _, _ := procSelectObject.Call(hdc, bb.capFont)
+	procSetBkMode.Call(hdc, 1) // TRANSPARENT
+	procSetTextColor.Call(hdc, 0x00202020)
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(bb.caption))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	procSelectObject.Call(hdc, old)
+}
+
+func (bb *Billboard) setCaption(s string) {
+	bb.mu.Lock()
+	bb.caption = s
+	bb.mu.Unlock()
+	bb.invalidate()
+}
+
 // expirePartial drops a half-typed line older than partialTTL. It runs on the
 // UI thread.
 func (bb *Billboard) expirePartial(now time.Time) {
@@ -572,13 +598,6 @@ func (bb *Billboard) expirePartial(now time.Time) {
 // SetPresence has the billboard report the keys and clicks it receives. Call it
 // before serving.
 func (bb *Billboard) SetPresence(p *Presence) { bb.presence = p }
-
-func (bb *Billboard) setCaption(s string) {
-	bb.mu.Lock()
-	bb.caption = s
-	bb.mu.Unlock()
-	bb.invalidate()
-}
 
 // Close destroys the window and stops the pump.
 func (bb *Billboard) Close() error {
@@ -704,12 +723,7 @@ func (bb *Billboard) paint(hwnd uintptr) {
 	}
 	bb.paintLog(target)
 	bb.paintButtons(target)
-	if caption := bb.caption; caption != "" { // bb.mu is still held
-		r := rectStruct{0, h - tabLabelHeight, w, h}
-		procSetBkMode.Call(target, 1) // TRANSPARENT
-		procSetTextColor.Call(target, 0x00202020)
-		procDrawTextW.Call(target, uintptr(unsafe.Pointer(utf16ptr(caption))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
-	}
+	bb.paintCaption(target, w, h)
 	bb.mu.Unlock()
 
 	if target == memdc && memdc != 0 {

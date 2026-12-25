@@ -42,6 +42,7 @@ type Docker struct {
 	prev      uintptr // the window that had the focus before the board did
 	lastInput int64
 	drawn     TabStatus
+	hello     string // the greeting on the tab
 }
 
 // StartDocker shows the tab and docks bb when nothing needs it, until ctx ends.
@@ -49,7 +50,7 @@ type Docker struct {
 func StartDocker(ctx context.Context, bb *Billboard, opt DockOptions) (*Docker, error) {
 	w, h := TabSize()
 	d := &Docker{bb: bb, opt: opt, events: make(chan func(*dockMachine), 16), done: ctx.Done()}
-	tab, err := newTabWindow("goui helper tab", opt.Tab.X, opt.Tab.Y, w, h, "goui helper", func() {
+	tab, err := newTabWindow("goui helper tab", opt.Tab.X, opt.Tab.Y, w, h, func() {
 		select {
 		case d.events <- d.wakeEvent("a click on the tab"):
 		default: // one is already on its way
@@ -60,6 +61,7 @@ func StartDocker(ctx context.Context, bb *Billboard, opt DockOptions) (*Docker, 
 	}
 	d.tab = tab
 	d.draw(TabShown, false)
+	d.greet()
 	bb.partialTTL.Store(int64(partialLineTTL))
 	bb.dock = d
 	go d.run(ctx)
@@ -169,11 +171,17 @@ func (d *Docker) run(ctx context.Context) {
 	m := newDockMachine(d.opt.Config, time.Now())
 	t := time.NewTicker(dockTick)
 	defer t.Stop()
+	// Changed from this loop, so a moving word shows that it runs, and the
+	// repaint that the tab's window does too.
+	hello := time.NewTicker(helloEvery)
+	defer hello.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			d.tab.Close()
 			return
+		case <-hello.C:
+			d.greet()
 		case f := <-d.events:
 			f(m)
 		case <-t.C:
@@ -197,7 +205,13 @@ func (d *Docker) run(ctx context.Context) {
 	}
 }
 
-// draw puts the state on the tab, in its code and in words.
+// greet puts another greeting under the tab's code.
+func (d *Docker) greet() {
+	d.hello = nextHello(d.hello)
+	d.tab.setCaption(d.hello)
+}
+
+// draw puts the state on the tab, in its code.
 func (d *Docker) draw(state TabState, inUse bool) {
 	if state == d.drawn.State && inUse == d.drawn.InUse {
 		return
@@ -209,11 +223,6 @@ func (d *Docker) draw(state TabState, inUse bool) {
 		return
 	}
 	d.drawn = status
-	caption := "goui helper"
-	if inUse {
-		caption = "goui: in use"
-	}
-	d.tab.setCaption(caption)
 	_ = d.tab.Render(img)
 }
 
