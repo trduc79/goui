@@ -747,6 +747,15 @@ func cmdHelper(args []string) error {
 	exec.SetWindowOps(rdpbridge.DrivesWindows)
 	bb.SetBusyLimit(taskTimeout)
 	exec.SetWorkHook(bb.SetBusy)
+	exec.SetPersonGate(&rdpbridge.PersonGate{Presence: presence, Watch: func(since time.Time) func() {
+		w32.SetInterrupt(func() error {
+			if presence.UsedSince(since) {
+				return rdpbridge.ErrPersonTookOver
+			}
+			return nil
+		})
+		return func() { w32.SetInterrupt(nil) }
+	}})
 	resistance, err := visualcode.ParseResistance(codeResistance)
 	if err != nil {
 		return err
@@ -763,7 +772,7 @@ func cmdHelper(args []string) error {
 		caps |= rdpbridge.HelloCapDisk
 	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
-		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1, Build: buildCommit()}, exec, params, sessionTimeout)
+		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps | rdpbridge.HelloCapHold, Ver: 1, Build: buildCommit()}, exec, params, sessionTimeout)
 }
 
 // envBool reports whether the environment variable is set to a true value

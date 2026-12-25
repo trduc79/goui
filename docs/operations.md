@@ -161,6 +161,26 @@ is, whether a person is using the session, and which `-wake-keys` wake it.
   host, and input injected by another program looks like a person.
 - Every dock and wake is logged.
 
+### A person in the session and window tasks
+
+With or without `-dock`, a task that drives windows (snapshot, act, teams,
+plugin, restart, probe-focus) is not started while a person is using the
+session; it starts once the session has been quiet for `-focus-idle` (0 turns
+this off). Shells, CLI, SQL and disk ops are not delayed.
+
+- The host does not get a message while a task is held: the helper logs it, and
+  with `-dock` the tab says "in use".
+- The hold ends at the task timeout, or 30 s before the host's own `-timeout`,
+  whichever is first (1 minute for the disk queue). Then the task fails with
+  "the remote session is in use; the task was not started" and never runs
+  later. Cancelling on the host does not reach a held task unless the session
+  is closed, so it may still start within that time.
+- With one worker, commands queued behind a held task wait too.
+- If a person starts working during a task, it stops before the next real
+  keystroke, chord or click and says how much was typed. Plugin programs,
+  posted and UI Automation actions (teams, background act) and restart cannot
+  be interrupted. It takes about 0.6 s to tell a person from goui's input.
+
 The billboard has **Stop** and **Restart** buttons, and **Plugins** (restart plugins: a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
 goodbye before exiting a session and sends results from a goroutine so it
 still hears goodbye while a result is unacked.

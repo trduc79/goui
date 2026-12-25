@@ -157,6 +157,9 @@ const HelloCapShell uint16 = 2
 // HelloCapDisk is the Hello.Caps bit a helper sets when it was started with -disk.
 const HelloCapDisk uint16 = 4
 
+// HelloCapHold is the Hello.Caps bit a helper sets when it reads Exec.Hold.
+const HelloCapHold uint16 = 16
+
 // HelloCapLowerLines is the Hello.Caps bit a helper sets when it decodes typed
 // lines case-insensitively. Background input needs it: posted unshifted keys
 // arrive lowercase.

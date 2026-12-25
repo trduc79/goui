@@ -74,6 +74,7 @@ type Executor struct {
 	// beforeReply, when set, runs before a result is sent (a docking helper's
 	// wait for a person to be done). Set it before serving.
 	beforeReply func(context.Context)
+	person      *PersonGate
 }
 
 // inputState owns stdin routing for one served session. The Executor is reused
@@ -198,6 +199,10 @@ func (e *Executor) MaxParallel() int {
 	return 1
 }
 
+// SetPersonGate keeps the ops that drive windows (SetWindowOps) from starting
+// while a person uses the session. Set it before serving.
+func (e *Executor) SetPersonGate(g *PersonGate) { e.person = g }
+
 // SetWorkHook registers f to be called when the executor starts working (a
 // command begins) and when it goes idle again. The helper uses it to turn the
 // billboard's code yellow while a task runs. Set it before serving. With
@@ -302,6 +307,21 @@ func (e *Executor) RegisterStream(op uint8, fn ExecStreamFunc) {
 
 func (e *Executor) account(ctx context.Context, op uint8, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 	working, alone := e.drivesWindows(op)
+	gate := e.person
+	if !alone { // only an op known to drive windows is held
+		gate = nil
+	}
+	var until time.Time
+	if gate != nil {
+		// Held before the code turns yellow, so shells and other commands go on.
+		// It counts as running, so the session does not end under it.
+		e.running.Add(1)
+		defer e.running.Add(-1)
+		until = gate.giveUpAt(ctx, e.taskTimeout)
+		if err := gate.wait(ctx, op, until); err != nil {
+			return nil, err
+		}
+	}
 	if working {
 		// The code turns yellow as soon as the command is in hand, before it
 		// waits for its slots: the host then sends nothing more, so the
@@ -314,10 +334,20 @@ func (e *Executor) account(ctx context.Context, op uint8, fn func(context.Contex
 		}()
 	}
 	release, err := e.acquire(ctx, alone)
+	// The person may have come back while it waited for its slots.
+	for err == nil && gate != nil && gate.Presence.InUse() {
+		release()
+		if err = gate.wait(ctx, op, until); err == nil {
+			release, err = e.acquire(ctx, alone)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if gate != nil && gate.Watch != nil {
+		defer gate.Watch(gate.clock())()
+	}
 	e.running.Add(1)
 	defer func() {
 		e.running.Add(-1)
@@ -531,6 +561,7 @@ func newExecQueue() *execQueue {
 }
 
 func (q *execQueue) push(e Exec) {
+	e.received = time.Now()
 	q.mu.Lock()
 	if !q.closed {
 		q.items = append(q.items, e)
@@ -583,7 +614,11 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 				if execCtx.Err() != nil {
 					return // never start a command after bye/cancel
 				}
-				reply := h.handle(execCtx, e)
+				hctx := execCtx
+				if e.Hold > 0 {
+					hctx = withHostHold(execCtx, e.received.Add(time.Duration(e.Hold-1)*time.Second))
+				}
+				reply := h.handle(hctx, e)
 				if reply == nil {
 					continue // cancelled while waiting on a duplicate
 				}
@@ -851,6 +886,16 @@ func (s *HostSession) OnClose(f func()) {
 	s.onClose = append(s.onClose, f)
 }
 
+// exec builds the command to send, saying how long a helper that can hold it
+// for a person may do so.
+func (s *HostSession) exec(ctx context.Context, id uint32, op uint8, arg string) Exec {
+	e := Exec{ID: id, Op: op, Arg: arg}
+	if s.hello.Caps&HelloCapHold != 0 {
+		e.Hold = hostHold(ctx, time.Now())
+	}
+	return e
+}
+
 // goodbyeWakeLimit is how long closing a session may take to wake a docked
 // helper for its goodbye.
 const goodbyeWakeLimit = 20 * time.Second
@@ -900,7 +945,7 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
 		defer c()
 	}
-	if err := s.pipe.SendMessageOrClose(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	if err := s.pipe.SendMessageOrClose(sctx, Pack(s.exec(ctx, id, op, arg).Encode())); err != nil {
 		if ctx.Err() == nil {
 			return Result{}, &NotSentError{Err: err}
 		}
@@ -976,7 +1021,7 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
 		defer c()
 	}
-	if err := s.pipe.SendMessageOrClose(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	if err := s.pipe.SendMessageOrClose(sctx, Pack(s.exec(ctx, id, op, arg).Encode())); err != nil {
 		if ctx.Err() == nil {
 			return Result{}, &NotSentError{Err: err}
 		}
