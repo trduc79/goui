@@ -538,19 +538,21 @@ extension. `.vscode\extensions.json` recommends it.
 .\bin\goui.exe windows              # checks it works: lists your windows as JSON
 ```
 
-**2. Remote use only** - make the key and the settings file:
+**2. Remote use only** - copy `goui.exe` into a folder on the remote machine (inside
+the RDP session, clipboard redirection on) and make the link key there:
 
 ```powershell
-Copy-Item .env.example bin\.env     # .env is read from the folder of the exe you run
-.\bin\goui.exe remote keygen        # prints a 64-character key; copy it
-notepad bin\.env                    # paste it after GOUI_LINK_KEY= and save
+.\goui.exe remote keygen             # on the remote: sets the key and copies it
+.\bin\goui.exe remote keyimport     # on this PC, right after: takes it from the clipboard
 ```
 
-The key is a secret: keep it out of chat, tickets and git (`.env` and `bin\` are
-gitignored). The host and the remote must use the same key.
+The key is never shown: `keygen` stores it in your Windows user environment
+(`GOUI_LINK_KEY`), `keyimport` does the same here and clears the clipboard. Both print
+a fingerprint, which must match. Settings other than the key go in `.env`
+(`Copy-Item .env.example bin\.env`). Details and rotation:
+[docs/operations.md](docs/operations.md#the-link-key).
 
-**3. On the remote machine** (inside the RDP session) - copy `goui.exe` and the same
-`.env` into one folder there, then, from that folder:
+**3. On the remote machine** start the helper:
 
 ```powershell
 .\goui.exe helper serve -shell az,sql    # leave it running; add -disk <path> for big results
@@ -579,10 +581,10 @@ with `goui remote update` (MCP `goui_remote_update`).
 ### The steps in detail
 
 1. **Get `goui.exe`** - build it (`.\build.ps1`, see above) or copy it from another machine.
-2. **Make the link key once** and keep it: `goui remote keygen`. The host PC and the remote
-   session both need the same key.
-3. **Configure** - copy `.env.example` to `.env` next to `goui.exe` and fill in `GOUI_LINK_KEY`
-   plus what you use (`GOUI_SQL_<ALIAS>_*`, `GOUI_DISK` on the remote / `GOUI_DISK_DIR` on this
+2. **Make the link key**: `goui remote keygen` on one machine, then `goui remote keyimport`
+   on the other while the key is still on the clipboard. Running them again rotates the key.
+3. **Configure** - copy `.env.example` to `.env` next to `goui.exe` and fill in
+   what you use (`GOUI_SQL_<ALIAS>_*`, `GOUI_DISK` on the remote / `GOUI_DISK_DIR` on this
    PC, `GOUI_SHELL`). The same names also work in the Windows user environment; the `.env` next to
    the exe is read at startup.
 4. **On the remote machine** (inside the RDP session) start the helper:
@@ -737,7 +739,7 @@ goui applink [-app name] [-capability c]  # native vs web variants of an app
 goui dashboard [-addr localhost:8787] [-dir d] [-token t]   # the web portal (docs/portal.md)
 goui disk collect|ls|get|drop|bench       # the bulk data path over the redirected drive (docs/disk.md)
 goui helper serve ...                     # inside the remote session (docs/operations.md)
-goui remote <sub> ...                     # from this PC: keygen, ping, apps, snapshot, act, teams, edge, plugin,
+goui remote <sub> ...                     # from this PC: keygen, keyimport, ping, apps, snapshot, act, teams, edge, plugin,
                                           # az, ps, cmd, ctx, adf, sql, recipe, job, disk, update, hub, paste, restart
 goui version                              # version, commit, platform, Go version
 ```

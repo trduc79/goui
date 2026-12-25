@@ -1,11 +1,9 @@
 # Operations
 
 ## Setup
-1. `goui remote keygen` once; put the key in `.env` as `GOUI_LINK_KEY`
-   (gitignored). Host commands do not read `.env` themselves:
-   `set -a && . ./.env && set +a` (bash) or set the env var in PowerShell.
-   Alternatively put `GOUI_LINK_KEY=<key>` in a `.env` file in the same folder as
-   `goui.exe`: goui loads it at start (only `GOUI_*` and `EDGEAI_*` names, and a
+1. Make the link key: `goui remote keygen` on one machine, `goui remote keyimport`
+   on the other (see "The link key" below). Other settings can go in a `.env`
+   file in the same folder as `goui.exe`: goui loads it at start (only `GOUI_*` and `EDGEAI_*` names, and a
    variable already set in the environment wins). `.env` is gitignored; never
    commit or print it.
    A long-lived process (the hub, an MCP server) also finds a variable set
@@ -20,6 +18,44 @@
    this once: start the helper with `-disk <path> -disk-update`, and every later
    build reaches it with `goui remote update` (below).
 
+## The link key
+Both sides need the same `GOUI_LINK_KEY`. Nobody has to see it:
+
+1. On one machine (normally inside the remote session): `goui remote keygen`. It
+   makes 32 random bytes, writes them to your Windows user environment
+   (`HKCU\Environment`, no admin), reads them back to check, and copies them to
+   the clipboard, marked to stay out of clipboard history and cloud sync.
+2. Copy nothing else. On the other machine: `goui remote keyimport`. It takes the
+   key from the redirected clipboard, stores and checks it the same way, and
+   clears the clipboard. Text that is not a key is refused and left alone.
+3. Compare the two fingerprints.
+
+If the clipboard is redirected in one direction only, run `keygen` on the side the
+clipboard can be copied from.
+
+**Rotating** is the same two steps again. Running processes keep the old key until
+they restart, so after `keyimport`, in this order:
+
+1. Remote session: click **Restart** on the helper's billboard (or stop it and run
+   `goui helper serve` again).
+2. This PC: `goui remote hub -stop` (the next command starts it again). Restart
+   `goui dashboard`, `radar serve` and `disk collect` if they run.
+3. `goui remote ping`.
+
+Do the helper restart in the session: once this PC has the new key,
+`goui remote restart` cannot reach a helper that still has the old one.
+
+Old copies do not win over the new key. Both commands remove a `GOUI_LINK_KEY`
+line from the `.env` next to `goui.exe` (every other line is kept), and record a
+hash of each replaced key under `HKCU\Software\goui`. goui passes over those
+values wherever it finds them, such as in a terminal opened before the rotation
+(an elevated goui does not: restart it from a new terminal). Other programs and
+older goui builds know nothing of that list, so open a new terminal for them. A
+`.env` elsewhere (say the repo root, for `build.ps1`) is not edited.
+
+Clipboard history on the receiving PC may still record what clipboard
+redirection delivers; clear it with Win+V if it is on.
+
 ## Settings (environment)
 Names are read as described in Setup (process environment, `.env` next to
 `goui.exe`, Windows user and machine environment). `.env.example` lists the
@@ -29,7 +65,7 @@ remote session) or both. A flag, where there is one, wins over the variable.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen`); must be equal on both sides |
+| `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen` / `keyimport`, see "The link key"); must be equal on both sides |
 | `GOUI_STRICT=1` | host | same as `-strict`: never press Enter unless the target was just verified |
 | `GOUI_CODE_RESISTANCE` | both | billboard code error correction `low` (default), `medium`, `high`; must match |
 | `GOUI_KEEP_ALIVE`, `GOUI_KEEP_ALIVE_FOR` | host | same as the hub's `-keep-alive` (e.g. `4m`; unset = off) and `-keep-alive-for` (default `8h`, `0` = no end); see "Keep-alive" below |
@@ -97,7 +133,7 @@ goodbye before exiting a session and sends results from a goroutine so it
 still hears goodbye while a result is unacked.
 
 ## Host (`goui remote <sub>`)
-Subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart (the
+Subcommands: keygen, keyimport, ping, apps, snapshot, teams-snapshot, act, restart (the
 helper), teams (status, chats, open, read, scroll, search, clear-search,
 snapshot), `edge` and `plugin <name>` (plugins.md), `az`, `ps`, `cmd`, `ctx`,
 `adf`, `recipe`, `sql`, `job` (shell.md), `disk` (disk.md), `update`, `keepalive` (below), hub, paste,
