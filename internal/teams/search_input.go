@@ -87,8 +87,21 @@ func (c *Client) searchInBackground(query string) error {
 	if render == 0 {
 		return errors.New("Teams render window not found")
 	}
+	previous := ""
+	if c.UIA.HasPattern(snap.Token, idx, uia.PatternValue) {
+		previous, _ = c.UIA.Value(snap.Token, idx)
+	}
+	undo := func() {
+		s, e := c.snapshot()
+		if e != nil {
+			return
+		}
+		if i := searchBoxIndex(s); i >= 0 {
+			_ = c.UIA.SetValue(s.Token, i, previous)
+		}
+	}
 	// Start from an empty box.
-	if v, _ := c.UIA.Value(snap.Token, idx); v != "" {
+	if previous != "" {
 		if b := buttonIndex(snap, "Clear query"); b >= 0 {
 			_ = c.clickElement(snap, b)
 			time.Sleep(400 * time.Millisecond)
@@ -97,9 +110,11 @@ func (c *Client) searchInBackground(query string) error {
 	r := snap.Elements[idx].Rect
 	pt, err := w32.ScreenToClient(render, w32.POINT{X: r.X + r.Width/2, Y: r.Y + r.Height/2})
 	if err != nil {
+		undo()
 		return err
 	}
 	if err := w32.PostMouseClick(render, pt.X, pt.Y, "left", false); err != nil {
+		undo()
 		return err
 	}
 	focused := func() bool {
@@ -112,12 +127,13 @@ func (c *Client) searchInBackground(query string) error {
 		return false
 	}
 	if !focused() {
+		undo()
 		return errors.New("the search box did not take the keyboard focus; nothing was typed")
 	}
 	if err := w32.PostText(render, query, false); err != nil {
+		undo()
 		return err
 	}
-	undo := func() { _ = c.UIA.SetValue(snap.Token, idx, "") }
 	typed := false
 	for i := 0; i < 8 && !typed; i++ {
 		time.Sleep(200 * time.Millisecond)
@@ -140,6 +156,19 @@ func (c *Client) searchInBackground(query string) error {
 }
 
 func (c *Client) searchInForeground(query string) (func(), error) {
+	previous := ""
+	if snap, err := c.snapshot(); err == nil {
+		previous = c.searchQuery(snap)
+	}
+	undo := func() {
+		snap, err := c.snapshot()
+		if err != nil {
+			return
+		}
+		if idx := searchBoxIndex(snap); idx >= 0 {
+			_ = c.UIA.SetValue(snap.Token, idx, previous)
+		}
+	}
 	prev := w32.GetForegroundWindow()
 	restore := func() {
 		if prev != 0 && w32.RootWindow(prev) != w32.RootWindow(c.HWND) {
@@ -150,6 +179,7 @@ func (c *Client) searchInForeground(query string) (func(), error) {
 		return nil, fmt.Errorf("bring Teams to the front: %w", err)
 	}
 	if err := sendChord("ctrl+e"); err != nil {
+		undo()
 		restore()
 		return nil, err
 	}
@@ -167,15 +197,18 @@ func (c *Client) searchInForeground(query string) (func(), error) {
 		}
 	}
 	if !focused {
+		undo()
 		restore()
 		return nil, errors.New("Teams search box did not take the keyboard focus; nothing was typed")
 	}
 	if err := w32.SendText(query); err != nil {
+		undo()
 		restore()
 		return nil, err
 	}
 	time.Sleep(800 * time.Millisecond)
 	if err := sendChord("enter"); err != nil {
+		undo()
 		restore()
 		return nil, err
 	}

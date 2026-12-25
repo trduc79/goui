@@ -30,6 +30,7 @@ func TestEdgeAllowAndRefuse(t *testing.T) {
 		{"tabs"}, {"status"}, {"snapshot"}, {"teams", "chats", "--json"}, {"teams", "read", "--chat", "x", "-L", "5"},
 		{"slack", "search", "words"}, {"mail", "list", "-f", "Inbox", "-u"}, {"mail", "read", "2"},
 		{"powerbi", "slicers"}, {"powerbi", "read", "-r", "1"}, {"scroll", "-1"}, {"bookmarks", "some words"}, {"powerbi", "cache"},
+		{"cyberark", "open"}, {"cyberark", "accounts"},
 		{"profile-open", "OR"}, {"profile-open", "attach"},
 	}
 	for _, a := range ok {
@@ -41,6 +42,7 @@ func TestEdgeAllowAndRefuse(t *testing.T) {
 		nil, {}, {"eval", "1"}, {"screenshot"}, {"close"}, {"stop"}, {"serve"}, {"mcp"}, {"-j", "tabs"},
 		{"mail", "move", "--yes"}, {"mail", "markread"}, {"mail", "flag"}, {"mail", "mkfolder"}, {"powerbi", "refresh"},
 		{"powerbi", "cache", "clear"}, {"teams", "chats", "--yes"}, {"tabs", "-y"}, {"text", "-E"}, {"tabs", "--allow-eval"},
+		{"cyberark", "connect", "0"},
 		{"text", "-F", "x.js"}, {"tabs", "--no-session"}, {"tabs", "--endpoint=http://x"}, {"tabs", "-jy"}, {"teams", "write"},
 		{"profile-open", "clone"}, {"profile-open", "OR", "--yes"}, {"profile-open"},
 	}

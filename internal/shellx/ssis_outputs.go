@@ -12,7 +12,8 @@ import (
 )
 
 type ssisOutputFile struct {
-	Packages map[string][]string `json:"packages"`
+	Packages   map[string][]string            `json:"packages,omitempty"`
+	Components map[string]map[string][]string `json:"components,omitempty"`
 }
 
 func blobCandidate(raw string, scopes []BlobScope) (string, bool) {
@@ -35,48 +36,72 @@ func blobCandidate(raw string, scopes []BlobScope) (string, bool) {
 	return strings.Join(parts, "/"), true
 }
 
-func loadSSISOutputs(path string, scopes []BlobScope) (map[string][]string, error) {
+func validateSSISOutputPaths(owner string, paths []string, scopes []BlobScope) error {
+	if len(paths) < 1 || len(paths) > 3 {
+		return fmt.Errorf("%s needs 1-3 output paths or prefixes", owner)
+	}
+	seen := map[string]bool{}
+	for i, path := range paths {
+		clean, ok := blobCandidate(path, scopes)
+		if !ok || clean != path || seen[path] {
+			return fmt.Errorf("%s output %d is duplicate or outside GOUI_BLOB_ALLOW", owner, i+1)
+		}
+		seen[path] = true
+	}
+	return nil
+}
+
+func loadSSISOutputs(path string, scopes []BlobScope) (map[string][]string, map[string]map[string][]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(data) > 64<<10 {
-		return nil, fmt.Errorf("mapping exceeds 64 KiB")
+		return nil, nil, fmt.Errorf("mapping exceeds 64 KiB")
 	}
 	var file ssisOutputFile
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&file); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("mapping has trailing content")
+		return nil, nil, fmt.Errorf("mapping has trailing content")
 	}
-	if len(file.Packages) == 0 {
-		return nil, fmt.Errorf("mapping needs packages")
+	if len(file.Packages) == 0 && len(file.Components) == 0 {
+		return nil, nil, fmt.Errorf("mapping needs packages or components")
 	}
 	for pkg, paths := range file.Packages {
-		if pkg == "" || len(pkg) > 200 || len(paths) < 1 || len(paths) > 3 {
-			return nil, fmt.Errorf("each SSIS package needs a name and 1-3 output paths or prefixes")
+		if strings.TrimSpace(pkg) == "" || len(pkg) > 200 {
+			return nil, nil, fmt.Errorf("each SSIS package needs a name of at most 200 characters")
 		}
-		seen := map[string]bool{}
-		for i, path := range paths {
-			clean, ok := blobCandidate(path, scopes)
-			if !ok || clean != path || seen[path] {
-				return nil, fmt.Errorf("package %q output %d is duplicate or outside GOUI_BLOB_ALLOW", shorten(pkg, 60), i+1)
-			}
-			seen[path] = true
+		if err := validateSSISOutputPaths(fmt.Sprintf("package %q", shorten(pkg, 60)), paths, scopes); err != nil {
+			return nil, nil, err
 		}
 	}
-	return file.Packages, nil
+	for pipeline, activities := range file.Components {
+		if strings.TrimSpace(pipeline) == "" || len(pipeline) > 200 || len(activities) == 0 {
+			return nil, nil, fmt.Errorf("each component mapping needs a pipeline name and activity")
+		}
+		for activity, paths := range activities {
+			if strings.TrimSpace(activity) == "" || len(activity) > 200 {
+				return nil, nil, fmt.Errorf("pipeline %q has an invalid SSIS component name", shorten(pipeline, 60))
+			}
+			owner := fmt.Sprintf("pipeline %q component %q", shorten(pipeline, 60), shorten(activity, 60))
+			if err := validateSSISOutputPaths(owner, paths, scopes); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return file.Packages, file.Components, nil
 }
 
 type ssisBlobCandidate struct {
 	path, source string
 }
 
-func inferSSISBlobs(a whyActivity, mapped []string, scopes []BlobScope) []ssisBlobCandidate {
+func inferSSISBlobs(a whyActivity, mapped []ssisBlobCandidate, scopes []BlobScope) []ssisBlobCandidate {
 	seen := map[string]bool{}
 	var out []ssisBlobCandidate
 	add := func(raw, source string) {
@@ -84,6 +109,9 @@ func inferSSISBlobs(a whyActivity, mapped []string, scopes []BlobScope) []ssisBl
 			seen[path] = true
 			out = append(out, ssisBlobCandidate{path: path, source: source})
 		}
+	}
+	for _, candidate := range mapped {
+		add(candidate.path, candidate.source)
 	}
 	var walk func(any, string, bool, int)
 	walk = func(v any, source string, target bool, depth int) {
@@ -117,9 +145,6 @@ func inferSSISBlobs(a whyActivity, mapped []string, scopes []BlobScope) []ssisBl
 		for _, raw := range urlTextRe.FindAllString(a.ErrorMessage, 3) {
 			add(raw, "ADF lease error")
 		}
-	}
-	for _, path := range mapped {
-		add(path, "reviewed package map")
 	}
 	return out
 }
@@ -193,9 +218,17 @@ func adfSSISOutputs(ctx context.Context, c *recipeCall) (*Table, error) {
 				}
 			}
 		}
-		candidates := inferSSISBlobs(a, c.s.ssisOutputs[pkgKey], c.s.cfg.BlobAllow)
+		pipeline := str(run.vals["pipelineName"])
+		var mapped []ssisBlobCandidate
+		for _, path := range c.s.ssisComponentOutputs[pipeline][a.Activity] {
+			mapped = append(mapped, ssisBlobCandidate{path: path, source: "reviewed component map"})
+		}
+		for _, path := range c.s.ssisOutputs[pkgKey] {
+			mapped = append(mapped, ssisBlobCandidate{path: path, source: "reviewed package map"})
+		}
+		candidates := inferSSISBlobs(a, mapped, c.s.cfg.BlobAllow)
 		if len(candidates) == 0 {
-			t.Rows = append(t.Rows, []any{a.Activity, pkg, nil, nil, nil, nil, "no allowlisted output evidence; add a reviewed package mapping"})
+			t.Rows = append(t.Rows, []any{a.Activity, pkg, nil, nil, nil, nil, "no allowlisted output evidence; add a reviewed component or package mapping"})
 			continue
 		}
 		activityRows := 0

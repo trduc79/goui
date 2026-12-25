@@ -36,6 +36,7 @@ const edgeManifest = `{
     {"name": "slack",   "subs": ["open", "channels", "read", "search", "find"]},
     {"name": "mail",    "subs": ["open", "folders", "list", "read", "search"]},
     {"name": "powerbi", "subs": ["bookmarks", "open", "pages", "read", "slicers", "slicer", "drill", "fields", "model", "measures", "measure", "lineage", "cache"], "deny": ["cache clear"]},
+    {"name": "cyberark", "subs": ["open", "accounts"]},
     {"name": "profile-open", "positional": true, "needs_word": true, "except": ["clone"], "no_flags": true}
   ],
   "capabilities": {

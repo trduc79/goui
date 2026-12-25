@@ -101,7 +101,11 @@ func kvTable(rows ...[2]any) *Table {
 
 // writeRun reads the run for the preview and the checks.
 func (c *recipeCall) writeRun(ctx context.Context) (*obj, error) {
-	data, err := c.s.arm(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelineruns/" + url.PathEscape(c.p["id"])})
+	return c.writeRunID(ctx, c.p["id"])
+}
+
+func (c *recipeCall) writeRunID(ctx context.Context, id string) (*obj, error) {
+	data, err := c.s.arm(ctx, armReq{Method: "GET", Path: c.fpath() + "/pipelineruns/" + url.PathEscape(id)})
 	if err != nil {
 		return nil, fmt.Errorf("could not read the run over REST: %w", err)
 	}

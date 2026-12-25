@@ -5,6 +5,7 @@ package remotedesktop
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -252,6 +253,82 @@ func VisibleSessions() []Session {
 	return out
 }
 
+// CloseVM closes existing mstsc session windows whose title starts with vm.
+// With confirm false it reports the exact matches and changes nothing.
+func CloseVM(vm string, confirm bool) (CloseVMResult, error) {
+	vm = strings.TrimSpace(vm)
+	if vm == "" {
+		return CloseVMResult{}, errors.New("VM name is required")
+	}
+	result := CloseVMResult{VM: vm, Preview: !confirm}
+	for _, entry := range sessionWindows() {
+		if entry.hasHost && sessionMatchesVM(entry.Title, vm) {
+			result.Matched = append(result.Matched, entry.Session)
+		}
+	}
+	if len(result.Matched) == 0 {
+		result.Message = "no existing Remote Desktop session matches the VM"
+		return result, nil
+	}
+	if !confirm {
+		result.Message = "matching sessions found; call again with confirm=true before downloading a replacement RDP"
+		return result, nil
+	}
+	for _, session := range result.Matched {
+		if !w32.PostMessage(uintptr(session.HWND), w32.WM_CLOSE, 0, 0) {
+			return result, fmt.Errorf("close Remote Desktop session %#x", session.HWND)
+		}
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		confirmCloseOwnedDialogs(result.Matched)
+		result.Remaining = 0
+		for _, entry := range sessionWindows() {
+			if entry.hasHost && sessionMatchesVM(entry.Title, vm) {
+				result.Remaining++
+			}
+		}
+		if result.Remaining == 0 {
+			result.Closed = result.Matched
+			result.Message = "matching Remote Desktop sessions closed; it is safe to download a fresh RDP"
+			return result, nil
+		}
+		if time.Now().After(deadline) {
+			return result, fmt.Errorf("%d matching Remote Desktop session(s) did not close", result.Remaining)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func confirmCloseOwnedDialogs(sessions []Session) {
+	owners := make(map[uintptr]bool, len(sessions))
+	for _, session := range sessions {
+		owners[uintptr(session.HWND)] = true
+	}
+	w32.EnumTopLevel(func(h uintptr) bool {
+		if !isMSTSC(h) || w32.ClassName(h) != classDialog ||
+			!w32.IsWindowVisible(h) || !owners[w32.OwnerWindow(h)] {
+			return true
+		}
+		var ok uintptr
+		w32.EnumChildren(h, func(ch uintptr) bool {
+			if w32.ClassName(ch) != "Button" {
+				return true
+			}
+			label := cleanText(w32.TextMessage(ch, msgTimeoutMS))
+			if strings.EqualFold(label, "OK") || strings.EqualFold(label, "Yes") {
+				ok = ch
+				return false
+			}
+			return true
+		})
+		if ok != 0 && w32.IsWindowEnabled(ok) {
+			_ = w32.PostMessage(ok, w32.BM_CLICK, 0, 0)
+		}
+		return true
+	})
+}
+
 // tabPageCaptions returns the labels of the Settings tab items. Each tab page
 // is a child #32770 dialog captioned with its label, so a visible page would
 // otherwise look like a prompt. It returns an empty set when UI Automation is
@@ -460,4 +537,169 @@ func (c *Client) Connect(computer string) (ConnectResult, error) {
 		res.Message += " (via " + method + ")"
 	}
 	return res, nil
+}
+
+type rdpFileControl struct {
+	index int
+	check bool
+	name  string
+}
+
+type rdpFileDialog struct {
+	hwnd       uintptr
+	snapshot   uia.Snapshot
+	connect    int
+	checkboxes []rdpFileControl
+}
+
+func findRDPFileDialog(ui *uia.Client) (*rdpFileDialog, error) {
+	var found *rdpFileDialog
+	check := func(h uintptr) bool {
+		snap, err := ui.Snapshot(h)
+		if err != nil {
+			return true
+		}
+		connect := -1
+		checks := []rdpFileControl{}
+		for i, e := range snap.Elements {
+			if e.Disabled || e.Offscreen {
+				continue
+			}
+			switch e.Type {
+			case "checkbox":
+				checks = append(checks, rdpFileControl{index: i, name: cleanText(e.Name), check: true})
+			case "button":
+				if connect < 0 && strings.EqualFold(cleanText(e.Name), "Connect") {
+					connect = i
+				}
+			}
+		}
+		if connect >= 0 && found == nil {
+			found = &rdpFileDialog{hwnd: h, snapshot: snap, connect: connect, checkboxes: checks}
+			return false
+		}
+		return true
+	}
+	w32.EnumTopLevel(func(h uintptr) bool {
+		if isMSTSC(h) && w32.ClassName(h) == classDialog && w32.IsWindowVisible(h) {
+			return check(h)
+		}
+		return true
+	})
+	return found, nil
+}
+
+func waitRDPFileDialog(ui *uia.Client, timeout time.Duration) (*rdpFileDialog, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		dialog, err := findRDPFileDialog(ui)
+		if err != nil {
+			return nil, err
+		}
+		if dialog != nil {
+			return dialog, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("mstsc did not show a Connect confirmation")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func (d *rdpFileDialog) checks(ui *uia.Client) ([]RDPCheck, error) {
+	out := make([]RDPCheck, 0, len(d.checkboxes))
+	for _, control := range d.checkboxes {
+		state, err := ui.ToggleState(d.snapshot.Token, control.index)
+		if err != nil {
+			return nil, fmt.Errorf("read checkbox %q: %w", control.name, err)
+		}
+		out = append(out, RDPCheck{Name: control.name, Checked: state == 1})
+	}
+	return out, nil
+}
+
+// OpenRDPFile validates and opens an RDP file. With confirm, it checks every
+// checkbox on the resulting mstsc Connect dialog and invokes Connect. Without
+// confirm it performs no shell action.
+func OpenRDPFile(ref string, confirm bool, acknowledge func(uintptr) error) (RDPFileResult, error) {
+	path, display, err := resolveRDPFile(ref)
+	if err != nil {
+		return RDPFileResult{}, err
+	}
+	result := RDPFileResult{Path: display, Preview: !confirm}
+	if !confirm {
+		result.Message = "RDP file validated; call again with confirm=true to open it and start the confirmation"
+		return result, nil
+	}
+	if err := w32.OpenURL(path); err != nil {
+		return result, fmt.Errorf("open RDP file: %w", err)
+	}
+	result.Opened = true
+	ui := uia.NewClient()
+	defer ui.Close()
+	dialog, err := waitRDPFileDialog(ui, 20*time.Second)
+	if err != nil {
+		return result, err
+	}
+	result.Checks, err = dialog.checks(ui)
+	if err != nil {
+		return result, err
+	}
+	for i := range result.Checks {
+		if result.Checks[i].Checked {
+			continue
+		}
+		control := dialog.checkboxes[i]
+		if err := ui.Toggle(dialog.snapshot.Token, control.index); err != nil {
+			return result, fmt.Errorf("check %q: %w", control.name, err)
+		}
+		state, err := ui.ToggleState(dialog.snapshot.Token, control.index)
+		if err != nil {
+			return result, err
+		}
+		if state != 1 {
+			return result, fmt.Errorf("checkbox %q did not become checked", control.name)
+		}
+		result.Checks[i].Checked = true
+	}
+	before := sessionSnapshot()
+	if err := ui.Invoke(dialog.snapshot.Token, dialog.connect); err != nil {
+		return result, fmt.Errorf("click Connect: %w", err)
+	}
+	result.Connected = true
+	client := &Client{HWND: dialog.hwnd, UIA: ui}
+	connection := client.waitConnection(filepath.Base(path), before)
+	if connection.SessionWindow == 0 {
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			if session, ok := newSession(before); ok {
+				connection.State = "session_open"
+				connection.SessionWindow = session.HWND
+				connection.Prompt = nil
+				connection.Message = "remote session window opened"
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	result.Result = &connection
+	result.SessionWindow = connection.SessionWindow
+	result.Message = "all checkboxes were checked and Connect was clicked"
+	if connection.SessionWindow != 0 && acknowledge != nil {
+		time.Sleep(8 * time.Second)
+		if err := acknowledge(uintptr(connection.SessionWindow)); err != nil {
+			return result, fmt.Errorf("acknowledge PAM warning: %w", err)
+		}
+		result.WarningAcknowledged = true
+		time.Sleep(5 * time.Second)
+		if !w32.IsWindow(uintptr(connection.SessionWindow)) {
+			result.Expired = true
+			result.Connected = false
+			result.Message = "PAM warning was acknowledged, but the RDP token expired and the session closed; download a fresh file and retry"
+		} else {
+			result.Connected = true
+			result.Message = "all checkboxes were checked, Connect was clicked, and the PAM warning was acknowledged"
+		}
+	}
+	return result, nil
 }

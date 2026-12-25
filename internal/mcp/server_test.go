@@ -65,8 +65,8 @@ func TestServeProtocol(t *testing.T) {
 	}
 
 	tools, _ := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 118 {
-		t.Errorf("got %d tools, want 118", len(tools))
+	if len(tools) != 132 {
+		t.Errorf("got %d tools, want 132", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tv := range tools {
@@ -76,7 +76,8 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("tool %v missing inputSchema", tm["name"])
 		}
 	}
-	for _, want := range []string{"goui_windows", "goui_find_window", "goui_controls", "goui_screenshot", "goui_click", "goui_type", "goui_key", "goui_set_text", "goui_pin", "goui_unpin", "goui_status", "goui_wait_window", "goui_remotedesktop_connect", "goui_teams_snapshot", "goui_app_link", "goui_remote_edge", "goui_remote_adf", "goui_remote_az", "goui_remote_sql", "goui_remote_ps", "goui_remote_cmd", "goui_remote_job", "goui_remote_ctx", "goui_remote_disk", "goui_disk_received", "goui_remote_update", "radar_probe_test"} {
+	for _, want := range []string{"goui_windows", "goui_find_window", "goui_controls", "goui_screenshot", "goui_click", "goui_type", "goui_key", "goui_set_text", "goui_pin", "goui_unpin", "goui_status", "goui_wait_window", "goui_edge_downloads", "goui_edge_keep_download", "goui_remotedesktop_connect",
+		"goui_cyberark_connect", "goui_remotedesktop_open_rdp", "goui_remotedesktop_close_vm", "goui_teams_list_teams", "goui_teams_read_team", "goui_teams_find_team", "goui_teams_write_team", "goui_teams_email_team", "goui_teams_create_team", "goui_teams_search", "goui_teams_clear_search", "goui_teams_snapshot", "goui_app_link", "goui_remote_edge", "goui_remote_adf", "goui_remote_az", "goui_remote_sql", "goui_remote_ps", "goui_remote_cmd", "goui_remote_job", "goui_remote_ctx", "goui_remote_disk", "goui_disk_received", "goui_remote_update", "radar_probe_test", "recover_theobald"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}

@@ -257,14 +257,38 @@ goui edge navigate --url https://example.com
 goui edge activate-tab --name "Docs"
 goui edge dialog
 goui edge answer-dialog --field user=alice --button OK
+goui edge downloads
+goui edge keep-download --file release.rdp --confirm
+goui edge keep-download --extension .rdp --confirm
+goui edge keep-download --pattern "^approved-.*[.]rdp$" --confirm
 ```
 
 `status` reads the active tab, omnibox URL, page title and any open dialog;
 `tabs`/`activate-tab` work the tab strip; `navigate` drives the address bar and
 verifies the change; `dialog`/`answer-dialog` read and fill modal prompts.
 Credential and certificate prompts are never answered: they are returned for
-the user (MCP: `goui_edge_status`, `goui_edge_tabs`, `goui_edge_navigate`,
-`goui_edge_activate_tab`, `goui_edge_answer_dialog`).
+the user. `downloads` lists the native Downloads flyout and `keep-download`
+opens it if needed, locates the one warning-blocked file by a unique filename
+substring, and requires `--confirm` before clicking **Keep**. The MCP
+equivalents are `goui_edge_status`, `goui_edge_tabs`, `goui_edge_navigate`,
+`goui_edge_activate_tab`, `goui_edge_answer_dialog`, `goui_edge_downloads` and
+`goui_edge_keep_download` (`confirm=true`). `--extension` and `--pattern` may
+be repeated. They are case-insensitive allowlists; when several selector
+fields are supplied they all must match, while entries inside one list are
+alternatives. The matching defaults can also come from
+`GOUI_EDGE_DOWNLOAD_EXTENSIONS` and `GOUI_EDGE_DOWNLOAD_PATTERNS`
+(comma/semicolon-separated, or a JSON string array); explicit parameters
+override the corresponding environment list. Even with an allowlist,
+`keep-download` approves only when exactly one blocked item matches.
+Success is verified without screenshots: Edge must remove the **Keep** action
+and the exact nonzero file must exist in `GOUI_EDGE_DOWNLOAD_DIR` (default the
+standard Windows Downloads folder). Clicking stays background/stealth: UIA
+Invoke first, with a posted flyout click only as a verified fallback.
+
+Edgeai owns the CyberArk page workflow and exposes `cyberark_run`, including
+manual-auth waiting and hidden `edge://downloads` automation. Goui's Edge
+adapter is only the native fallback for Downloads Keep when that internal page
+cannot expose an actionable control.
 
 ### Windows App support
 
@@ -698,14 +722,15 @@ appear in `goui queue` only within the process running them.
 ### Pin (always in foreground)
 
 ```powershell
-goui pin --hwnd 0x1234 [--seconds N]   # runs until Ctrl+C or N seconds
+goui pin --hwnd 0x1234 [--seconds N]   # defaults to 300 seconds; 0 waits for Ctrl+C
 ```
 
 Pinning makes the window topmost and a 75 ms watchdog re-activates it whenever
 another window/process steals focus (windows/dialogs of the same process are
 allowed in front while pinned). While pinned, foreground jobs targeting a
 different process are refused; background actions still run. Unpin restores the
-previous topmost state. Pin and queue state live in the process running them —
+previous topmost state. Pins automatically expire after five minutes unless a
+different duration is explicitly requested. Pin and queue state live in the process running them —
 the MCP server is the intended long-lived home; standalone CLI `pin` blocks and
 `unpin` only affects that process.
 
@@ -820,7 +845,7 @@ Tools (prefixed `goui_`, except the Radar tools, which are prefixed `radar_`):
 | `goui_window_state` | show/hide/maximize/minimize/restore/activate/close |
 | `goui_move_window` | Move/resize |
 | `goui_wait_window` | Wait for a matching window to appear (default 30 s) |
-| `goui_pin` / `goui_unpin` | Persistent always-foreground pin for the server's lifetime |
+| `goui_pin` / `goui_unpin` | Always-foreground pin; expires after five minutes by default |
 | `goui_status` | Foreground queue status, current pin, current foreground window |
 | `goui_queue_submit` | Submit any goui tool call as a scheduled job (foreground lane or parallel background lane) |
 | `goui_queue_status` | Scheduler overview, or one job's state and result |
@@ -864,7 +889,7 @@ Tools (prefixed `goui_`, except the Radar tools, which are prefixed `radar_`):
 | `goui_storageexplorer_navigate` | Type a path into the Blob Explorer address bar |
 | `goui_storageexplorer_tree` | Recursive folder/file listing with metadata |
 | `goui_teams_snapshot` | Write the Teams UI Automation tree to a JSON file and return only a summary (for a remote session; the file can hold chat text) |
-| `goui_edge_status` / `goui_edge_tabs` / `goui_edge_navigate` / `goui_edge_activate_tab` / `goui_edge_answer_dialog` | Native Edge (UI Automation): active tab and dialog, tab strip, address bar, modal prompts |
+| `goui_edge_status` / `goui_edge_tabs` / `goui_edge_navigate` / `goui_edge_activate_tab` / `goui_edge_answer_dialog` / `goui_edge_downloads` / `goui_edge_keep_download` | Native Edge (UI Automation): tabs, browser chrome, modal prompts and confirmed download-warning overrides |
 | `goui_onenote_status` / `goui_onenote_open` / `goui_onenote_read` / `goui_onenote_write` | OneNote pages (writes only on tabs whose name contains `[W]`) |
 | `goui_excel_status` / `goui_excel_sheets` / `goui_excel_open` / `goui_excel_read` / `goui_excel_select` / `goui_excel_snapshot` | Excel sheets and cells (read-focused) |
 | `goui_word_status` / `goui_word_read` / `goui_word_snapshot` | Word document text (read-focused) |
@@ -883,9 +908,9 @@ Tools (prefixed `goui_`, except the Radar tools, which are prefixed `radar_`):
 | `radar_ack` / `radar_note` / `radar_resolve` / `radar_propose` | Write to the Radar folder (refused while the Radar hub holds it): acknowledge, note, resolve an incident; file a proposed map edge or classifier rule for review |
 
 Screenshots return a text metadata block plus a base64 `image/png` content
-block. `goui_pin` persists while the MCP server runs; foreground actions on
-other processes are rejected until `goui_unpin` — keep that in mind for mixed
-workflows.
+block. `goui_pin` expires after five minutes by default (configurable with
+`timeout_ms`; `0` means until `goui_unpin`); foreground actions on other
+processes are rejected while it remains active.
 
 ### Job queue
 

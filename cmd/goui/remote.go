@@ -506,7 +506,7 @@ func cmdHelper(args []string) error {
 	var radarJSON string
 	fs.StringVar(&radarJSON, "radar", "", "run the Radar watch from this radar.json inside the helper (the schedule is read only from this file; the host can only pause, resume or force it once): see docs/plan-radar.md")
 	fs.StringVar(&shellCfg.RulesPath, "radar-rules", "", "reviewed rules.json for ADF failure classification (replaces the built-in rules; invalid files stop the helper)")
-	fs.StringVar(&shellCfg.SSISOutputsPath, "ssis-outputs", "", "reviewed SSIS package -> allowlisted blob paths/prefixes JSON (invalid files stop the helper)")
+	fs.StringVar(&shellCfg.SSISOutputsPath, "ssis-outputs", "", "reviewed SSIS component/package -> allowlisted blob paths/prefixes JSON (invalid files stop the helper)")
 	fs.Func("fix", "enable fixes: lease (break a blob lease on GOUI_FIX_LEASE_ALLOW, preview then confirm)", func(v string) error {
 		switch v {
 		case "lease":
@@ -959,7 +959,7 @@ func cmdRemote(args []string) error {
 	var teamsSub string
 	if sub == "teams" {
 		if len(args) < 2 {
-			return errors.New("usage: goui remote teams <status|chats|open|read|scroll|search|clear-search|snapshot> [options]")
+			return errors.New("usage: goui remote teams <status|chats|teams|channels|open|read|read-team|find-team|scroll|search|clear-search|snapshot> [options]")
 		}
 		teamsSub = args[1]
 		flagArgs = args[2:]
@@ -1052,9 +1052,14 @@ func cmdRemote(args []string) error {
 	fs.IntVar(&teamsLimit, "limit", 50, "teams: maximum messages to return (0 = all)")
 	fs.StringVar(&teamsDirection, "direction", "up", "teams scroll: up or down")
 	fs.IntVar(&teamsSteps, "steps", 1, "teams scroll: number of scroll iterations")
-	var teamsQuery, teamsTab string
+	var teamsQuery, teamsTab, teamsFilter, teamsTeam, teamsChannel, teamsText, teamsInputMode string
 	fs.StringVar(&teamsQuery, "query", "", "teams search: text to search for")
 	fs.StringVar(&teamsTab, "tab", "Messages", "teams search: results tab (People, Messages, Files, Communities)")
+	fs.StringVar(&teamsFilter, "filter", "all", "teams: all or owned")
+	fs.StringVar(&teamsTeam, "team", "", "teams: team name")
+	fs.StringVar(&teamsChannel, "channel", "", "teams: channel name")
+	fs.StringVar(&teamsText, "text", "", "teams find: text to find")
+	fs.StringVar(&teamsInputMode, "team-input-mode", "background", "teams directory navigation: background, auto, or foreground")
 	if err := parseFlags(fs, flagArgs); err != nil {
 		return err
 	}
@@ -1378,7 +1383,11 @@ func pauseHotkey(ctx context.Context) {
 
 // remoteTeamsSubs are the `goui teams` subcommands the helper will run for the
 // host. Sending is not among them: it needs the person's confirmation first.
-var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": true, "read": true, "scroll": true, "search": true, "clear-search": true, "snapshot": true, "windows": true}
+var remoteTeamsSubs = map[string]bool{
+	"status": true, "chats": true, "teams": true, "channels": true,
+	"open": true, "read": true, "read-team": true, "find-team": true,
+	"scroll": true, "search": true, "clear-search": true, "snapshot": true, "windows": true,
+}
 
 // logPlugins notes at helper start which plugins can be used, so a missing
 // install or an opt-in that is off shows up in the log before the first command.
@@ -1490,7 +1499,7 @@ func logPlugins() {
 // caller gets the error when its context ends.
 func runLocalTeams(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) == 0 || !remoteTeamsSubs[args[0]] {
-		return nil, fmt.Errorf("teams subcommand not available remotely (allowed: status, chats, open, read, scroll, search, clear-search, snapshot, windows)")
+		return nil, fmt.Errorf("teams subcommand not available remotely (writes require local confirmation; allowed: status, chats, teams, channels, open, read, read-team, find-team, scroll, search, clear-search, snapshot, windows)")
 	}
 	type result struct {
 		out []byte

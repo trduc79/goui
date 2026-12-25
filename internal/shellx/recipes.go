@@ -177,7 +177,7 @@ func recipeList() []*recipe {
 			run:    adfActs},
 		{Name: "adf.ssis", Doc: "SSIS activities in one ADF run, their packages and exact SSISDB execution statuses: adf.ssis <run id>", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfSSIS},
-		{Name: "adf.ssis-outputs", Doc: "read-only SSIS output/lease candidates from ADF metadata and a reviewed package map: adf.ssis-outputs <run id> [activity]", Needs: factoryNeeds,
+		{Name: "adf.ssis-outputs", Doc: "read-only SSIS output/lease candidates from ADF metadata and a reviewed component/package map: adf.ssis-outputs <run id> [activity]", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "activity", Kind: "name", Positional: true}}, run: adfSSISOutputs},
 		{Name: "adf.why", Doc: "the failure chain of a run, from the top pipeline down to the root activity: adf.why <run id>", Needs: factoryNeeds,
 			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}}, run: adfWhy},
@@ -209,6 +209,9 @@ func recipeList() []*recipe {
 			Params: []recipeParam{{Name: "id", Kind: "name", Positional: true, Required: true}}, run: radarProbeTest},
 		{Name: "fix.lease", Doc: "break a stuck blob lease (a WRITE: preview first, then confirm=<token>): fix.lease <account/container/path> [confirm]",
 			Params: []recipeParam{{Name: "path", Kind: "path", Positional: true, Required: true}, {Name: "confirm", Kind: "token"}}, run: fixLease},
+		{Name: "fix.theobald-recover", Doc: "break one exact reviewed SSIS component blob lease and rerun the root pipeline from failure (a WRITE: preview first, then confirm=<token>)", Write: true, Needs: factoryNeeds,
+			Params: []recipeParam{{Name: "id", Kind: "id", Positional: true, Required: true}, {Name: "activity", Kind: "name", Positional: true}, confirmParam()},
+			run:    fixTheobaldRecover},
 		{Name: "adf.triggers", Doc: "triggers: name, type, state", Needs: factoryNeeds,
 			run: adfList([]string{"datafactory", "trigger", "list"}, "/triggers", []colSpec{
 				{"name", []string{"name"}, ""},

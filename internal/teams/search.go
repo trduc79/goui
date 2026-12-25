@@ -89,8 +89,7 @@ func sendChord(s string) error {
 	return w32.SendChord(ch)
 }
 
-// waitFor polls snapshots until ok returns true or the timeout passes; it
-// returns the last snapshot either way.
+// waitFor polls snapshots until ok returns true or the timeout passes.
 func (c *Client) waitFor(timeout time.Duration, ok func(uia.Snapshot) bool) (uia.Snapshot, error) {
 	deadline := time.Now().Add(timeout)
 	var last uia.Snapshot
@@ -109,7 +108,7 @@ func (c *Client) waitFor(timeout time.Duration, ok func(uia.Snapshot) bool) (uia
 			if lastErr != nil && len(last.Elements) == 0 {
 				return uia.Snapshot{}, lastErr
 			}
-			return last, nil
+			return last, fmt.Errorf("timed out after %s waiting for Teams search state", timeout)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

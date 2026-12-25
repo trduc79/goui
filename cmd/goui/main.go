@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/cyberarkflow"
 	"goui/internal/dotenv"
 	"goui/internal/edge"
 	"goui/internal/excel"
@@ -145,7 +146,7 @@ AI / MCP:
                                windows
   edge <subcommand>            native Edge (UI Automation) actions: windows,
                                status, tabs, navigate, activate-tab, dialog,
-                               answer-dialog
+                               answer-dialog, downloads, keep-download
   teams <subcommand>           Microsoft Teams UIA actions: status, chats,
                                open, read, scroll, windows, snapshot (read-only UI
                                tree to a JSON file; run inside a remote session)
@@ -251,6 +252,8 @@ func run() error {
 
 	e := automation.NewEngine()
 	switch cmd {
+	case "cyberark":
+		return cmdCyberArk(e, rest)
 	case "windows":
 		return cmdWindows(e, rest)
 	case "find":
@@ -306,7 +309,7 @@ func run() error {
 	case "windowsapp":
 		return cmdWindowsApp(rest)
 	case "remotedesktop":
-		return cmdRemoteDesktop(rest)
+		return cmdRemoteDesktop(e, rest)
 	case "helper":
 		return cmdHelper(rest)
 	case "remote":
@@ -803,10 +806,12 @@ func cmdSlack(args []string) error {
 
 func cmdEdge(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui edge <windows|status|tabs|navigate|activate-tab|dialog|answer-dialog> [options]")
+		return errors.New("usage: goui edge <windows|status|tabs|navigate|activate-tab|dialog|answer-dialog|downloads|keep-download> [options]")
 	}
 	var hwnd uint64
-	var url, name, button string
+	var url, name, button, file string
+	var extensions, patterns []string
+	var confirm bool
 	var index int
 	var fields []string
 	sub := args[0]
@@ -821,6 +826,16 @@ func cmdEdge(args []string) error {
 		return nil
 	})
 	fs.StringVar(&button, "button", "", "answer-dialog: button name")
+	fs.StringVar(&file, "file", "", "keep-download: file name or unique substring")
+	fs.Func("extension", "keep-download: allowed file extension; repeatable; overrides GOUI_EDGE_DOWNLOAD_EXTENSIONS", func(v string) error {
+		extensions = append(extensions, v)
+		return nil
+	})
+	fs.Func("pattern", "keep-download: allowed case-insensitive filename regex; repeatable; overrides GOUI_EDGE_DOWNLOAD_PATTERNS", func(v string) error {
+		patterns = append(patterns, v)
+		return nil
+	})
+	fs.BoolVar(&confirm, "confirm", false, "keep-download: approve Edge's download warning override")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
@@ -885,6 +900,23 @@ func cmdEdge(args []string) error {
 			return err
 		}
 		return printJSON(v)
+	case "downloads":
+		v, err := client.Downloads()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "keep-download":
+		if !confirm {
+			return errors.New("--confirm is required to override Edge's download warning")
+		}
+		v, err := client.KeepDownloadMatching(edge.DownloadMatch{
+			File: file, Extensions: extensions, Patterns: patterns,
+		})
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
 	default:
 		return fmt.Errorf("unknown edge subcommand %q", sub)
 	}
@@ -894,7 +926,7 @@ func cmdTeams(args []string) error { return runTeams(args, os.Stdout) }
 
 func runTeams(args []string, w io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui teams <status|chats|open|read|scroll|search|clear-search|snapshot|windows> [options]")
+		return errors.New("usage: goui teams <status|chats|teams|channels|open|read|read-team|find-team|write-team|email-team|create-team|scroll|search|clear-search|snapshot|windows> [options]")
 	}
 	var hwnd uint64
 	sub := args[0]
@@ -909,6 +941,20 @@ func runTeams(args []string, w io.Writer) error {
 	fs.IntVar(&steps, "steps", 1, "number of scroll iterations")
 	var query, searchTab, searchMode string
 	fs.StringVar(&query, "query", "", "search: text to search for")
+	var teamFilter string
+	fs.StringVar(&teamFilter, "filter", "all", "teams: directory filter: all or owned")
+	var teamInputMode string
+	fs.StringVar(&teamInputMode, "team-input-mode", "background", "teams operations: background (strict), auto (background then foreground fallback), or foreground")
+	var team, channel, firstChannel, teamText, subject, body, teamPrivacy string
+	var confirm bool
+	fs.StringVar(&team, "team", "", "team: name from the Teams and channels directory")
+	fs.StringVar(&channel, "channel", "", "team channel: name")
+	fs.StringVar(&firstChannel, "first-channel", "", "create-team: required initial channel name")
+	fs.StringVar(&teamText, "text", "", "find/write: text to find or post")
+	fs.StringVar(&subject, "subject", "", "email-team: message subject")
+	fs.StringVar(&body, "body", "", "email-team: message body")
+	fs.StringVar(&teamPrivacy, "privacy", "private", "create-team: team privacy (current support: private)")
+	fs.BoolVar(&confirm, "confirm", false, "write-team/email-team/create-team: explicitly confirm the mutation or draft action")
 	fs.StringVar(&searchMode, "search-mode", "auto", "search, clear-search: auto (background, foreground only if needed), background (never bring Teams forward) or foreground")
 	fs.StringVar(&searchTab, "tab", "Messages", "search: results tab to read (People, Messages, Files, Communities)")
 	var snapOut string
@@ -952,6 +998,7 @@ func runTeams(args []string, w io.Writer) error {
 	}
 	defer client.Close()
 	client.SearchMode = searchMode
+	client.TeamMode = teamInputMode
 
 	switch sub {
 	case "status":
@@ -966,6 +1013,18 @@ func runTeams(args []string, w io.Writer) error {
 			return err
 		}
 		return printJSONTo(w, v)
+	case "teams":
+		v, err := client.Teams(teamFilter)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "channels":
+		teamRef, channels, err := client.TeamChannels(team)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, map[string]any{"team": teamRef, "channels": channels})
 	case "open":
 		if chat == "" {
 			return errors.New("--chat is required")
@@ -977,6 +1036,36 @@ func runTeams(args []string, w io.Writer) error {
 		return printJSONTo(w, v)
 	case "read":
 		v, err := client.ReadChat(chat, limit)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "read-team":
+		v, err := client.ReadTeam(team, channel, limit)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "find-team":
+		v, err := client.FindTeam(team, channel, teamText, limit)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "write-team":
+		v, err := client.WriteTeam(team, channel, teamText, confirm)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "email-team":
+		v, err := client.EmailTeam(team, subject, body, confirm)
+		if err != nil {
+			return err
+		}
+		return printJSONTo(w, v)
+	case "create-team":
+		v, err := client.CreateTeam(team, body, firstChannel, teamPrivacy, confirm)
 		if err != nil {
 			return err
 		}
@@ -1075,17 +1164,46 @@ func cmdWindowsApp(args []string) error {
 	}
 }
 
-func cmdRemoteDesktop(args []string) error {
+func cmdCyberArk(e *automation.Engine, args []string) error {
+	if len(args) == 0 || args[0] != "connect" {
+		return errors.New("usage: goui cyberark connect --account <alias> --vm <name> [--endpoint URL] [--tab ID] [--yes]")
+	}
+	var account, vm, endpoint, tab, exe string
+	var confirm bool
+	fs := newFlagSet("cyberark connect")
+	fs.StringVar(&account, "account", "", "configured CyberArk account alias")
+	fs.StringVar(&vm, "vm", "", "exact VM name")
+	fs.StringVar(&endpoint, "endpoint", "", "EdgeAI browser endpoint")
+	fs.StringVar(&tab, "tab", "", "CyberArk tab ID")
+	fs.StringVar(&exe, "edgeai", "", "EdgeAI executable")
+	fs.BoolVar(&confirm, "yes", false, "perform the full close/download/open/connect flow")
+	if err := parseFlags(fs, args[1:]); err != nil {
+		return err
+	}
+	result, err := cyberarkflow.Run(context.Background(), e, cyberarkflow.Options{
+		Account: account, VM: vm, Endpoint: endpoint, Tab: tab, Exe: exe, Confirm: confirm,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(result)
+}
+
+func cmdRemoteDesktop(e *automation.Engine, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remotedesktop <status|recent|open|connect> [options]")
+		return errors.New("usage: goui remotedesktop <status|recent|open|open-rdp|close-vm|connect> [options]")
 	}
 	var hwnd uint64
-	var computer string
+	var computer, file, vm string
+	var confirm bool
 	sub := args[0]
 	rest := args[1:]
 	fs := newFlagSet("remotedesktop " + sub)
 	fs.Uint64Var(&hwnd, "hwnd", 0, "Remote Desktop Connection window handle")
 	fs.StringVar(&computer, "computer", "", "computer name or IP address")
+	fs.StringVar(&file, "file", "", "path to a downloaded .rdp file")
+	fs.StringVar(&vm, "vm", "", "VM name used to match and close existing Remote Desktop session titles")
+	fs.BoolVar(&confirm, "yes", false, "open the RDP file, check confirmation boxes, and click Connect")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
@@ -1123,6 +1241,27 @@ func cmdRemoteDesktop(args []string) error {
 		}
 		defer c.Close()
 		v, err := c.Status()
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "open-rdp":
+		if file == "" {
+			return errors.New("--file is required")
+		}
+		v, err := remotedesktop.OpenRDPFile(file, confirm, func(hwnd uintptr) error {
+			_, err := e.Key(context.Background(), hwnd, nil, "Enter", true)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		return printJSON(v)
+	case "close-vm":
+		if vm == "" {
+			return errors.New("--vm is required")
+		}
+		v, err := remotedesktop.CloseVM(vm, confirm)
 		if err != nil {
 			return err
 		}
@@ -1711,15 +1850,19 @@ func cmdPin(e *automation.Engine, args []string) error {
 	fs := newFlagSet("pin")
 	wf := &windowFlags{}
 	wf.register(fs)
-	seconds := fs.Int("seconds", 0, "unpin automatically after N seconds (0 = until Ctrl+C)")
+	seconds := fs.Int("seconds", int(automation.DefaultPinTimeout/time.Second), "unpin automatically after N seconds (0 = until Ctrl+C)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
+	}
+	if *seconds < 0 {
+		return fmt.Errorf("pin --seconds must be non-negative")
 	}
 	win, err := resolveWindow(e, wf)
 	if err != nil {
 		return err
 	}
-	info, err := e.Pins.Pin(win.HWND)
+	timeout := time.Duration(*seconds) * time.Second
+	info, err := e.Pins.PinFor(win.HWND, timeout)
 	if err != nil {
 		return err
 	}

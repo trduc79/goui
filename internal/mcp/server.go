@@ -475,7 +475,8 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 				"For Slack Desktop, prefer goui_slack_status or goui_slack_channels, then goui_slack_open_channel, goui_slack_read_channel, goui_slack_threads, goui_slack_open_thread, goui_slack_scroll_thread and goui_slack_search. " +
 				"Slack tools use UI Automation patterns in the background and must not send messages or composer text. " +
 				"Mutating Slack tools wait for the Slack window to be inactive or idle for 10 seconds, capture the current view, and restore it afterward; new-window tools open Slack permalinks in the default browser instead of changing Slack Desktop. " +
-				"For Microsoft Teams, prefer goui_teams_status or goui_teams_chats, then goui_teams_open_chat, goui_teams_read_chat and goui_teams_scroll_messages. " +
+				"For Microsoft Teams, prefer goui_teams_status, goui_teams_chats or goui_teams_list_teams, then goui_teams_open_chat, goui_teams_read_chat and goui_teams_scroll_messages. " +
+				"Use goui_teams_search for Teams-wide message, people and file searches and goui_teams_clear_search to restore the prior view. " +
 				"Teams tools are read-focused UI Automation navigation and must not type into the compose box or send messages; open/scroll waits for Teams to be idle and restores the previously open conversation. " +
 				"For the Windows App (Windows 365 / AVD / remote desktop), use goui_windowsapp_open to start or restore the app, goui_windowsapp_devices to list devices, and goui_windowsapp_connect with a device name to start a connection. " +
 				"Windows App tools never answer verification prompts: when a credential/certificate prompt appears it is returned unanswered so you can ask the user to verify it. " +
@@ -493,7 +494,7 @@ func ServeWith(e *automation.Engine, in io.Reader, out io.Writer, opts ServeOpti
 				"screenshots use PrintWindow. These work while the target sits behind other windows. " +
 				"Set foreground=true only when background messages do not work for the app: those actions activate the window and use SendInput through a single FIFO queue, " +
 				"and background operations without a target window return an error rather than silently taking the foreground. " +
-				"For multi-step foreground work or to stop the user/other apps stealing focus, call goui_pin on the target window; while pinned, foreground actions on windows from other processes are refused until goui_unpin. " +
+				"For multi-step foreground work or to stop the user/other apps stealing focus, call goui_pin on the target window; it expires after five minutes by default, and until then foreground actions on windows from other processes are refused. " +
 				"goui_screenshot returns a PNG image of the window or screen; use it to read the UI when controls are not exposed. " +
 				"Ask before destructive or irreversible actions (closing unsaved work, purchases, sending messages)."
 			send(m.ID, map[string]any{

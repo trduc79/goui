@@ -236,3 +236,93 @@ func TestFindTabAmbiguity(t *testing.T) {
 		t.Fatalf("exact = %+v, %v", tab, err)
 	}
 }
+
+func TestParseDownloadsKeepsActionsWithTheirItem(t *testing.T) {
+	snap := snapOf(
+		uia.Element{Type: "window", Name: "Downloads"},
+		uia.Element{Type: "button", Name: "Open downloads folder"},
+		uia.Element{Type: "listitem", Name: "unsafe.rdp could harm your device", Rect: uia.Rect{X: 10, Y: 10, Width: 200, Height: 100}},
+		uia.Element{Type: "text", Name: "unsafe.rdp could harm your device", Rect: uia.Rect{X: 20, Y: 20, Width: 180, Height: 40}},
+		uia.Element{Type: "button", Name: "Keep", Rect: uia.Rect{X: 20, Y: 70, Width: 40, Height: 20}},
+		uia.Element{Type: "button", Name: "Delete", Rect: uia.Rect{X: 70, Y: 70, Width: 40, Height: 20}},
+		uia.Element{Type: "listitem", Name: "safe.txt", Rect: uia.Rect{X: 10, Y: 120, Width: 200, Height: 60}},
+		uia.Element{Type: "text", Name: "safe.txt", Rect: uia.Rect{X: 20, Y: 130, Width: 180, Height: 20}},
+		uia.Element{Type: "hyperlink", Name: "Open file", Rect: uia.Rect{X: 20, Y: 155, Width: 80, Height: 20}},
+	)
+	status := parseDownloads(snap)
+	if !status.Open || len(status.Items) != 2 {
+		t.Fatalf("status = %+v", status)
+	}
+	if !status.Items[0].Warning || status.Items[0].keepIdx != 4 ||
+		len(status.Items[0].Actions) != 2 || len(status.Items[1].Actions) != 1 {
+		t.Fatalf("items = %+v", status.Items)
+	}
+}
+
+func TestDownloadsNotConfusedWithTab(t *testing.T) {
+	snap := snapOf(
+		uia.Element{Type: "tabitem", Name: "Downloads"},
+		uia.Element{Type: "document", Name: "Downloads"},
+		uia.Element{Type: "button", Name: "See more"},
+	)
+	if status := parseDownloads(snap); status.Open {
+		t.Fatalf("Downloads tab parsed as flyout: %+v", status)
+	}
+}
+
+func TestFindKeepDownloadDisambiguates(t *testing.T) {
+	items := []Download{
+		{Name: "report-one.csv", keepIdx: 2},
+		{Name: "report-two.csv", keepIdx: 3},
+	}
+	if _, err := findKeepDownload(items, ""); err == nil {
+		t.Fatal("blank name accepted for multiple blocked downloads")
+	}
+	if got, err := findKeepDownload(items, "one"); err != nil || got.Name != "report-one.csv" {
+		t.Fatalf("one = %+v, %v", got, err)
+	}
+}
+
+func TestFindKeepDownloadByAllowlist(t *testing.T) {
+	items := []Download{
+		{Name: "session-one.rdp could harm your device", keepIdx: 2},
+		{Name: "report.csv could harm your device", keepIdx: 3},
+	}
+	match := DownloadMatch{Extensions: []string{"rdp"}}
+	if got, err := findKeepDownloadMatching(items, match); err != nil || got.Name != items[0].Name {
+		t.Fatalf("extension = %+v, %v", got, err)
+	}
+	match = DownloadMatch{Patterns: []string{`^session-\w+\.rdp`}}
+	if got, err := findKeepDownloadMatching(items, match); err != nil || got.Name != items[0].Name {
+		t.Fatalf("pattern = %+v, %v", got, err)
+	}
+	if _, err := findKeepDownloadMatching(items, DownloadMatch{Patterns: []string{"["}}); err == nil {
+		t.Fatal("invalid regex accepted")
+	}
+}
+
+func TestDownloadMatchEnvironmentDefaults(t *testing.T) {
+	t.Setenv("GOUI_EDGE_DOWNLOAD_EXTENSIONS", ".rdp,.csv")
+	t.Setenv("GOUI_EDGE_DOWNLOAD_PATTERNS", `^approved-`)
+	match, err := downloadMatchDefaults(DownloadMatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(match.Extensions) != 2 || len(match.Patterns) != 1 {
+		t.Fatalf("env defaults = %+v", match)
+	}
+	override, err := downloadMatchDefaults(DownloadMatch{Extensions: []string{".zip"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(override.Extensions) != 1 || override.Extensions[0] != ".zip" {
+		t.Fatalf("extension override = %+v", override)
+	}
+	if len(override.Patterns) != 1 {
+		t.Fatalf("pattern default = %+v", override)
+	}
+	t.Setenv("GOUI_EDGE_DOWNLOAD_EXTENSIONS", "[broken")
+	if _, err := downloadMatchDefaults(DownloadMatch{}); err == nil {
+		t.Fatal("malformed JSON environment list accepted")
+	}
+}

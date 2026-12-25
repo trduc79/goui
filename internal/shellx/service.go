@@ -57,7 +57,7 @@ type Config struct {
 	// path and a confirmation step, see adfwrite.go.
 	ADFWrite        bool
 	RulesPath       string // optional reviewed Radar rules.json; replaces built-in classifier rules
-	SSISOutputsPath string // optional reviewed SSIS package -> blob output map
+	SSISOutputsPath string // optional reviewed SSIS component/package -> blob output map
 
 	// NoRest turns the ADF fast path off (the recipes then always run az).
 	NoRest bool
@@ -144,11 +144,12 @@ type Service struct {
 	azLoc   azLocator
 	dbxExec dbxExec // tests replace the Databricks CLI
 
-	radarMu     sync.Mutex
-	radarCtl    chan<- RadarControl // the running watch's control channel
-	radarProbe  *RadarWatch
-	rules       *RuleSet
-	ssisOutputs map[string][]string
+	radarMu              sync.Mutex
+	radarCtl             chan<- RadarControl // the running watch's control channel
+	radarProbe           *RadarWatch
+	rules                *RuleSet
+	ssisOutputs          map[string][]string
+	ssisComponentOutputs map[string]map[string][]string
 }
 
 // New validates cfg, fills in defaults and opens the state folder.
@@ -246,9 +247,10 @@ func New(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	var ssisOutputs map[string][]string
+	var ssisComponentOutputs map[string]map[string][]string
 	if cfg.SSISOutputsPath != "" {
 		var err error
-		ssisOutputs, err = loadSSISOutputs(cfg.SSISOutputsPath, cfg.BlobAllow)
+		ssisOutputs, ssisComponentOutputs, err = loadSSISOutputs(cfg.SSISOutputsPath, cfg.BlobAllow)
 		if err != nil {
 			return nil, fmt.Errorf("SSIS outputs: %w", err)
 		}
@@ -261,13 +263,14 @@ func New(cfg Config) (*Service, error) {
 		cfg.FixLeaseAllow = scopes
 	}
 	s := &Service{
-		cfg:         cfg,
-		warnings:    warn,
-		ctx:         newCtxStore(filepath.Join(cfg.Dir, "ctx.json")),
-		audit:       &auditLog{path: filepath.Join(cfg.Dir, "audit.jsonl"), mode: cfg.Audit},
-		start:       time.Now(),
-		rules:       rules,
-		ssisOutputs: ssisOutputs,
+		cfg:                  cfg,
+		warnings:             warn,
+		ctx:                  newCtxStore(filepath.Join(cfg.Dir, "ctx.json")),
+		audit:                &auditLog{path: filepath.Join(cfg.Dir, "audit.jsonl"), mode: cfg.Audit},
+		start:                time.Now(),
+		rules:                rules,
+		ssisOutputs:          ssisOutputs,
+		ssisComponentOutputs: ssisComponentOutputs,
 	}
 	s.jobs = newJobStore(filepath.Join(cfg.Dir, "jobs"), cfg.Jobs)
 	s.jobs.gc(cfg.JobKeep, cfg.JobMaxBytes)

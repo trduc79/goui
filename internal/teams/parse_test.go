@@ -8,6 +8,76 @@ import (
 	"goui/internal/uia"
 )
 
+func TestParseTeamCard(t *testing.T) {
+	tm, ok := parseTeamCard("Team Power Tampering & MIR manual, Go to Manage channels Private 20 people 1 channels For manual data upload Team Power Tampering & MIR manual, More Options Owner")
+	if !ok {
+		t.Fatal("team card not parsed")
+	}
+	if tm.Name != "Power Tampering & MIR manual" || tm.Privacy != "private" ||
+		tm.Members != 20 || tm.Channels != 1 || !tm.Owned ||
+		tm.Description != "For manual data upload" {
+		t.Fatalf("team = %+v", tm)
+	}
+	member, ok := parseTeamCard("Team Shared Operations, Go to Manage channels Public 100 people 3 channels Operations Team Shared Operations, More Options")
+	if !ok || member.Owned || member.Privacy != "public" || member.Channels != 3 {
+		t.Fatalf("member team = %+v, ok=%v", member, ok)
+	}
+}
+
+func TestParseTeamPageAndDeduplicate(t *testing.T) {
+	label := "Team Example, Go to Manage channels Private 2 people 1 channel Example Team Example, More Options Owner"
+	snap := uia.Snapshot{Elements: []uia.Element{
+		{Type: "text", Name: "Your teams and channels"},
+		{Type: "button", Name: "All, Selected"},
+		{Type: "button", Name: "Teams you own"},
+		{Type: "control(50029)", Name: label},
+		{Type: "control(50029)", Name: label},
+		{Type: "button", Name: "Team Example, Go to Manage channels"},
+		{Type: "button", Name: "Team Example, More Options"},
+	}}
+	p, ok := parseTeamPage(snap)
+	if !ok || p.Filter != "all" || len(p.Cards) != 1 {
+		t.Fatalf("page = %+v, ok=%v", p, ok)
+	}
+	if p.Cards[0].OpenIndex != 5 || p.Cards[0].OptionIndex != 6 {
+		t.Fatalf("card indexes = %+v", p.Cards[0])
+	}
+}
+
+func TestParseTeamChannelPage(t *testing.T) {
+	snap := uia.Snapshot{Elements: []uia.Element{
+		{Type: "text", Name: "Power Team"},
+		{Type: "tabitem", Name: "Channels"},
+		{Type: "control(50029)", Name: "General Last active: yesterday General Recommended Row 1 of 2"},
+		{Type: "button", Name: "Go to channel"},
+		{Type: "control(50029)", Name: "Alerts Last active: today Alerts Recommended Row 2 of 2"},
+		{Type: "button", Name: "Go to channel"},
+	}}
+	channels, ok := parseTeamChannelPage(snap, "Power Team")
+	if !ok || len(channels) != 2 {
+		t.Fatalf("channels=%+v active=%v", channels, ok)
+	}
+	if channels[0].Chat.Name != "General" || channels[0].Index != 3 ||
+		channels[1].Chat.Name != "Alerts" || channels[1].Index != 5 {
+		t.Fatalf("channels=%+v", channels)
+	}
+}
+
+func TestCreateTeamPreviewRequiresFirstChannel(t *testing.T) {
+	c := &Client{}
+	res, err := c.CreateTeam("Automation", "test", "", "private", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Action != "needs_confirmation" || len(res.Required) != 1 || res.Required[0] != "first_channel" {
+		t.Fatalf("preview = %+v", res)
+	}
+	res, err = c.CreateTeam("Automation", "test", "Alerts", "private", false)
+	if err != nil || res.Action != "needs_confirmation" || res.Channel != "Alerts" || len(res.Required) != 0 {
+		t.Fatalf("complete preview = %+v, err=%v", res, err)
+	}
+}
+
 func TestParseRailRow(t *testing.T) {
 	tests := []struct {
 		in       string
@@ -106,6 +176,43 @@ func TestParseHeaderAndView(t *testing.T) {
 	v := parseView(snap, &Sidebar{})
 	if v.App != "chat" || v.View != "conversation" || !v.Compose {
 		t.Fatalf("view = %+v", v)
+	}
+}
+
+func TestParseChannelHeaderFromWindowTitle(t *testing.T) {
+	elems := []uia.Element{{
+		Type: "window", Name: "Chat | Data Platform | General | Microsoft Teams",
+	}}
+	h := parseHeader(elems)
+	if h == nil || h.Name != "General" || h.Team != "Data Platform" || h.Kind != "channel" {
+		t.Fatalf("header = %+v", h)
+	}
+}
+
+func TestParseChannelHeaderIgnoredOnTeamDirectory(t *testing.T) {
+	elems := []uia.Element{
+		{Type: "window", Name: "Chat | Data Platform | General | Microsoft Teams"},
+		{Type: "text", Name: "Your teams and channels"},
+	}
+	if h := parseHeader(elems); h != nil {
+		t.Fatalf("directory parsed as conversation: %+v", h)
+	}
+	elems = []uia.Element{
+		{Type: "window", Name: "Chat | Data Platform | General | Microsoft Teams"},
+		{Type: "toolbar", Name: "Channel list toolbar"},
+	}
+	if h := parseHeader(elems); h != nil {
+		t.Fatalf("channel list parsed as conversation: %+v", h)
+	}
+}
+
+func TestParseChannelControlMessage(t *testing.T) {
+	elems := []uia.Element{{
+		Type: "group", Name: "Alice left the team.", AutomationID: "message-body-123",
+	}}
+	msgs, total := parseMessages(elems, 0)
+	if total != 1 || len(msgs) != 1 || msgs[0].Text != "Alice left the team." {
+		t.Fatalf("messages=%+v total=%d", msgs, total)
 	}
 }
 
