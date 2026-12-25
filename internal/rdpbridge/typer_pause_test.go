@@ -78,3 +78,31 @@ func TestTypeChunksAfterALockWaitsForTheCodeAgain(t *testing.T) {
 			time.Duration(second-unlockedAt.Load()), time.Duration(shownAt.Load()-unlockedAt.Load()))
 	}
 }
+
+// A line starts with Enter only while something may be left in the billboard:
+// at first, and after a line that was never submitted.
+func TestTypeChunksLeadingEnter(t *testing.T) {
+	w, scr, p := newTestWatcher(t, ptr(darkBlack))
+	scr.show(sessionWith(t, p, ptr(darkBlack)))
+	d := &recordingDelivery{}
+	ty := &lineTyper{w: w}
+	for _, c := range []struct {
+		line  string
+		enter bool
+		first string
+	}{
+		{"one", true, "\none"}, // nothing known yet
+		{"two", true, "two"},   // the billboard was left empty
+		{"probe", false, "probe"},
+		{"four", true, "\nfour"}, // ends the unsubmitted probe
+		{"five", true, "five"},
+	} {
+		at := len(d.pieces)
+		if ok, err := ty.typeChunks(context.Background(), d, c.line, c.enter); err != nil || !ok {
+			t.Fatalf("typeChunks(%q) = %v, %v", c.line, ok, err)
+		}
+		if got := d.pieces[at]; got != c.first {
+			t.Errorf("line %q starts with %q, want %q", c.line, got, c.first)
+		}
+	}
+}

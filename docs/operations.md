@@ -235,7 +235,10 @@ it with its own:
      is not installed as the helper;
   3. it sends the file over the disk path and installs it
      (`disk put -install goui`, [disk.md](disk.md)): the helper renames its exe to
-     `goui.exe.<time>.old`, puts the new one in its place and restarts;
+     `goui.exe.<time>.old`, puts the new one in its place and restarts. A
+     restarting helper (also `goui remote restart`) keeps its board until the
+     host has stopped typing, at most 7 s, so no key arrives after the window
+     is gone;
   4. it waits (`-restart-wait`, 2m) until the helper answers on the new build,
      and prints it. If the helper does not come back, start it again in the
      session; the `.old` file is the previous build, to go back to.
@@ -253,6 +256,9 @@ Typing goes to the remote session only while the billboard is seen focused
 (black). Before each line the host clicks the code, types in 24-char pieces,
 and requires a black sighting between pieces. If the code turns red (focus
 lost) typing stops. A locked session is refused. Emergency stop: **Insert x5**.
+A line begins with an extra Enter, which ends a half-typed line left in the
+board, only when one may be there (first line of a connection, after a probe or
+an interrupted line).
 
 ## Hub
 `goui remote hub [-reuse 15s] [-idle 30m] [-stop] [-status] [-reload]

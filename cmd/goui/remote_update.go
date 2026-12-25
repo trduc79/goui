@@ -22,9 +22,10 @@ import (
 // a goui, that the helper came back, and on which build.
 
 // updateRestartGrace is how long after the install the old helper may still
-// answer: it restarts 3 s after its reply (installUpload), so a ping before
-// this could reach it.
-const updateRestartGrace = 6 * time.Second
+// answer: it restarts 3 s after its reply (installUpload) at the earliest, and a
+// few seconds after our goodbye (WaitHostDone), so a ping before this could
+// reach it.
+const updateRestartGrace = 10 * time.Second
 
 // updatePingTimeout bounds one ping while waiting for the new helper.
 const updatePingTimeout = 60 * time.Second
@@ -97,7 +98,7 @@ func remoteUpdate(args []string, cli shellCLI, c remoteConn) error {
 	}
 	t0 := time.Now()
 	if !c.direct {
-		// The old helper restarts in 3 s. Close the hub's session to it now,
+		// The old helper is about to restart. Close the hub's session to it now,
 		// while it can still hear the goodbye, so the next ping connects to the
 		// new helper instead of waiting on the old session.
 		closeHubSession()
