@@ -704,10 +704,7 @@ func (bb *Billboard) paint(hwnd uintptr) {
 	}
 	bb.paintLog(target)
 	bb.paintButtons(target)
-	bb.mu.Lock()
-	caption := bb.caption
-	bb.mu.Unlock()
-	if caption != "" {
+	if caption := bb.caption; caption != "" { // bb.mu is still held
 		r := rectStruct{0, h - tabLabelHeight, w, h}
 		procSetBkMode.Call(target, 1) // TRANSPARENT
 		procSetTextColor.Call(target, 0x00202020)
