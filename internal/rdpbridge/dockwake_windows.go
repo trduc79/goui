@@ -16,25 +16,13 @@ func (t *lineTyper) wake(ctx context.Context, posted, skipInUse bool) (bool, err
 	return wakeHelper(ctx, t.wakeIO(), posted, skipInUse)
 }
 
-// prepare runs before a command's send clock starts, on a session already
-// open: it waits while a person is using the remote session, and finds out
-// that the helper has left the session and docked.
+// prepare runs before anything is sent on a session already open (see
+// prepareSend). It must not be called with t.mu held: a wake takes it.
 func (t *lineTyper) prepare(ctx context.Context) error {
 	if !t.w.hasTab() {
 		return nil
 	}
-	io := t.wakeIO()
-	v := io.look()
-	if v.Tab != nil && v.Tab.InUse {
-		var err error
-		if v, err = waitFree(ctx, io); err != nil {
-			return err
-		}
-	}
-	if v.Tab != nil && v.Tab.State == TabDocked {
-		return ErrHelperLeft
-	}
-	return nil
+	return prepareSend(ctx, t.wakeIO(), t.posted.Load())
 }
 
 func (t *lineTyper) wakeIO() wakeIO {

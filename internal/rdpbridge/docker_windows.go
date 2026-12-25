@@ -26,7 +26,9 @@ type DockOptions struct {
 	Ready  func() bool // the wake keys are registered
 	// Presence says whether a person is using the session.
 	Presence *Presence
-	Busy     func() bool // a task is running (besides the billboard's busy light)
+	// Running says a task is running or its result is being sent. Whether one
+	// drives windows is the billboard's busy light.
+	Running func() bool
 }
 
 // Docker hides and shows a helper's billboard (see dock.go). One goroutine owns
@@ -104,13 +106,61 @@ func (d *Docker) sessionEnded() {
 	}
 }
 
-func (d *Docker) hostCanWake() {
+func (d *Docker) hostCanWake(can bool) {
 	if d != nil {
-		d.send(func(m *dockMachine) { m.HostCanWake() })
+		d.send(func(m *dockMachine) { m.HostCanWake(can) })
 	}
 }
 
-func (d *Docker) busy() bool { return d.bb.IsBusy() || (d.opt.Busy != nil && d.opt.Busy()) }
+// framePoll is how often a held frame or result looks whether the person is
+// done.
+const framePoll = 200 * time.Millisecond
+
+// beforeFrame brings a docked board back before something is drawn for the
+// host, waiting while a person is using the session. revealed reports that the
+// board had been off the screen.
+func (d *Docker) beforeFrame(ctx context.Context) (revealed bool, err error) {
+	for {
+		hidden := d.bb.Hidden()
+		done := make(chan bool, 1)
+		d.send(func(m *dockMachine) {
+			d.apply(m.Frame(time.Now(), d.opt.Presence.InUse()))
+			done <- !d.bb.Hidden()
+		})
+		select {
+		case shown := <-done:
+			if shown {
+				return hidden, nil
+			}
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-d.done:
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(framePoll):
+		}
+	}
+}
+
+// holdReply waits while the board is docked and a person is using the session,
+// so a result's send clock does not start against them.
+func (d *Docker) holdReply(ctx context.Context) {
+	logged := false
+	for d.bb.Hidden() && d.opt.Presence.InUse() {
+		if !logged {
+			Logf("helper: a result is held while the session is in use")
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(framePoll):
+		}
+	}
+}
 
 func (d *Docker) run(ctx context.Context) {
 	// Giving the focus back attaches this thread's input to other windows.
@@ -135,13 +185,15 @@ func (d *Docker) run(ctx context.Context) {
 				d.apply(m.Input(time.Now()))
 			}
 			d.apply(m.Tick(time.Now(), dockInputs{
-				Busy:    d.busy(),
+				Busy:    d.bb.IsBusy(),
+				Running: d.opt.Running != nil && d.opt.Running(),
+				Focused: w32.IsForegroundWindow(d.bb.HWND()),
 				Partial: d.bb.Partial() != "",
 				CanWake: len(d.opt.Keys) > 0 && d.opt.Ready != nil && d.opt.Ready(),
 				InUse:   d.opt.Presence.InUse(),
 			}))
 		}
-		d.draw(m.tabState(d.busy()), d.opt.Presence.InUse())
+		d.draw(m.tabState(d.bb.IsBusy()), d.opt.Presence.InUse())
 	}
 }
 
@@ -176,7 +228,7 @@ func (d *Docker) apply(a dockAction) {
 	case dockHide:
 		// The focus goes back only if the board still has it, and without
 		// synthetic keys or clicks, which would reach the window in front.
-		if w32.IsForegroundWindow(d.bb.HWND()) && d.prev != 0 && w32.IsWindow(d.prev) && w32.IsWindowVisible(d.prev) {
+		if !d.bb.IsBusy() && w32.IsForegroundWindow(d.bb.HWND()) && d.prev != 0 && w32.IsWindow(d.prev) && w32.IsWindowVisible(d.prev) {
 			if !w32.ActivateWithoutKeys(d.prev) {
 				Logf("helper: could not give the focus back before docking")
 			}
@@ -187,14 +239,17 @@ func (d *Docker) apply(a dockAction) {
 	case dockShow:
 		d.bb.setLeaving(false)
 		d.bb.show()
-		if d.busy() {
-			return // never move the focus while a task runs
+		if d.bb.IsBusy() {
+			return // never move the focus while a task drives windows
 		}
 		if err := w32.EnsureForeground(d.bb.HWND(), time.Second); err != nil {
 			Logf("helper: woken, but could not take the focus: %v", err)
 		}
 	case dockReveal:
-		Logf("helper: never woken since it docked %v ago: showing the billboard again and staying shown until a restart", d.opt.Config.Trial)
-		d.bb.show()
+		d.bb.setLeaving(false)
+		if d.bb.Hidden() {
+			Logf("helper: showing the billboard again, without taking the focus")
+			d.bb.show()
+		}
 	}
 }

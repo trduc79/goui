@@ -31,7 +31,7 @@ func (c *dockClock) run(d time.Duration) (got []dockAction) {
 
 func (c *dockClock) docked(t *testing.T) {
 	t.Helper()
-	c.m.HostCanWake()
+	c.m.HostCanWake(true)
 	if got := c.run(12 * time.Second); !slices.Equal(got, []dockAction{dockLeave, dockHide}) {
 		t.Fatalf("docking took %v", got)
 	}
@@ -42,7 +42,7 @@ func TestDockNeedsAHostThatCanWake(t *testing.T) {
 	if got := c.run(time.Hour); got != nil {
 		t.Fatalf("docked without a host that can wake: %v", got)
 	}
-	c.m.HostCanWake()
+	c.m.HostCanWake(true)
 	if got := c.run(time.Second); !slices.Equal(got, []dockAction{dockLeave}) {
 		t.Fatalf("got %v", got)
 	}
@@ -50,7 +50,7 @@ func TestDockNeedsAHostThatCanWake(t *testing.T) {
 
 func TestDockTiming(t *testing.T) {
 	c := newDockClock()
-	c.m.HostCanWake()
+	c.m.HostCanWake(true)
 	c.m.SessionStarted(c.now, false)
 	if got := c.run(time.Minute); got != nil {
 		t.Fatalf("docked during a session: %v", got)
@@ -88,7 +88,7 @@ func TestDockCancelledWhileLeaving(t *testing.T) {
 	}
 	for name, tc := range cases {
 		c := newDockClock()
-		c.m.HostCanWake()
+		c.m.HostCanWake(true)
 		c.run(8500 * time.Millisecond)
 		if got := tc.do(c); got != tc.want || c.m.state != dockShown {
 			t.Errorf("%s: action %v state %v, want %v and shown", name, got, c.m.state, tc.want)
@@ -154,7 +154,7 @@ func TestDockNeverWokenStaysShown(t *testing.T) {
 func TestDockNeedsRegisteredWakeKeys(t *testing.T) {
 	c := newDockClock()
 	c.in.CanWake = false
-	c.m.HostCanWake()
+	c.m.HostCanWake(true)
 	if got := c.run(time.Hour); got != nil {
 		t.Fatalf("docked with no way to wake: %v", got)
 	}

@@ -300,6 +300,12 @@ func ServeHelper(ctx context.Context, bb *Billboard, key []byte, info Hello, exe
 	}
 	base := NewWindowsHelperTransport(bb, OpticalOptions{Params: p, Dwell: HelperDwell})
 	act := &activityTransport{Transport: base, exec: exec}
+	var link0 Transport = act
+	if bb.dock != nil {
+		// Whatever is drawn for the host brings a docked board back first.
+		link0 = &gatedTransport{Transport: act, gate: bb.dock}
+		exec.beforeReply = bb.dock.holdReply
+	}
 	Logf("helper: link key fingerprint %s", keyFingerprint(key))
 	Logf("helper: billboard %dx%d, %dpx code, waiting for a host knock", bb.w, bb.h, CodeSide(p))
 	var pending *KnockError
@@ -330,14 +336,12 @@ func ServeHelper(ctx context.Context, bb *Billboard, key []byte, info Hello, exe
 		act.touch()
 		bb.dock.sessionStarted() // a docking helper stays shown while it lasts
 		go watchIdle(sess, act, exec, idle, stop)
-		link := NewLink(act, LinkOptions{Sealer: sealer})
+		link := NewLink(link0, LinkOptions{Sealer: sealer})
 		pipe := NewMessagePipe(link, OpticalMaxChunk(p, sealer))
 		ack, err := helperHandshake(sess, pipe, info)
 		sid := ack.Token
 		if err == nil {
-			if ack.Nonce&helloAckCanWake != 0 {
-				bb.dock.hostCanWake()
-			}
+			bb.dock.hostCanWake(ack.Nonce&helloAckCanWake != 0)
 			Logf("helper: host connected (session %s), serving commands", sid)
 			err = HelperServe(sess, pipe, exec)
 			if errors.Is(err, ErrSessionBye) {

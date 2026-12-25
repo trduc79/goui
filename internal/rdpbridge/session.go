@@ -71,6 +71,9 @@ type Executor struct {
 	// cannot each hold half the slots.
 	drives func(op uint8) bool
 	gate   chan struct{}
+	// beforeReply, when set, runs before a result is sent (a docking helper's
+	// wait for a person to be done). Set it before serving.
+	beforeReply func(context.Context)
 }
 
 // inputState owns stdin routing for one served session. The Executor is reused
@@ -589,6 +592,11 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 				// session counts as busy while it is sent, but only for a bounded
 				// time.
 				exec.running.Add(1)
+				// A docked board does not come back over a person's work: the
+				// result is held before its send clock starts.
+				if exec.beforeReply != nil {
+					exec.beforeReply(execCtx)
+				}
 				sctx, cancel := context.WithTimeout(execCtx, resultSendLimit)
 				err := pipe.SendMessage(sctx, reply)
 				cancel()
@@ -798,8 +806,12 @@ func (s *HostSession) Close() error {
 	// link closed by an abandoned command this fails at once and the helper
 	// leaves the session on its idle timeout or at the next knock. No goodbye is
 	// typed into a session in use, or to a helper that already left it.
-	pctx, pcancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := s.ready(pctx)
+	// A helper docked during a task is woken, so the goodbye stops the task.
+	pctx, pcancel := context.WithTimeout(context.Background(), goodbyeWakeLimit)
+	var err error
+	if s.pipe.link.ctx.Err() == nil {
+		err = s.ready(pctx)
+	}
 	pcancel()
 	if err == nil {
 		bctx, bcancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -838,6 +850,10 @@ func (s *HostSession) OnClose(f func()) {
 	defer s.mu.Unlock()
 	s.onClose = append(s.onClose, f)
 }
+
+// goodbyeWakeLimit is how long closing a session may take to wake a docked
+// helper for its goodbye.
+const goodbyeWakeLimit = 20 * time.Second
 
 // ready runs prepare, when there is one.
 func (s *HostSession) ready(ctx context.Context) error {
@@ -986,6 +1002,10 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 				// Best effort: never leave the remote stdin open when we stop
 				// streaming (input closed, send failed or call returned). The
 				// timeout covers typing the line, not only its acknowledgement.
+				// A docked helper is woken first, so that is outside the limit.
+				wctx, wc := context.WithTimeout(context.Background(), goodbyeWakeLimit)
+				_ = s.ready(wctx)
+				wc()
 				eofCtx, c := context.WithTimeout(context.Background(), 10*time.Second)
 				_ = s.pipe.SendMessage(eofCtx, Pack(Input{ID: id, EOF: true}.Encode()))
 				c()
@@ -994,6 +1014,9 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 				select {
 				case line, ok := <-input:
 					if !ok {
+						return
+					}
+					if err := s.ready(ictx); err != nil {
 						return
 					}
 					if err := s.pipe.SendMessage(ictx, Pack(Input{ID: id, Data: line}.Encode())); err != nil {

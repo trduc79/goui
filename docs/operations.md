@@ -133,7 +133,9 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 
 ### Docking (`-dock`)
 
-With `-dock` the billboard leaves the screen when no session is open. A small
+With `-dock` the billboard leaves the screen while nothing needs it: when no
+session is open, or during a session once a task has run for 5 s with nothing
+typed or sent (the time the host has to read the command's ack). A small
 topmost tab stays in the corner of the work area; its code says where the board
 is, whether a person is using the session, and which `-wake-keys` wake it.
 
@@ -141,6 +143,13 @@ is, whether a person is using the session, and which `-wake-keys` wake it.
   focus technique, then a posted click on the tab. With the session in front, or
   for foreground input, it clicks the tab for real. Clicking the tab yourself
   also brings the board back.
+- **During a task.** The helper brings the board back, without taking the
+  focus, before it sends a result, an ack or output; the host clicks it before
+  typing as usual. Before the host sends on an open session (stdin, the next
+  command, goodbye) it wakes a board whose tab says "docked in a session",
+  before the send's time limit starts. While a task that drives windows runs
+  the tab says "busy": the host waits, and the board only docks if it does not
+  have the focus. A held result waits while a person uses the session.
 - Before docking the code is red for 1.5 s; a key or a click cancels it.
 - The helper docks only after a host that can wake it has connected, so an
   older host is never locked out. `-debug` does not turn docking on.

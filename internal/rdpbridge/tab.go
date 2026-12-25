@@ -15,10 +15,11 @@ import (
 type TabState byte
 
 const (
-	TabShown   TabState = iota + 1 // the board is on screen
-	TabLeaving                     // about to dock: the code is red
-	TabDocked                      // hidden; wake it before knocking
-	TabBusy                        // hidden and running a task: do not wake it
+	TabShown         TabState = iota + 1 // the board is on screen
+	TabLeaving                           // about to dock: the code is red
+	TabDocked                            // hidden; wake it before knocking
+	TabBusy                              // hidden, a task is driving windows: do not wake it
+	TabDockedSession                     // hidden in a session: wake it before sending
 )
 
 func (s TabState) String() string {
@@ -31,6 +32,8 @@ func (s TabState) String() string {
 		return "docked"
 	case TabBusy:
 		return "busy"
+	case TabDockedSession:
+		return "docked in a session"
 	}
 	return "unknown"
 }
@@ -86,7 +89,7 @@ func parseTab(p []byte) (TabStatus, bool) {
 		return TabStatus{}, false
 	}
 	s := TabStatus{State: TabState(p[2] &^ tabInUseBit), InUse: p[2]&tabInUseBit != 0}
-	if s.State < TabShown || s.State > TabBusy {
+	if s.State < TabShown || s.State > TabDockedSession {
 		return TabStatus{}, false
 	}
 	for _, k := range p[3:] {

@@ -464,7 +464,7 @@ func cmdHelper(args []string) error {
 	fs.StringVar(&wakeSpec, "wake-keys", rdpbridge.DefaultWakeKeys, "keys F13 to F24 (up to four, comma separated, in order) the helper registers as hotkeys so the host can reach it without the focus; off = none")
 	var dock bool
 	dockCfg := rdpbridge.DefaultDockConfig()
-	fs.BoolVar(&dock, "dock", false, "while no session is open, hide the billboard and keep a small \"goui helper\" tab: the host wakes it with the -wake-keys or a click on the tab")
+	fs.BoolVar(&dock, "dock", false, "hide the billboard while nothing needs it (no session, or a long task running) and keep a small \"goui helper\" tab: the host wakes it with the -wake-keys or a click on the tab")
 	fs.DurationVar(&dockCfg.Quiet, "dock-after", dockCfg.Quiet, "with -dock, how long after a session, a key or a click the billboard docks")
 	fs.DurationVar(&dockCfg.Trial, "dock-trial", dockCfg.Trial, "with -dock, a helper that was never woken shows the billboard again this long after docking, and stays shown")
 	var dwell time.Duration
@@ -715,8 +715,8 @@ func cmdHelper(args []string) error {
 		} else {
 			docker, err = rdpbridge.StartDocker(ctx, bb, rdpbridge.DockOptions{
 				Tab: tabAt, Keys: wakeKeys, Config: dockCfg, Presence: presence,
-				Ready: func() bool { return helperWake.Status().Registered },
-				Busy:  func() bool { return exec != nil && exec.Busy() },
+				Ready:   func() bool { return helperWake.Status().Registered },
+				Running: func() bool { return exec != nil && exec.Busy() },
 			})
 			if err != nil {
 				return err

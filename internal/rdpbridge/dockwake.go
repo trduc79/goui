@@ -179,3 +179,31 @@ func waitFree(ctx context.Context, io wakeIO) (wakeView, error) {
 func awake(v wakeView) bool {
 	return v.Board && (v.Tab == nil || v.Tab.State == TabShown)
 }
+
+// prepareSend runs before something is sent on a session already open, and
+// before its send clock starts: it waits while a person is using the remote
+// session, wakes a billboard that docked during a task, and reports a helper
+// that has left the session.
+func prepareSend(ctx context.Context, io wakeIO, posted bool) error {
+	v := io.look()
+	if v.Tab == nil {
+		return nil // no tab to go by: the line's own checks decide
+	}
+	if v.Tab.InUse {
+		var err error
+		if v, err = waitFree(ctx, io); err != nil {
+			return err
+		}
+		if v.Tab == nil {
+			return nil
+		}
+	}
+	switch v.Tab.State {
+	case TabShown:
+		return nil
+	case TabDocked:
+		return ErrHelperLeft
+	}
+	_, err := wakeHelper(ctx, io, posted, false)
+	return err
+}

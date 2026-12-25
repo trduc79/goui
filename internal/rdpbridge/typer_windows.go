@@ -142,6 +142,14 @@ const typeChunk = 24
 // part-way, the half-typed line is ended with Enter once the billboard has focus
 // again (the helper discards it) and the line is retyped.
 func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
+	// A person at work in the session, or a board that docked during a task, is
+	// dealt with first. A helper that left the session is for the link to find.
+	if err := t.prepare(ctx); err != nil && !errors.Is(err, ErrHelperLeft) {
+		if refusedForNow(err) || errors.Is(err, ErrWakeFailed) {
+			return MarkRetryable(err)
+		}
+		return err
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	Stats.Inc("type.lines", 1)
@@ -213,13 +221,6 @@ func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) e
 		}
 		if err := waitWhilePaused(ctx); err != nil {
 			return err
-		}
-		// A person at work in the session: nothing is typed until they are done.
-		t.w.lookTab()
-		if t.w.personActive() {
-			if err := t.prepare(ctx); err != nil && !errors.Is(err, ErrHelperLeft) {
-				return err
-			}
 		}
 		pre := time.Now()
 		if err := d.bring(); err != nil {
