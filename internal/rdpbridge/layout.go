@@ -117,8 +117,9 @@ func dockPlaces(work image.Rectangle, corner string, margin int, board, tab imag
 	return edge(board, tab.X+buttonGap), edge(tab, 0)
 }
 
-// DockPlaces is dockPlaces for a board of w x h (with the button bar).
-func DockPlaces(work image.Rectangle, corner string, margin, w, h int) (boardAt, tabAt image.Point) {
-	tw, th := TabSize()
+// DockPlaces is dockPlaces for a board of w x h (with the button bar) and a tab
+// that greets or not (TabSize).
+func DockPlaces(work image.Rectangle, corner string, margin, w, h int, greet bool) (boardAt, tabAt image.Point) {
+	tw, th := TabSize(greet)
 	return dockPlaces(work, corner, margin, image.Pt(w, h), image.Pt(tw, th))
 }

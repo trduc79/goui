@@ -612,7 +612,7 @@ func cmdHelper(args []string) error {
 	if dock {
 		// Beside the tab: neither window covers the other.
 		var boardAt image.Point
-		boardAt, tabAt = rdpbridge.DockPlaces(work, corner, margin, w, h+rdpbridge.ButtonBarHeight)
+		boardAt, tabAt = rdpbridge.DockPlaces(work, corner, margin, w, h+rdpbridge.ButtonBarHeight, debug)
 		if !explicit["x"] && !explicit["y"] {
 			x, y = boardAt.X, boardAt.Y
 		}
@@ -723,7 +723,7 @@ func cmdHelper(args []string) error {
 			rdpbridge.Logf("helper: -dock needs -wake-keys; the billboard stays shown")
 		} else {
 			docker, err = rdpbridge.StartDocker(ctx, bb, rdpbridge.DockOptions{
-				Tab: tabAt, Keys: wakeKeys, Config: dockCfg, Presence: presence,
+				Tab: tabAt, Keys: wakeKeys, Config: dockCfg, Presence: presence, Greet: debug,
 				Ready:   func() bool { return helperWake.Status().Registered },
 				Running: func() bool { return exec != nil && exec.Busy() },
 			})

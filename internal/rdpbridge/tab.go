@@ -52,14 +52,17 @@ const tabInUseBit = 0x80
 // on a client scaled below 0.75), 120 px with its quiet zone, 12 bytes.
 var TabParams = visualcode.Params{N: 16, Module: 6, Quiet: 2, Resistance: visualcode.ResistanceLow}
 
-// tabLabelHeight is the strip under the tab's code that holds its greeting. The
-// host clicks there, so the pointer does not rest on the code.
+// tabLabelHeight is the strip a greeting tab has under its code for the word.
 const tabLabelHeight = 20
 
-// TabSize is the size of the tab window.
-func TabSize() (w, h int) {
+// TabSize is the size of the tab window: its code, and with greet the strip
+// for the greeting.
+func TabSize(greet bool) (w, h int) {
 	side := CodeSide(TabParams)
-	return side, side + tabLabelHeight
+	if greet {
+		return side, side + tabLabelHeight
+	}
+	return side, side
 }
 
 const (
@@ -112,9 +115,10 @@ func findTab(img image.Image) (TabStatus, image.Rectangle, bool) {
 }
 
 // tabClickPoint is where the host clicks a tab, given its code's outline: the
-// middle of the strip under it, scaled with the client.
+// middle of the quiet zone under it, scaled with the client, so the pointer
+// does not rest on the code. Both sizes of tab have that zone.
 func tabClickPoint(box image.Rectangle) image.Point {
 	outline := (TabParams.N) * TabParams.Module
-	below := TabParams.Quiet*TabParams.Module + tabLabelHeight/2
+	below := TabParams.Quiet * TabParams.Module / 2
 	return image.Pt(box.Min.X+box.Dx()/2, box.Max.Y+box.Dy()*below/outline)
 }
