@@ -740,6 +740,15 @@ func (s *HostSession) setInput(mode InputMode, fallback string, tech InputTechni
 	s.input, s.fallback, s.technique = mode, fallback, tech
 }
 
+// sendPerByte is the time allowed to type one byte of a command: a byte is
+// about 1.6 typed characters of 8 ms or more each, with room for a resend.
+const sendPerByte = 30 * time.Millisecond
+
+// sendLimit is SendTimeout for a command of n argument bytes.
+func sendLimit(base time.Duration, n int) time.Duration {
+	return base + time.Duration(n)*sendPerByte
+}
+
 // NotSentError reports that the delivery of a command to the helper was not
 // confirmed. Unless MaybeDelivered is true, nothing of it was written and the
 // caller may reconnect and send it again.
@@ -942,7 +951,7 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 	sctx := ctx
 	if s.SendTimeout > 0 {
 		var c context.CancelFunc
-		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
+		sctx, c = context.WithTimeout(ctx, sendLimit(s.SendTimeout, len(arg)))
 		defer c()
 	}
 	if err := s.pipe.SendMessageOrClose(sctx, Pack(s.exec(ctx, id, op, arg).Encode())); err != nil {
@@ -1018,7 +1027,7 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 	sctx := ctx
 	if s.SendTimeout > 0 {
 		var c context.CancelFunc
-		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
+		sctx, c = context.WithTimeout(ctx, sendLimit(s.SendTimeout, len(arg)))
 		defer c()
 	}
 	if err := s.pipe.SendMessageOrClose(sctx, Pack(s.exec(ctx, id, op, arg).Encode())); err != nil {
