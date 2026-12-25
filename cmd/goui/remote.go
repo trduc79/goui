@@ -692,6 +692,7 @@ func cmdHelper(args []string) error {
 		}
 	}
 	bb.SetVersion(buildCommit()) // the version number rarely changes; the commit says which build
+	hostDoneWait = bb.WaitHostDone
 	rdpbridge.Logf("helper: goui %s (%s)", version, buildCommit())
 	// Stop and Restart buttons on the billboard, for when the helper must be
 	// controlled from inside the session.
@@ -703,6 +704,7 @@ func cmdHelper(args []string) error {
 	}, func() {
 		rdpbridge.Logf("helper: Restart clicked on the billboard, starting a new helper")
 		bb.Close()
+		hostDoneWait = func() {} // no board is left for the host to type into
 		if err := restartHelper(500 * time.Millisecond); err != nil {
 			rdpbridge.Logf("helper: restart failed: %v", err)
 		}
@@ -1516,8 +1518,13 @@ func runLocalTeams(ctx context.Context, args []string) ([]byte, error) {
 // restarting is set once a replacement helper has been started.
 var restarting atomic.Bool
 
+// hostDoneWait waits until the host has stopped typing into this helper's
+// billboard; runHelper sets it once there is one.
+var hostDoneWait = func() {}
+
 // restartHelper starts a fresh helper process with the same arguments and exits
-// this one after `after`, so a reply or a click has time to finish.
+// this one after `after`, so a reply or a click has time to finish, and not
+// before the host is done typing (hostDoneWait).
 func restartHelper(after time.Duration) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -1535,6 +1542,7 @@ func restartHelper(after time.Duration) error {
 	}
 	go func() {
 		time.Sleep(after)
+		hostDoneWait()
 		os.Exit(0)
 	}()
 	return nil

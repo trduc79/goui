@@ -69,6 +69,10 @@ type lineTyper struct {
 	closing atomic.Bool
 	// mu keeps wake keys (sendWake) out of the middle of a typed line.
 	mu sync.Mutex
+	// submitted is set while this typer knows the billboard holds nothing of a
+	// line: the last thing it typed there was the Enter that ends one. Until the
+	// first such Enter, anything may be left there.
+	submitted bool
 }
 
 // newLineTyper returns a typer for the session window and its input window
@@ -276,10 +280,12 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string, en
 		pieces = append(pieces, string(runes[:n]))
 		runes = runes[n:]
 	}
-	if len(pieces) > 0 {
+	if len(pieces) > 0 && !t.submitted {
 		// Start with Enter: anything left half-typed in the billboard from an earlier
 		// aborted line is ended there and discarded by the helper, instead of being
 		// glued to the front of this line. Empty lines are ignored by the helper.
+		// Only then: should the keys miss the billboard, a needless Enter would
+		// submit whatever a person had typed in the window that got them.
 		pieces[0] = "\n" + pieces[0]
 	}
 	if enter {
@@ -368,9 +374,11 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string, en
 			}
 		}
 		pieceStart = time.Now()
+		t.submitted = false
 		if err := d.send(piece, time.Duration(typeDelay.Load())); err != nil {
 			return false, err
 		}
+		t.submitted = isEnter(i)
 		pieceEnd = time.Now()
 		Stats.Add("type.send", pieceEnd.Sub(pieceStart))
 	}

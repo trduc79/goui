@@ -655,6 +655,7 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 		}
 		op, _ := OpcodeOf(msg)
 		if op == OpBye {
+			lastBye.Store(time.Now().UnixNano())
 			cancelExec() // the host has what it needs: stop running and sending
 			queue.close()
 			return ErrSessionBye
