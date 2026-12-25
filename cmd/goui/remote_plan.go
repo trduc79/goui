@@ -61,7 +61,8 @@ func planRemoteCall(sub string, fs *flag.FlagSet, o remoteOpts) (remoteCall, err
 		fwd := []string{o.teamsSub}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "chat", "limit", "direction", "steps", "query", "tab", "search-mode":
+			case "chat", "limit", "direction", "steps", "query", "tab", "search-mode",
+				"filter", "team", "channel", "text", "team-input-mode":
 				fwd = append(fwd, "-"+f.Name, f.Value.String())
 			}
 		})

@@ -50,8 +50,9 @@ type Entry struct {
 var Table = []Entry{
 	{"teams", "status, chats, read, scroll, snapshot, windows", Background, "UI Automation reads and scroll-into-view; no input is sent", Measured},
 	{"teams", "open", Brief, "UI Automation selection of a chat row activates Teams for about 0.4 s; the previous window is put back at once and the previous chat afterwards", Measured},
+	{"teams", "teams, channels, read-team, find-team", Background, "strict default uses posted WebView input and UI Automation reads; pass -team-input-mode auto for foreground fallback or foreground to force real clicks", Code},
 	{"teams", "search, clear-search", Background, "default -search-mode auto: a posted click focuses the search box (verified through UI Automation before anything is typed), the query is posted as characters and Enter as a key; the results tab and Clear query/Back are posted clicks. Falls back to the foreground way only in auto mode when this fails; -search-mode background never falls back, -search-mode foreground forces real keystrokes (Ctrl+E, text, Enter), which need Teams in front", Measured},
-	{"teams", "write (send a message)", Foreground, "not offered over the remote link; locally it is never done without confirmation", Code},
+	{"teams", "write-team, email-team, create-team", Background, "strict stealth is the default; a confirmation is required to mutate, and -team-input-mode auto or foreground explicitly permits foreground fallback", Code},
 
 	{"slack", "status, threads, clear-search, windows", Background, "UI Automation reads", Measured},
 	{"slack", "channels", Brief, "expands sidebar sections through UI Automation; Slack activates for about a tenth of a second and the previous window is put back", Measured},
@@ -76,8 +77,8 @@ var Table = []Entry{
 	{"windowsapp", "open, connect", Brief, "UI Automation Invoke on buttons and menu items", Code},
 
 	{"edge", "windows", Background, "enumerates top-level windows; never restores or activates", Code},
-	{"edge", "status, tabs, dialog", Background, "UI Automation reads", Code},
-	{"edge", "navigate, activate-tab, answer-dialog", Brief, "UI Automation patterns and posted input to the Edge window; Chromium may activate briefly", Code},
+	{"edge", "status, tabs, dialog, downloads", Background, "UI Automation reads", Code},
+	{"edge", "navigate, activate-tab, answer-dialog, keep-download", Brief, "UI Automation patterns and posted input to the Edge window", Code},
 
 	{"remotedesktop", "status, recent, open, connect", Background, "Win32 messages (CB_*, WM_SETTEXT, BM_CLICK); the window is restored without activation", Code},
 

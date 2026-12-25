@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"goui/internal/automation"
+	"goui/internal/cyberarkflow"
 	"goui/internal/edge"
 	"goui/internal/excel"
 	"goui/internal/inputmode"
@@ -310,6 +311,153 @@ func tools(e *automation.Engine) []tool {
 			},
 		},
 		{
+			Name:        "goui_teams_list_teams",
+			Description: "List all teams in Microsoft Teams, or only teams owned by the signed-in user, with privacy, member/channel counts and ownership.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"filter":     desc(pStr, "Directory filter: all or owned (default all)."),
+				"input_mode": desc(pStr, "Navigation mode: background (default, no focus change), auto (foreground fallback), or foreground."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.TeamMode = a.str("input_mode")
+				return c.Teams(a.str("filter"))
+			},
+		},
+		{
+			Name:        "goui_teams_read_team",
+			Description: "Open a team from the Teams and channels directory, read one channel, and restore the previous Teams view.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"team":       desc(pStr, "Team name."),
+				"channel":    desc(pStr, "Channel name; required when the team has multiple channels."),
+				"limit":      desc(pInt, "Maximum visible messages to return (default 50, 0 = all)."),
+				"input_mode": desc(pStr, "Navigation mode: background (default, no focus change), auto (foreground fallback), or foreground."),
+			}, "team"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.TeamMode = a.str("input_mode")
+				return c.ReadTeam(a.str("team"), a.str("channel"), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_teams_find_team",
+			Description: "Find text in loaded channel history for a team, or one selected channel, and report skipped channels explicitly.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"team":       desc(pStr, "Team name."),
+				"channel":    desc(pStr, "Optional channel name."),
+				"text":       desc(pStr, "Text to find."),
+				"limit":      desc(pInt, "Maximum visible messages examined per channel (default 50, 0 = all)."),
+				"input_mode": desc(pStr, "Navigation mode: background (default, no focus change), auto (foreground fallback), or foreground."),
+			}, "team", "text"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.TeamMode = a.str("input_mode")
+				return c.FindTeam(a.str("team"), a.str("channel"), a.str("text"), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_teams_write_team",
+			Description: "Preview or post a message to a writable channel in a team the signed-in user owns. Without confirm=true it changes nothing; ask the user before confirming.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"team":       desc(pStr, "Owned team name."),
+				"channel":    desc(pStr, "Channel name."),
+				"text":       desc(pStr, "Message to post."),
+				"confirm":    desc(pBool, "Post the message (default false = preview only)."),
+				"input_mode": desc(pStr, "Navigation mode: background (default, no focus change), auto (foreground fallback), or foreground."),
+			}, "team", "channel", "text"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.TeamMode = a.str("input_mode")
+				return c.WriteTeam(a.str("team"), a.str("channel"), a.str("text"), a.boolean("confirm"))
+			},
+		},
+		{
+			Name:        "goui_teams_email_team",
+			Description: "Resolve an owned team's email address. Without confirm=true it only previews; with confirm=true it opens a draft in the configured mail client but never sends automatically.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"team":       desc(pStr, "Owned team name."),
+				"subject":    desc(pStr, "Email subject."),
+				"body":       desc(pStr, "Email body."),
+				"confirm":    desc(pBool, "Open the email draft (default false = preview only)."),
+				"input_mode": desc(pStr, "Navigation mode: background (default, no focus change), auto (foreground fallback), or foreground."),
+			}, "team"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.TeamMode = a.str("input_mode")
+				return c.EmailTeam(a.str("team"), a.str("subject"), a.str("body"), a.boolean("confirm"))
+			},
+		},
+		{
+			Name:        "goui_teams_create_team",
+			Description: "Preview or create a private team from scratch. Without confirm=true it changes nothing; ask the user before confirming.",
+			InputSchema: schema(map[string]any{
+				"hwnd":          desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"name":          desc(pStr, "New team name."),
+				"description":   desc(pStr, "Optional team description."),
+				"first_channel": desc(pStr, "Required name of the team's first channel."),
+				"privacy":       desc(pStr, "Team privacy; current supported value is private."),
+				"confirm":       desc(pBool, "Create the team (default false = preview only)."),
+				"input_mode":    desc(pStr, "Navigation mode: background (default, no focus change), auto (foreground fallback), or foreground."),
+			}, "name", "first_channel"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.TeamMode = a.str("input_mode")
+				return c.CreateTeam(a.str("name"), a.str("description"), a.str("first_channel"), a.str("privacy"), a.boolean("confirm"))
+			},
+		},
+		{
 			Name:        "goui_teams_open_chat",
 			Description: "Open a Microsoft Teams chat, team or channel by name or left-rail row ID using a background UIA SelectionItem pattern, read its messages, then restore the previously open conversation.",
 			InputSchema: schema(map[string]any{
@@ -375,6 +523,51 @@ func tools(e *automation.Engine) []tool {
 					dir = "up"
 				}
 				return c.ScrollMessages(dir, int(a.num("steps", 1)), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_teams_search",
+			Description: "Search Microsoft Teams and return visible entries from a results tab. Search mode controls whether input stays in the background or briefly uses the foreground.",
+			InputSchema: schema(map[string]any{
+				"hwnd":        desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"query":       desc(pStr, "Search query."),
+				"tab":         desc(pStr, "Results tab: People, Messages, Files or Communities (default Messages)."),
+				"limit":       desc(pInt, "Maximum visible results to return (default 50, 0 = all)."),
+				"search_mode": desc(pStr, "Input mode: auto, background or foreground (default auto)."),
+			}, "query"),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.SearchMode = a.str("search_mode")
+				return c.Search(a.str("query"), a.str("tab"), int(a.num("limit", 50)))
+			},
+		},
+		{
+			Name:        "goui_teams_clear_search",
+			Description: "Clear Microsoft Teams search text and close the results page when possible.",
+			InputSchema: schema(map[string]any{
+				"hwnd":        desc(pAnyID, "Optional Microsoft Teams window handle."),
+				"search_mode": desc(pStr, "Input mode: auto, background or foreground (default auto)."),
+			}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := teams.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				c.SearchMode = a.str("search_mode")
+				return c.ClearSearch()
 			},
 		},
 		{
@@ -572,6 +765,53 @@ func tools(e *automation.Engine) []tool {
 				}
 				defer c.Close()
 				return c.Connect(a.str("computer"))
+			},
+		},
+		{
+			Name:        "goui_remotedesktop_open_rdp",
+			Description: "Open a verified downloaded .rdp file in mstsc. Without confirm only validates the file and previews. With confirm=true it opens the file, checks every checkbox in the Connect confirmation, clicks Connect, and returns any unanswered credential or certificate prompt.",
+			InputSchema: schema(map[string]any{
+				"file":    desc(pStr, "RDP file path or EdgeAI handoff path such as ~\\Downloads\\session.rdp."),
+				"confirm": desc(pBool, "true = open the RDP file, check every confirmation checkbox, and click Connect."),
+			}, "file"),
+			run: func(a args) (any, error) {
+				return remotedesktop.OpenRDPFile(a.str("file"), a.boolean("confirm"), func(hwnd uintptr) error {
+					_, err := e.Key(context.Background(), hwnd, nil, "Enter", true)
+					return err
+				})
+			},
+		},
+		{
+			Name:        "goui_cyberark_connect",
+			Description: "Run the stable end-to-end CyberArk connection flow for one account and VM. Preview reports the CyberArk target and existing matching RDP sessions without changing anything. With confirm=true it closes the matching VM session (including its confirmation), downloads and keeps a fresh RDP through EdgeAI, opens it, checks WebAuthn/Drives/Clipboard/Printers, connects, acknowledges the PAM warning, and retries once if the token expires.",
+			InputSchema: schema(map[string]any{
+				"account":  desc(pStr, "Configured public-safe CyberArk alias, e.g. svc_example."),
+				"vm":       desc(pStr, "Exact VM name prefix used both by CyberArk and mstsc session titles, e.g. VM-EXAMPLE01."),
+				"endpoint": desc(pStr, "Optional EdgeAI browser endpoint; omit to use the selected orchestrator/profile."),
+				"tab":      desc(pStr, "Optional CyberArk tab ID."),
+				"edgeai":   desc(pStr, "Optional EdgeAI executable; otherwise GOUI_EDGEAI_EXE or PATH is used."),
+				"confirm":  desc(pBool, "true = close the matching session and perform the complete download/open/connect flow."),
+			}, "account", "vm"),
+			run: func(a args) (any, error) {
+				return cyberarkflow.Run(context.Background(), e, cyberarkflow.Options{
+					Account:  a.str("account"),
+					VM:       a.str("vm"),
+					Endpoint: a.str("endpoint"),
+					Tab:      a.str("tab"),
+					Exe:      a.str("edgeai"),
+					Confirm:  a.boolean("confirm"),
+				})
+			},
+		},
+		{
+			Name:        "goui_remotedesktop_close_vm",
+			Description: "Find mstsc session windows whose title starts with a VM name. Without confirm only previews exact matches. With confirm=true it closes only those matching sessions and waits until they are gone, so CyberArk can safely download a fresh RDP for the same VM.",
+			InputSchema: schema(map[string]any{
+				"vm":      desc(pStr, "VM name prefix, e.g. vm-example02."),
+				"confirm": desc(pBool, "true = close matching Remote Desktop sessions."),
+			}, "vm"),
+			run: func(a args) (any, error) {
+				return remotedesktop.CloseVM(a.str("vm"), a.boolean("confirm"))
 			},
 		},
 		{
@@ -933,6 +1173,59 @@ func tools(e *automation.Engine) []tool {
 					}
 				}
 				return c.AnswerDialog(values, a.str("button"))
+			},
+		},
+		{
+			Name:        "goui_edge_downloads",
+			Description: "List items and actions currently visible in Edge's native Downloads flyout.",
+			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional main Edge or Downloads window handle.")}),
+			run: func(a args) (any, error) {
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.Downloads()
+			},
+		},
+		{
+			Name: "goui_edge_keep_download",
+			Description: "Open Edge's native Downloads flyout and click Keep for one warning-blocked download. " +
+				"This overrides Edge's download warning, so the exact file should be inspected and confirm=true is required.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional main Edge or Downloads window handle."),
+				"file":       desc(pStr, "File name or unique substring. All supplied selector fields must match."),
+				"extensions": map[string]any{"type": "array", "items": pStr, "description": "Allowed file extensions, for example [\".rdp\"]. Overrides GOUI_EDGE_DOWNLOAD_EXTENSIONS when supplied."},
+				"patterns":   map[string]any{"type": "array", "items": pStr, "description": "Allowed case-insensitive filename regexes. Entries are OR; overrides GOUI_EDGE_DOWNLOAD_PATTERNS when supplied."},
+				"confirm":    desc(pBool, "Approve the download warning override; must be true to click Keep."),
+			}),
+			run: func(a args) (any, error) {
+				confirmed, _ := a["confirm"].(bool)
+				if !confirmed {
+					return map[string]any{
+						"action":  "needs_confirmation",
+						"file":    a.str("file"),
+						"message": "inspect the download first; call again with confirm=true to click Keep",
+					}, nil
+				}
+				hwnd, _, err := hwndArg(a, "hwnd")
+				if err != nil {
+					return nil, err
+				}
+				c, err := edge.New(uintptr(hwnd))
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.KeepDownloadMatching(edge.DownloadMatch{
+					File:       a.str("file"),
+					Extensions: a.strs("extensions"),
+					Patterns:   a.strs("patterns"),
+				})
 			},
 		},
 		{
@@ -1585,14 +1878,21 @@ func tools(e *automation.Engine) []tool {
 			Name: "goui_pin",
 			Description: "Pin a window in the foreground: makes it topmost and re-activates it (every 75 ms) whenever another window/process steals focus. " +
 				"Dialogs belonging to the same process are allowed to stay in front. While a window is pinned, foreground actions on windows from other processes are refused until goui_unpin; " +
-				"background actions still work normally. Pinning a new window replaces the previous pin. The pin stays active while this MCP server runs.",
-			InputSchema: schema(windowProps()),
+				"background actions still work normally. Pinning a new window replaces the previous pin. Pins automatically expire after five minutes by default.",
+			InputSchema: schema(mergeProps(windowProps(), map[string]any{
+				"timeout_ms": desc(pNum, "Auto-unpin timeout in milliseconds (default 300000; 0 keeps it pinned until goui_unpin)."),
+			})),
 			run: func(a args) (any, error) {
 				win, err := resolveWindow(e, a)
 				if err != nil {
 					return nil, err
 				}
-				return e.Pins.Pin(win.HWND)
+				timeoutMS := a.num("timeout_ms", float64(automation.DefaultPinTimeout/time.Millisecond))
+				if timeoutMS < 0 {
+					return nil, errors.New("timeout_ms must be non-negative")
+				}
+				timeout := time.Duration(timeoutMS) * time.Millisecond
+				return e.Pins.PinFor(win.HWND, timeout)
 			},
 		},
 		{

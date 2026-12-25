@@ -43,8 +43,26 @@ func TestRunLocalTeamsAllowlist(t *testing.T) {
 	if _, err := runLocalTeams(context.Background(), []string{"write", "-text", "x"}); err == nil {
 		t.Fatal("write must not be available remotely")
 	}
+	if _, err := runLocalTeams(context.Background(), []string{"write-team", "-team", "x", "-channel", "y", "-text", "z", "-confirm"}); err == nil {
+		t.Fatal("team writes must not be available remotely")
+	}
 	if _, err := runLocalTeams(context.Background(), nil); err == nil {
 		t.Fatal("no subcommand must be refused")
+	}
+}
+
+func TestPlanRemoteTeamsDirectoryArgs(t *testing.T) {
+	fs := newFlagSet("remote teams")
+	fs.String("filter", "all", "")
+	fs.String("team-input-mode", "background", "")
+	_ = fs.Parse([]string{"-filter", "owned", "-team-input-mode", "auto"})
+	call, err := planRemoteCall("teams", fs, remoteOpts{teamsSub: "teams"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"args":["teams","-filter","owned","-team-input-mode","auto"]}`
+	if call.arg != want {
+		t.Fatalf("arg = %s, want %s", call.arg, want)
 	}
 }
 

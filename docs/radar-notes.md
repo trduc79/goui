@@ -77,17 +77,33 @@ candidate path. A candidate is **not proof** that this run wrote the blob.
 Only a person may choose a candidate for the existing preview-and-confirm
 lease-break flow. This command never reruns a pipeline or breaks a lease.
 
-For packages whose output is opaque to ADF, the operator can start the helper
+For SSIS components or packages whose output is opaque to ADF, the operator can start the helper
 with `-ssis-outputs <reviewed-json>` and an existing `GOUI_BLOB_ALLOW`. The
 file is local to the remote helper and has this shape (illustrative names):
 
 ```json
-{"packages":{"Ops/Load/Orders.dtsx":["acct/raw/orders/file.csv","acct/raw/orders/daily/"]}}
+{
+  "packages": {
+    "Ops/Load/Orders.dtsx": ["acct/raw/orders/file.csv", "acct/raw/orders/daily/"]
+  },
+  "components": {
+    "PL_Load_Orders": {
+      "extract_orders": ["acct/raw/orders/file.csv"]
+    }
+  }
+}
 ```
 
-Each package has one to three exact blob paths or narrow prefixes ending in
-`/`. Startup rejects malformed, duplicate or non-allowlisted paths. A prefix
-lists metadata and returns at most three currently locked blobs; a result
+The `components` map is keyed by the exact ADF pipeline (including a child
+pipeline name) and then by its exact `ExecuteSSISPackage` activity/component
+name. Use it when the investigation confirms which blob belongs to that
+specific component. Component mappings are consulted first and are reported as
+`reviewed component map`; package mappings remain available as a broader
+fallback for reused packages.
+
+Each package or component has one to three exact blob paths or narrow prefixes
+ending in `/`. Startup rejects malformed, duplicate or non-allowlisted paths.
+A prefix lists metadata and returns at most three currently locked blobs; a result
 marked `more` is incomplete. Missing mapping/evidence is reported explicitly,
 not inferred from a similarly named file or a later successful rerun. Runtime
 package paths are preferred; a static pipeline definition supplies a path
@@ -164,14 +180,26 @@ event instead of repeating an already-delivered failed packet.
 
 The default SSIS activity and SSIS lease rules now run the read-only
 `adf.ssis-outputs` follow-up for the **failed activity in its own pipeline
-run**. The optional reviewed package map is used only when installed on the
-helper with a matching blob read allowlist; ADF output evidence can also
+run**. The optional reviewed component/package map is used only when installed
+on the helper with a matching blob read allowlist; ADF output evidence can also
 supply candidates. Packets include bounded candidate paths and lease states,
 or an explicit missing-evidence note. They do not query another activity's
 blobs, rerun the SSIS package or break a lease. An operator must inspect the
 full `adf.ssis-outputs` result before acting on a candidate; packet size
 truncation is indicated by `more`. A custom `-radar-rules` file replaces the
 defaults and must opt into this named follow-up separately.
+
+The opt-in `fix.theobald-recover <run-id> [activity]` recipe (MCP:
+`recover_theobald`) turns a confirmed component/file mapping into one
+deterministic recovery operation. It requires both `-fix lease` and
+`-shell-adf-write`, follows child runs to the top-level failed run, and refuses
+unless the root failure chain resolves to one failed SSIS component with one
+exact mapped filename and a currently locked lease. Its first call is a
+read-only, state-bound preview. The one-time confirmation rechecks that plan,
+breaks and verifies the lease, then starts a **from failure** rerun of the root
+pipeline. Prefix mappings are deliberately rejected for this operation because
+it must identify one exact blob. If the lease break succeeds but rerun is
+refused, the result reports partial recovery instead of retrying the write.
 
 The ten runbook paths in the built-in rules now point to repository Markdown
 guides under `docs/runbooks/`. They distinguish read-only triage from

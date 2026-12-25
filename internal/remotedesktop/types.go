@@ -47,3 +47,33 @@ type ConnectResult struct {
 	SessionWindow uint64  `json:"session_window,omitempty"`
 	Message       string  `json:"message,omitempty"`
 }
+
+// RDPCheck is one checkbox on the confirmation shown after opening an RDP file.
+type RDPCheck struct {
+	Name    string `json:"name"`
+	Checked bool   `json:"checked"`
+}
+
+// RDPFileResult reports an RDP file handoff and the confirmation that followed.
+type RDPFileResult struct {
+	Path                string         `json:"path"`
+	Opened              bool           `json:"opened,omitempty"`
+	Preview             bool           `json:"preview,omitempty"`
+	Connected           bool           `json:"connected,omitempty"`
+	WarningAcknowledged bool           `json:"warningAcknowledged,omitempty"`
+	Expired             bool           `json:"expired,omitempty"`
+	SessionWindow       uint64         `json:"sessionWindow,omitempty"`
+	Checks              []RDPCheck     `json:"checks,omitempty"`
+	Prompt              *Prompt        `json:"prompt,omitempty"`
+	Result              *ConnectResult `json:"result,omitempty"`
+	Message             string         `json:"message,omitempty"`
+}
+
+type CloseVMResult struct {
+	VM        string    `json:"vm"`
+	Preview   bool      `json:"preview,omitempty"`
+	Closed    []Session `json:"closed,omitempty"`
+	Matched   []Session `json:"matched,omitempty"`
+	Remaining int       `json:"remaining,omitempty"`
+	Message   string    `json:"message,omitempty"`
+}

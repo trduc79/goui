@@ -31,6 +31,33 @@ type Dialog struct {
 	buttonIdx []int
 }
 
+// Download is one item shown in Edge's Downloads flyout.
+type Download struct {
+	Name    string   `json:"name"`
+	Status  string   `json:"status,omitempty"`
+	Warning bool     `json:"warning,omitempty"`
+	Actions []string `json:"actions,omitempty"`
+	Saved   bool     `json:"saved,omitempty"`
+
+	keepIdx int
+}
+
+// DownloadMatch narrows which blocked download an approval may affect. The
+// optional extension and regex lists are allowlists; supplied fields are
+// combined with AND, while entries within each list are OR.
+type DownloadMatch struct {
+	File       string   `json:"file,omitempty"`
+	Extensions []string `json:"extensions,omitempty"`
+	Patterns   []string `json:"patterns,omitempty"`
+}
+
+// DownloadsStatus describes the native Downloads flyout.
+type DownloadsStatus struct {
+	HWND  uint64     `json:"hwnd"`
+	Open  bool       `json:"open"`
+	Items []Download `json:"items,omitempty"`
+}
+
 // Status describes the Edge window.
 type Status struct {
 	HWND        uint64  `json:"hwnd"`

@@ -77,6 +77,9 @@ remote session) or both. A flag, where there is one, wins over the variable.
 | `GOUI_DBX_<ALIAS>_PROFILE`, `GOUI_DBX_<ALIAS>_HOST` | helper | a Databricks workspace for the `dbx.*` recipes: the CLI profile (a person logged in with `databricks auth login`) and the workspace host |
 | `GOUI_BLOB_ALLOW` | helper | allowlist `account/container[/prefix],...` for the `blob.*` recipes (they never read blob contents) |
 | `GOUI_FIX_LEASE_ALLOW` | helper | narrower allowlist of blobs whose lease the `fix.lease` recipe may break (needs `-fix lease`; preview, then confirm) |
+| `GOUI_EDGE_DOWNLOAD_EXTENSIONS` / `GOUI_EDGE_DOWNLOAD_PATTERNS` | host | optional case-insensitive download allowlists for `goui edge keep-download` / `goui_edge_keep_download`; entries are comma/semicolon-separated or a JSON string array. Extensions may omit the leading dot. Explicit `--extension` / `--pattern` or MCP `extensions` / `patterns` override the corresponding list; supplied selector fields are AND, entries in a list are OR. Approval still requires confirmation and exactly one blocked item must match |
+| `GOUI_EDGE_DOWNLOAD_DIR` | host | Edge's downloads directory (default `%USERPROFILE%\Downloads`); after Keep, goui verifies the exact nonzero file exists there before reporting success |
+| `GOUI_CYBERARK_<ALIAS>_USERNAME`, `_VM`, `GOUI_CYBERARK_URL` | host/helper integration | compatibility names consumed by edgeai's CyberArk workflow; goui itself does not drive CyberArk pages. Goui's native role is fallback Keep approval in Edge Downloads only |
 | `GOUI_PS_EXE` | helper | PowerShell program for `ps` (same as `-shell-exe`) |
 | `GOUI_DISK` / `GOUI_DISK_DIR` | helper / host | the bulk-data folder as the remote / this PC sees it ([disk.md](disk.md)) |
 | `GOUI_EDGEAI`, `EDGEAI_STATE_DIR` | helper | path of `edgeai.exe`; edgeai's state folder |

@@ -5,10 +5,13 @@ package edge
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"goui/internal/envx"
 	"goui/internal/uia"
 	"goui/internal/w32"
 )
@@ -143,6 +146,40 @@ func (c *Client) focusElement(snap uia.Snapshot, idx int) error {
 	return nil
 }
 
+func (c *Client) clickElement(snap uia.Snapshot, idx int) error {
+	hwnd := uintptr(snap.HWND)
+	e := snap.Elements[idx]
+	if e.Offscreen || e.Disabled || e.Rect.Width <= 0 || e.Rect.Height <= 0 {
+		return fmt.Errorf("%q is unavailable", e.Name)
+	}
+	pt := elementCenter(e.Rect)
+	if c.postClick != nil {
+		return c.postClick(hwnd, pt.X, pt.Y)
+	}
+	pos, err := w32.ScreenToClient(hwnd, pt)
+	if err != nil {
+		return err
+	}
+	return w32.PostMouseClick(hwnd, pos.X, pos.Y, "left", false)
+}
+
+func (c *Client) downloadsSnapshot() (uia.Snapshot, error) {
+	main := w32.RootWindow(c.HWND)
+	pid := w32.WindowPID(main)
+	for _, w := range Windows() {
+		popup := w32.RootWindow(w.HWND)
+		if popup == main || w32.WindowPID(popup) != pid {
+			continue
+		}
+		snap, err := c.UIA.Snapshot(popup)
+		if err != nil || !parseDownloads(snap).Open {
+			continue
+		}
+		return snap, nil
+	}
+	return c.snapshot()
+}
+
 func (c *Client) statusFrom(snap uia.Snapshot) Status {
 	st := parseStatus(snap)
 	st.HWND = uint64(snap.HWND)
@@ -168,7 +205,7 @@ func (c *Client) statusFrom(snap uia.Snapshot) Status {
 // Status describes the window: title, active tab, omnibox text, page title and
 // any open dialog.
 func (c *Client) Status() (Status, error) {
-	snap, err := c.snapshot()
+	snap, err := c.downloadsSnapshot()
 	if err != nil {
 		return Status{}, err
 	}
@@ -309,6 +346,210 @@ func (c *Client) Dialog() (*Dialog, error) {
 		return nil, err
 	}
 	return parseDialog(snap.Elements), nil
+}
+
+// Downloads reads Edge's native Downloads flyout when it is open.
+func (c *Client) Downloads() (DownloadsStatus, error) {
+	snap, err := c.snapshot()
+	if err != nil {
+		return DownloadsStatus{}, err
+	}
+	return parseDownloads(snap), nil
+}
+
+func downloadDirectory() (string, error) {
+	if dir, _, ok := envx.Lookup("GOUI_EDGE_DOWNLOAD_DIR"); ok {
+		return filepath.Clean(dir), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate Edge Downloads folder: %w", err)
+	}
+	return filepath.Join(home, "Downloads"), nil
+}
+
+func downloadFileExists(name string) (bool, error) {
+	name = cleanDownloadName(name)
+	if name == "" || filepath.Base(name) != name {
+		return false, fmt.Errorf("download name %q is not a file basename", name)
+	}
+	dir, err := downloadDirectory()
+	if err != nil {
+		return false, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, fmt.Errorf("read Edge Downloads folder: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(entry.Name(), name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return false, fmt.Errorf("stat downloaded file %q: %w", name, err)
+		}
+		return info.Size() > 0, nil
+	}
+	return false, nil
+}
+
+func markSaved(status DownloadsStatus) (DownloadsStatus, error) {
+	for i := range status.Items {
+		if status.Items[i].Warning {
+			continue
+		}
+		saved, err := downloadFileExists(status.Items[i].Name)
+		if err != nil {
+			return status, err
+		}
+		status.Items[i].Saved = saved
+	}
+	return status, nil
+}
+
+func verifySavedDownload(status DownloadsStatus, name string) (DownloadsStatus, bool, error) {
+	status, err := markSaved(status)
+	if err != nil {
+		return status, false, err
+	}
+	target := strings.ToLower(cleanDownloadName(name))
+	for _, item := range status.Items {
+		if item.Warning {
+			continue
+		}
+		if strings.EqualFold(cleanDownloadName(item.Name), target) && item.Saved {
+			return status, true, nil
+		}
+	}
+	return status, false, nil
+}
+
+// KeepDownload opens the native Downloads flyout when necessary and approves
+// the one blocked download matching name. A blank name is accepted only when
+// exactly one download offers Keep.
+func (c *Client) KeepDownload(name string) (DownloadsStatus, error) {
+	return c.KeepDownloadMatching(DownloadMatch{File: name})
+}
+
+// KeepDownloadMatching opens the native Downloads flyout when necessary and
+// approves the one blocked download accepted by match.
+func (c *Client) KeepDownloadMatching(match DownloadMatch) (DownloadsStatus, error) {
+	match, err := downloadMatchDefaults(match)
+	if err != nil {
+		return DownloadsStatus{}, err
+	}
+	restore := c.keepMinimizedForAutomation()
+	defer restore()
+
+	snap, err := c.snapshot()
+	if err != nil {
+		return DownloadsStatus{}, err
+	}
+	downloads := parseDownloads(snap)
+	if !downloads.Open {
+		idx := downloadsToolbarButton(snap.Elements)
+		if idx < 0 {
+			return downloads, errors.New("Downloads button is not visible; Edge shows it after a download starts or is blocked")
+		}
+		if err := c.UIA.Invoke(snap.Token, idx); err != nil {
+			if clickErr := c.clickElement(snap, idx); clickErr != nil {
+				return downloads, fmt.Errorf("open Downloads: invoke: %v; posted click: %w", err, clickErr)
+			}
+		}
+		deadline := time.Now().Add(c.wait(2 * time.Second))
+		for {
+			time.Sleep(150 * time.Millisecond)
+			snap, err = c.downloadsSnapshot()
+			if err != nil {
+				return DownloadsStatus{}, err
+			}
+			downloads = parseDownloads(snap)
+			if downloads.Open {
+				break
+			}
+			if time.Now().After(deadline) {
+				return downloads, errors.New("Downloads flyout did not open")
+			}
+		}
+	}
+
+	download, err := findKeepDownloadMatching(downloads.Items, match)
+	if err != nil {
+		return downloads, err
+	}
+	if err := c.UIA.Invoke(snap.Token, download.keepIdx); err != nil {
+		return downloads, fmt.Errorf("keep %q: %w", download.Name, err)
+	}
+	kept := func(snap uia.Snapshot) (DownloadsStatus, bool, error) {
+		status := parseDownloads(snap)
+		matches, err := matchingKeepDownloads(status.Items, DownloadMatch{File: cleanDownloadName(download.Name)})
+		if err != nil {
+			return status, false, err
+		}
+		return status, len(matches) == 0, nil
+	}
+
+	deadline := time.Now().Add(c.wait(2 * time.Second))
+	for {
+		time.Sleep(150 * time.Millisecond)
+		fresh, err := c.downloadsSnapshot()
+		if err != nil {
+			return DownloadsStatus{}, err
+		}
+		status, done, err := kept(fresh)
+		if err != nil {
+			return status, err
+		}
+		if done {
+			return c.waitForSaved(status, download.Name)
+		}
+		if time.Now().After(deadline) {
+			if err := c.clickElement(fresh, download.keepIdx); err != nil {
+				return status, fmt.Errorf("post click Keep for %q: %w", download.Name, err)
+			}
+			deadline = time.Now().Add(c.wait(2 * time.Second))
+			for {
+				time.Sleep(150 * time.Millisecond)
+				fresh, err = c.downloadsSnapshot()
+				if err != nil {
+					return DownloadsStatus{}, err
+				}
+				status, done, err = kept(fresh)
+				if err != nil {
+					return status, err
+				}
+				if done {
+					return c.waitForSaved(status, download.Name)
+				}
+				if time.Now().After(deadline) {
+					return status, fmt.Errorf("download %q still offers Keep after Invoke and posted click", download.Name)
+				}
+			}
+		}
+	}
+}
+
+func (c *Client) waitForSaved(status DownloadsStatus, name string) (DownloadsStatus, error) {
+	deadline := time.Now().Add(c.wait(5 * time.Second))
+	for {
+		status, saved, err := verifySavedDownload(status, name)
+		if err != nil {
+			return status, err
+		}
+		if saved {
+			return status, nil
+		}
+		if time.Now().After(deadline) {
+			return status, fmt.Errorf("download %q left the warning state but was not found in the Edge Downloads folder", cleanDownloadName(name))
+		}
+		time.Sleep(150 * time.Millisecond)
+		fresh, err := c.snapshot()
+		if err != nil {
+			return status, err
+		}
+		status = parseDownloads(fresh)
+	}
 }
 
 // AnswerDialog fills fields by name and invokes a button. It re-reads the

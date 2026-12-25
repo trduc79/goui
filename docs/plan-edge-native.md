@@ -174,11 +174,12 @@ Edge windows in parallel (that is what `goui edge windows` is for).
    flagged `security` and refused); the live auth-dialog test is not.
    `edge_test.go` only has a `GOUIEDGE_LIVE=1` test that lists the Edge windows.*
 3. Actions: click/type/answer non-security dialogs with verification; posted
-   first, foreground opt-in. *Only `AnswerDialog` (fill fields, press a button,
-   verify the dialog closed) and the tab/omnibox actions; no generic click or
+   first, foreground opt-in. *`AnswerDialog` and the tab/omnibox actions are
+   done. Downloads can be enumerated and a warning-blocked item can be kept by
+   explicit confirmation and an exact/allowlisted selector; no generic click or
    type.*
-4. CLI (`goui edge windows|status|tabs|navigate|activate-tab|dialog|answer-dialog`)
-   and MCP tools (`goui_edge_windows|status|tabs|navigate|activate_tab|answer_dialog`),
+4. CLI (`goui edge windows|status|tabs|navigate|activate-tab|dialog|answer-dialog|downloads|keep-download`)
+   and MCP tools (`goui_edge_windows|status|tabs|navigate|activate_tab|answer_dialog|downloads|keep_download`),
    with queue resources (`window:<hwnd>`; the navigate, activate-tab and answer-dialog
    tools run in the foreground lane). *Done, without `click` and `type`.*
 5. Hybrid dispatcher with edgeai and docs. *The router `edge.Route(action,
@@ -187,6 +188,8 @@ Edge windows in parallel (that is what `goui edge windows` is for).
 
 ## Non-goals
 
-- Bypassing or answering security, credential, passkey or UAC prompts.
+- Bypassing or answering credential, certificate, passkey or UAC prompts.
+  Download warning approval is limited to one explicitly confirmed file
+  matching the caller's exact/allowlisted selector.
 - Replacing edgeai for DOM automation.
 - Reading user secrets from fields or logs.

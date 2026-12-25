@@ -260,6 +260,27 @@ func parseHeader(elems []uia.Element) *ChatRef {
 		}
 		return ref
 	}
+	for _, e := range elems {
+		if (e.Type == "text" && strings.EqualFold(strings.TrimSpace(e.Name), "Your teams and channels")) ||
+			(e.Type == "toolbar" && strings.EqualFold(strings.TrimSpace(e.Name), "Channel list toolbar")) {
+			return nil
+		}
+	}
+	for _, e := range elems {
+		if e.Type != "window" {
+			continue
+		}
+		parts := strings.Split(e.Name, " | ")
+		if len(parts) == 4 && strings.EqualFold(strings.TrimSpace(parts[0]), "Chat") &&
+			strings.EqualFold(strings.TrimSpace(parts[3]), "Microsoft Teams") {
+			return &ChatRef{
+				Name: strings.TrimSpace(parts[2]),
+				Kind: "channel",
+				Team: strings.TrimSpace(parts[1]),
+			}
+		}
+		break
+	}
 	return nil
 }
 
@@ -430,6 +451,8 @@ func parseMessages(elems []uia.Element, limit int) (msgs []Message, total int) {
 		}
 		if contentIdx >= 0 {
 			m.Text, m.Quote = splitQuote(strings.TrimSpace(elems[contentIdx].Name))
+		} else if strings.TrimSpace(e.Name) != "" {
+			m.Text, m.Quote = splitQuote(strings.TrimSpace(e.Name))
 		}
 		for j := i + 1; j < end; j++ {
 			ce := elems[j]

@@ -34,6 +34,8 @@ func parseMsgs(b []byte) (name string, msgs []cmpMsg) {
 	}
 	if json.Unmarshal(v.Chat, &o) == nil {
 		name = o.Name
+	} else {
+		_ = json.Unmarshal(v.Chat, &name)
 	}
 	return name, v.Messages
 }
@@ -68,6 +70,12 @@ func TestLiveTeamsCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	name, direct := parseMsgs(out)
+	if name == "" {
+		t.Fatal("direct Teams read did not report a conversation name")
+	}
+	if len(direct) == 0 {
+		t.Fatal("direct Teams read returned no messages")
+	}
 	t.Logf("1 direct:      %d messages, first id %s, ids hash %s, first text len %d (%v)", len(direct), direct[0].ID, fp(direct), len(direct[0].Text), time.Since(t0).Round(time.Millisecond))
 
 	key := make([]byte, 32)
@@ -103,7 +111,13 @@ func TestLiveTeamsCompare(t *testing.T) {
 	}
 
 	rb, d := call(rdpbridge.ExecTeams, "read", "-limit", "0")
-	_, remote := parseMsgs(rb)
+	remoteName, remote := parseMsgs(rb)
+	if remoteName != "" && !strings.EqualFold(remoteName, name) {
+		t.Fatalf("helper read opened %q, direct read used %q", remoteName, name)
+	}
+	if len(remote) == 0 {
+		t.Fatal("helper Teams read returned no messages")
+	}
 	t.Logf("2 via helper:  %d messages, first id %s, ids hash %s, first text len %d (%v)", len(remote), remote[0].ID, fp(remote), len(remote[0].Text), d.Round(time.Millisecond))
 	if !reflect.DeepEqual(remote, direct) {
 		t.Errorf("helper result differs from the direct read")
@@ -111,7 +125,13 @@ func TestLiveTeamsCompare(t *testing.T) {
 
 	if profile != "" {
 		eb, d := call(rdpbridge.ExecEdge, "teams", "read", "--use", profile, "--json", "-L", "0", name)
-		_, edge := parseMsgs(eb)
+		edgeName, edge := parseMsgs(eb)
+		if edgeName != "" && !strings.EqualFold(edgeName, name) {
+			t.Fatalf("edgeai read opened %q, direct read used %q", edgeName, name)
+		}
+		if len(edge) == 0 {
+			t.Fatal("edgeai Teams read returned no messages")
+		}
 		t.Logf("3 via edgeai:  %d messages, first id %s, ids hash %s, first text len %d (%v)", len(edge), edge[0].ID, fp(edge), len(edge[0].Text), d.Round(time.Millisecond))
 		if fp(edge) != fp(direct) {
 			t.Errorf("edgeai read returns different messages than the Teams client")

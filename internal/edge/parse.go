@@ -3,8 +3,11 @@
 package edge
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 
 	"goui/internal/uia"
@@ -65,6 +68,215 @@ func pageTitle(elems []uia.Element) string {
 		}
 	}
 	return best
+}
+
+func downloadsOpen(elems []uia.Element) bool {
+	for _, e := range elems {
+		if e.Offscreen || e.Type != "button" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Name), "Open downloads folder") {
+			return true
+		}
+	}
+	return false
+}
+
+func downloadsToolbarButton(elems []uia.Element) int {
+	for i, e := range elems {
+		if e.Offscreen || e.Disabled || e.Type != "button" {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(e.Name))
+		class := strings.ToLower(strings.TrimSpace(e.ClassName))
+		if class == "toolbardownloadsbutton" ||
+			(name == "downloads" && strings.Contains(class, "download")) {
+			return i
+		}
+	}
+	return -1
+}
+
+// parseDownloads reads only list items in Edge's native Downloads flyout. The
+// main browser snapshot may contain the flyout as descendants, so the presence
+// of its "Open downloads folder" button distinguishes it from a Downloads tab.
+func parseDownloads(snap uia.Snapshot) DownloadsStatus {
+	st := DownloadsStatus{HWND: uint64(snap.HWND), Open: downloadsOpen(snap.Elements)}
+	if !st.Open {
+		return st
+	}
+	for i, e := range snap.Elements {
+		if e.Offscreen || e.Type != "listitem" {
+			continue
+		}
+		d := Download{Name: strings.TrimSpace(e.Name)}
+		for j := i + 1; j < len(snap.Elements); j++ {
+			child := snap.Elements[j]
+			if child.Type == "listitem" {
+				break
+			}
+			if child.Offscreen || !rectWithin(child.Rect, e.Rect) {
+				continue
+			}
+			switch child.Type {
+			case "text":
+				text := strings.TrimSpace(child.Name)
+				if d.Name == "" && text != "" {
+					d.Name = text
+				}
+				switch strings.ToLower(text) {
+				case "canceled", "cancelled", "complete", "completed", "failed":
+					d.Status = text
+				}
+			case "button", "hyperlink":
+				action := strings.TrimSpace(child.Name)
+				if action == "" {
+					continue
+				}
+				d.Actions = append(d.Actions, action)
+				if child.Type == "button" && strings.EqualFold(action, "Keep") {
+					d.keepIdx = j
+				}
+			}
+		}
+		d.Warning = strings.Contains(strings.ToLower(d.Name), "harm your device") || d.keepIdx > 0
+		if d.Name != "" || len(d.Actions) > 0 {
+			st.Items = append(st.Items, d)
+		}
+	}
+	return st
+}
+
+func findKeepDownload(items []Download, name string) (Download, error) {
+	return findKeepDownloadMatching(items, DownloadMatch{File: name})
+}
+
+func findKeepDownloadMatching(items []Download, match DownloadMatch) (Download, error) {
+	candidates, err := matchingKeepDownloads(items, match)
+	if err != nil {
+		return Download{}, err
+	}
+	switch len(candidates) {
+	case 1:
+		return candidates[0], nil
+	case 0:
+		if match.File == "" && len(match.Extensions) == 0 && len(match.Patterns) == 0 {
+			return Download{}, errors.New("no blocked download offers Keep; pass a file name after starting the download")
+		}
+		return Download{}, fmt.Errorf("no blocked download matching the selector offers Keep")
+	default:
+		return Download{}, fmt.Errorf("%d blocked downloads match the selector; add a more specific file, extension or regex", len(candidates))
+	}
+}
+
+func matchingKeepDownloads(items []Download, match DownloadMatch) ([]Download, error) {
+	query := strings.ToLower(strings.TrimSpace(match.File))
+	extensions := make([]string, 0, len(match.Extensions))
+	for _, extension := range match.Extensions {
+		ext := strings.ToLower(strings.TrimSpace(extension))
+		if ext != "" && !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		if ext == "" {
+			return nil, errors.New("download extension cannot be blank")
+		}
+		extensions = append(extensions, ext)
+	}
+	patterns := make([]*regexp.Regexp, 0, len(match.Patterns))
+	for _, pattern := range match.Patterns {
+		if strings.TrimSpace(pattern) == "" {
+			return nil, errors.New("download regex pattern cannot be blank")
+		}
+		re, err := regexp.Compile("(?i:" + pattern + ")")
+		if err != nil {
+			return nil, fmt.Errorf("invalid download regex %q: %w", pattern, err)
+		}
+		patterns = append(patterns, re)
+	}
+
+	var matches []Download
+	for _, item := range items {
+		if item.keepIdx <= 0 {
+			continue
+		}
+		name := cleanDownloadName(item.Name)
+		if query != "" && !strings.Contains(strings.ToLower(name), query) {
+			continue
+		}
+		if len(extensions) > 0 && !containsDownloadExtension(extensions, name) {
+			continue
+		}
+		if len(patterns) > 0 && !matchesDownloadPattern(patterns, name) {
+			continue
+		}
+		matches = append(matches, item)
+	}
+	return matches, nil
+}
+
+func downloadMatchDefaults(match DownloadMatch) (DownloadMatch, error) {
+	if len(match.Extensions) == 0 {
+		extensions, err := downloadEnvList("GOUI_EDGE_DOWNLOAD_EXTENSIONS", "GOUI_EDGE_DOWNLOAD_ALLOW_EXTENSIONS")
+		if err != nil {
+			return DownloadMatch{}, err
+		}
+		match.Extensions = extensions
+	}
+	if len(match.Patterns) == 0 {
+		patterns, err := downloadEnvList("GOUI_EDGE_DOWNLOAD_PATTERNS", "GOUI_EDGE_DOWNLOAD_ALLOW_PATTERNS")
+		if err != nil {
+			return DownloadMatch{}, err
+		}
+		match.Patterns = patterns
+	}
+	return match, nil
+}
+
+func downloadEnvList(names ...string) ([]string, error) {
+	for _, name := range names {
+		value := strings.TrimSpace(os.Getenv(name))
+		if value == "" {
+			continue
+		}
+		var list []string
+		if strings.HasPrefix(value, "[") {
+			if err := json.Unmarshal([]byte(value), &list); err != nil {
+				return nil, fmt.Errorf("%s is not a valid JSON string array: %w", name, err)
+			}
+			return list, nil
+		}
+		return strings.FieldsFunc(value, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n'
+		}), nil
+	}
+	return nil, nil
+}
+
+func cleanDownloadName(name string) string {
+	name = strings.TrimSpace(name)
+	if i := strings.Index(strings.ToLower(name), " could harm your device"); i >= 0 {
+		name = name[:i]
+	}
+	return strings.TrimSpace(name)
+}
+
+func containsDownloadExtension(extensions []string, name string) bool {
+	lower := strings.ToLower(name)
+	for _, extension := range extensions {
+		if strings.HasSuffix(lower, extension) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesDownloadPattern(patterns []*regexp.Regexp, name string) bool {
+	for _, pattern := range patterns {
+		if pattern.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // securityHints mark prompts that must never be answered automatically.

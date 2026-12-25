@@ -62,6 +62,9 @@ var briefTools = map[string]bool{
 	"goui_edge_navigate":             true,
 	"goui_edge_activate_tab":         true,
 	"goui_edge_answer_dialog":        true,
+	"goui_edge_keep_download":        true,
+	"goui_teams_search":              true,
+	"goui_teams_clear_search":        true,
 	"goui_windowsapp_open":           true,
 	"goui_windowsapp_connect":        true,
 }
@@ -160,6 +163,12 @@ func placeTool(name string, a args, remoteInput string) placement {
 	case "blob_show", "blob_leased", "fix_break_lease":
 		triageTarget = "blob"
 	}
+	if name == "recover_theobald" {
+		return placement{
+			mode: remoteMode, resources: []jobs.Resource{"remote:adf", "remote:blob"},
+			shared: []jobs.Resource{sessionLock}, known: true,
+		}
+	}
 	if triageTarget != "" {
 		return placement{mode: remoteMode, resources: []jobs.Resource{jobs.Resource("remote:" + triageTarget)}, shared: []jobs.Resource{sessionLock}, known: true}
 	}
@@ -176,6 +185,9 @@ func placeTool(name string, a args, remoteInput string) placement {
 		mode = jobs.Foreground
 	case windowTools[name] && a.boolean("foreground"):
 		mode = jobs.Foreground
+	case strings.HasPrefix(name, "goui_teams_") &&
+		a.str("input_mode") != "" && !strings.EqualFold(a.str("input_mode"), "background"):
+		mode = jobs.Foreground
 	}
 
 	// The locks.
@@ -183,7 +195,13 @@ func placeTool(name string, a args, remoteInput string) placement {
 	switch {
 	case name == "goui_pin" || name == "goui_unpin":
 		res = append(res, "goui:pin")
-	case name == "goui_remotedesktop_open" || name == "goui_remotedesktop_connect":
+	case name == "goui_cyberark_connect":
+		res = append(res, "app:remotedesktop", "app:edge")
+		if a.boolean("confirm") {
+			res = append(res, sessionLock)
+		}
+	case name == "goui_remotedesktop_open" || name == "goui_remotedesktop_connect" ||
+		((name == "goui_remotedesktop_open_rdp" || name == "goui_remotedesktop_close_vm") && a.boolean("confirm")):
 		// They can restore, move or replace the session window.
 		res = append(res, "app:remotedesktop", sessionLock)
 	case len(res) > 0:

@@ -30,12 +30,18 @@ func TestPlaceTool(t *testing.T) {
 		// App tools lock their app, or the window they are given.
 		{"goui_teams_read_chat", args{}, "", bg, []jobs.Resource{"app:teams"}, nil},
 		{"goui_teams_read_chat", args{"hwnd": 9.0}, "", bg, []jobs.Resource{"window:9"}, nil},
+		{"goui_teams_search", args{}, "", fg, []jobs.Resource{"app:teams"}, nil},
+		{"goui_teams_clear_search", args{}, "", fg, []jobs.Resource{"app:teams"}, nil},
+		{"goui_teams_read_team", args{}, "", bg, []jobs.Resource{"app:teams"}, nil},
+		{"goui_teams_read_team", args{"input_mode": "auto"}, "", fg, []jobs.Resource{"app:teams"}, nil},
+		{"goui_teams_write_team", args{}, "", bg, []jobs.Resource{"app:teams"}, nil},
 		{"goui_slack_status", args{}, "", bg, []jobs.Resource{"app:slack"}, nil},
 		{"goui_storageexplorer_blobs", args{}, "", bg, []jobs.Resource{"app:storageexplorer"}, nil},
 		{"radar_today", args{}, "", bg, []jobs.Resource{"app:radar"}, nil},
 		// Brief: the app comes forward for a moment.
 		{"goui_slack_read_channel", args{}, "", fg, []jobs.Resource{"app:slack"}, nil},
 		{"goui_edge_navigate", args{"hwnd": 3.0}, "", fg, []jobs.Resource{"window:3"}, nil},
+		{"goui_edge_keep_download", args{"hwnd": 3.0}, "", fg, []jobs.Resource{"window:3"}, nil},
 		{"goui_windowsapp_connect", args{}, "", fg, []jobs.Resource{"app:windowsapp"}, nil},
 		// Reads that touch nothing lock nothing.
 		{"goui_windows", args{}, "", bg, nil, nil},
@@ -61,6 +67,10 @@ func TestPlaceTool(t *testing.T) {
 		{"goui_remote_keepalive", args{"action": "on"}, "foreground", bg, []jobs.Resource{"remote:keepalive"}, nil},
 		// The session window itself.
 		{"goui_remotedesktop_connect", args{}, "", bg, []jobs.Resource{"app:remotedesktop", "session:remote"}, nil},
+		{"goui_remotedesktop_open_rdp", args{"confirm": true}, "", bg, []jobs.Resource{"app:remotedesktop", "session:remote"}, nil},
+		{"goui_remotedesktop_close_vm", args{"confirm": true}, "", bg, []jobs.Resource{"app:remotedesktop", "session:remote"}, nil},
+		{"goui_cyberark_connect", args{"confirm": true}, "", bg, []jobs.Resource{"app:remotedesktop", "app:edge", "session:remote"}, nil},
+		{"goui_cyberark_connect", args{}, "", bg, []jobs.Resource{"app:remotedesktop", "app:edge"}, nil},
 		{"goui_remotedesktop_status", args{}, "", bg, []jobs.Resource{"app:remotedesktop"}, nil},
 	} {
 		p := placeTool(c.name, c.args, c.input)

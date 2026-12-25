@@ -1,9 +1,7 @@
 // Package teams reads and drives Microsoft Teams through UI Automation.
 //
-// It is read-focused: navigation uses background UIA patterns (SelectionItem,
-// ExpandCollapse, Value, ScrollItem) so it works while Teams is behind other
-// windows and does not steal focus. It never types into the compose box or
-// sends messages.
+// Navigation defaults to background input. Mutation APIs require explicit
+// confirmation and never send merely because a command was invoked.
 package teams
 
 // Chat is one row from Teams' left rail: a chat, group chat, meeting chat,
@@ -29,10 +27,27 @@ type Sidebar struct {
 	Chats       []Chat   `json:"chats"`
 }
 
+// Team is one card from the Teams and channels directory.
+type Team struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Privacy     string `json:"privacy,omitempty"`
+	Members     int    `json:"members,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+	Owned       bool   `json:"owned,omitempty"`
+}
+
+// TeamDirectory is the Teams and channels directory view.
+type TeamDirectory struct {
+	Filter string `json:"filter"`
+	Teams  []Team `json:"teams"`
+}
+
 // ChatRef identifies the conversation open in the main pane.
 type ChatRef struct {
 	Name     string `json:"name,omitempty"`
 	Kind     string `json:"kind,omitempty"` // chat, channel, ...
+	Team     string `json:"team,omitempty"`
 	ThreadID string `json:"thread_id,omitempty"`
 }
 
@@ -78,6 +93,61 @@ type Conversation struct {
 	Chat     ChatRef   `json:"chat"`
 	Total    int       `json:"total"`
 	Messages []Message `json:"messages"`
+}
+
+// TeamConversation identifies a channel read within a team.
+type TeamConversation struct {
+	Team         Team         `json:"team"`
+	Channel      string       `json:"channel"`
+	Conversation Conversation `json:"conversation"`
+}
+
+// TeamSearchHit is one channel message that matched TeamFind.
+type TeamSearchHit struct {
+	Team    string  `json:"team"`
+	Channel string  `json:"channel"`
+	Message Message `json:"message"`
+}
+
+// TeamFindResult summarizes a team/channel history search.
+type TeamFindResult struct {
+	Team     string          `json:"team,omitempty"`
+	Channel  string          `json:"channel,omitempty"`
+	Text     string          `json:"text"`
+	Hits     []TeamSearchHit `json:"hits"`
+	Scanned  int             `json:"scanned_channels"`
+	Messages int             `json:"messages_examined"`
+	Skipped  []string        `json:"skipped,omitempty"`
+}
+
+// TeamWriteResult is a preview or completed channel-post result.
+type TeamWriteResult struct {
+	Action  string `json:"action"`
+	Team    string `json:"team"`
+	Channel string `json:"channel"`
+	Preview string `json:"preview,omitempty"`
+	Sent    bool   `json:"sent,omitempty"`
+}
+
+// TeamEmailResult is a preview or prepared email draft for a team's email.
+type TeamEmailResult struct {
+	Action  string `json:"action"`
+	Team    string `json:"team"`
+	Email   string `json:"email,omitempty"`
+	Subject string `json:"subject,omitempty"`
+	Body    string `json:"body,omitempty"`
+	Preview string `json:"preview,omitempty"`
+}
+
+// TeamCreateResult is a preview or completed create-team result.
+type TeamCreateResult struct {
+	Action      string   `json:"action"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Channel     string   `json:"first_channel"`
+	Privacy     string   `json:"privacy,omitempty"`
+	Created     bool     `json:"created,omitempty"`
+	Required    []string `json:"required,omitempty"`
 }
 
 // SearchItem is one visible entry on a Teams search results tab: a result row

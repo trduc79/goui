@@ -72,5 +72,28 @@ func radarTriageTools() []tool {
 			return runRemoteShell("fix", shellOptionFlags(a), argv, shellSecs(a))
 		},
 	})
+	tools = append(tools, tool{
+		Name:        "recover_theobald",
+		Description: "Preview recovery of one failed Theobald SSIS component: require an exact reviewed component-to-file mapping, show the locked lease and root pipeline, then—only with explicit user approval and the state-bound confirmation token—break the lease and rerun the root pipeline from failure. It never reruns from the beginning.",
+		InputSchema: schema(shellOptionProps(map[string]any{
+			"run":      desc(pStr, "Failed top-level or child ADF pipeline run ID."),
+			"activity": desc(pStr, "Optional exact ExecuteSSISPackage activity name when the root chain has multiple failed SSIS components."),
+			"confirm":  desc(pStr, "Optional one-time confirmation token from the recovery preview, after explicit user approval."),
+		}), "run"),
+		run: func(a args) (any, error) {
+			run := strings.TrimSpace(a.str("run"))
+			if run == "" {
+				return nil, fmt.Errorf("recover_theobald: give run")
+			}
+			argv := []string{"theobald-recover", run}
+			if activity := strings.TrimSpace(a.str("activity")); activity != "" {
+				argv = append(argv, activity)
+			}
+			if token := a.str("confirm"); token != "" {
+				argv = append(argv, "confirm="+token)
+			}
+			return runRemoteShell("fix", shellOptionFlags(a), argv, shellSecs(a))
+		},
+	})
 	return tools
 }

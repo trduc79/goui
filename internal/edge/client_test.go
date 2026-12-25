@@ -5,6 +5,8 @@ package edge
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -504,5 +506,93 @@ func TestClientAnswerDialogTwoFields(t *testing.T) {
 	// Field names are sorted, so Alpha (checkbox) is handled before Zeta (edit).
 	if len(f.order) != 2 || f.order[0] != "toggle:3" || f.order[1] != "setvalue:2" {
 		t.Fatalf("order = %v", f.order)
+	}
+}
+
+func TestClientKeepDownloadOpensFlyout(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOUI_EDGE_DOWNLOAD_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "unsafe.rdp"), []byte("rdp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closed := win(
+		uia.Element{Type: "button", Name: "Downloads, file warning", ClassName: "ToolbarDownloadsButton"},
+	)
+	open := snapOf(
+		uia.Element{Type: "window", Name: "Edge"},
+		uia.Element{Type: "button", Name: "Open downloads folder"},
+		uia.Element{Type: "listitem", Name: "unsafe.rdp could harm your device"},
+		uia.Element{Type: "text", Name: "unsafe.rdp could harm your device"},
+		uia.Element{Type: "button", Name: "Keep"},
+		uia.Element{Type: "button", Name: "Delete"},
+	)
+	kept := snapOf(
+		uia.Element{Type: "window", Name: "Edge"},
+		uia.Element{Type: "button", Name: "Open downloads folder"},
+		uia.Element{Type: "listitem", Name: "unsafe.rdp"},
+		uia.Element{Type: "text", Name: "unsafe.rdp"},
+		uia.Element{Type: "hyperlink", Name: "Open file"},
+	)
+	f := &fakeUIA{snaps: []uia.Snapshot{closed, open, kept}}
+	c := &Client{HWND: 42, UIA: f, verify: time.Second}
+	st, err := c.KeepDownload("unsafe.rdp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Open || len(st.Items) != 1 || st.Items[0].Warning {
+		t.Fatalf("status = %+v", st)
+	}
+	if len(f.invoked) != 2 || f.invoked[0] != 1 || f.invoked[1] != 4 {
+		t.Fatalf("invoked = %v", f.invoked)
+	}
+}
+
+func TestClientKeepDownloadRequiresVisibleButton(t *testing.T) {
+	f := &fakeUIA{snaps: []uia.Snapshot{win(document("Page"))}}
+	c := &Client{HWND: 42, UIA: f}
+	if _, err := c.KeepDownload("unsafe.rdp"); err == nil ||
+		!strings.Contains(err.Error(), "not visible") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClientKeepDownloadFallsBackToPostedClick(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOUI_EDGE_DOWNLOAD_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "allowed.rdp"), []byte("rdp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := snapOf(
+		uia.Element{Type: "window", Name: "Downloads"},
+		uia.Element{Type: "button", Name: "Open downloads folder"},
+		uia.Element{Type: "listitem", Name: "allowed.rdp could harm your device", Rect: uia.Rect{X: 10, Y: 10, Width: 200, Height: 100}},
+		uia.Element{Type: "text", Name: "allowed.rdp could harm your device", Rect: uia.Rect{X: 20, Y: 20, Width: 180, Height: 40}},
+		uia.Element{Type: "button", Name: "Keep", Rect: uia.Rect{X: 20, Y: 70, Width: 40, Height: 20}},
+	)
+	kept := snapOf(
+		uia.Element{Type: "window", Name: "Downloads"},
+		uia.Element{Type: "button", Name: "Open downloads folder"},
+		uia.Element{Type: "listitem", Name: "allowed.rdp", Rect: uia.Rect{X: 10, Y: 10, Width: 200, Height: 80}},
+		uia.Element{Type: "text", Name: "allowed.rdp", Rect: uia.Rect{X: 20, Y: 20, Width: 180, Height: 20}},
+		uia.Element{Type: "hyperlink", Name: "Open file", Rect: uia.Rect{X: 20, Y: 50, Width: 80, Height: 20}},
+	)
+	f := &fakeUIA{snaps: []uia.Snapshot{open, open, open, open, open, kept}}
+	clicks := 0
+	c := &Client{
+		HWND: 42, UIA: f, verify: 500 * time.Millisecond,
+		postClick: func(_ uintptr, _, _ int32) error {
+			clicks++
+			return nil
+		},
+	}
+	st, err := c.KeepDownloadMatching(DownloadMatch{Extensions: []string{".rdp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clicks != 1 || len(f.invoked) != 1 {
+		t.Fatalf("fallbacks: clicks=%d invokes=%v", clicks, f.invoked)
+	}
+	if len(st.Items) != 1 || len(st.Items[0].Actions) != 1 || st.Items[0].Actions[0] != "Open file" {
+		t.Fatalf("not reliably verified as kept: %+v", st)
 	}
 }

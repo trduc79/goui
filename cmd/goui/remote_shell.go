@@ -227,10 +227,14 @@ func planShellCall(sub string, args []string, c shellCLI) (remoteCall, error) {
 				}
 			}
 			if sub == "fix" {
-				if name != "lease" {
-					return remoteCall{}, errors.New("usage: goui remote fix lease <account/container/blob>")
+				switch name {
+				case "lease":
+					name = "fix.lease"
+				case "theobald-recover":
+					name = "fix.theobald-recover"
+				default:
+					return remoteCall{}, errors.New("usage: goui remote fix lease <account/container/blob> | theobald-recover <run-id> [activity]")
 				}
-				name = "fix.lease"
 			}
 		}
 		if err := shellx.CheckRecipe(name, args[1:]); err != nil {

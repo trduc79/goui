@@ -21,6 +21,9 @@ type Client struct {
 	UIA  *uia.Client
 	// SearchMode is auto (default), background or foreground; see search_input.go.
 	SearchMode string
+	// TeamMode controls Teams-and-channels navigation. It defaults to strict
+	// background; auto may fall back to foreground, and foreground forces it.
+	TeamMode string
 }
 
 // mainWindow selects the Microsoft Teams content window. When Teams runs in
@@ -86,7 +89,7 @@ func (c *Client) keepMinimizedForAutomation() func() {
 
 // waitForConversation polls until the conversation header shows name (or
 // changes away from previous for rows whose header label differs, such as
-// channels), or the timeout expires. It returns the last snapshot either way.
+// channels), or the timeout expires.
 func (c *Client) waitForConversation(name, previous string, timeout time.Duration) (uia.Snapshot, error) {
 	deadline := time.Now().Add(timeout)
 	var last uia.Snapshot
@@ -110,7 +113,11 @@ func (c *Client) waitForConversation(name, previous string, timeout time.Duratio
 			if lastErr != nil && len(last.Elements) == 0 {
 				return uia.Snapshot{}, lastErr
 			}
-			return last, nil
+			current := ""
+			if h := parseHeader(last.Elements); h != nil {
+				current = h.Name
+			}
+			return last, fmt.Errorf("timed out after %s opening Teams conversation %q (still showing %q)", timeout, name, current)
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
@@ -429,14 +436,14 @@ func (c *Client) ScrollMessages(direction string, steps, limit int) (Conversatio
 	for n := 0; n < steps; n++ {
 		snap, err := c.snapshot()
 		if err != nil {
-			return Conversation{}, err
+			return Conversation{}, fmt.Errorf("scroll %s step %d of %d: %w", direction, n+1, steps, err)
 		}
 		target := scrollTarget(snap.Elements, direction)
 		if target < 0 {
-			break
+			return Conversation{}, fmt.Errorf("could not scroll %s: no message target found on step %d of %d", direction, n+1, steps)
 		}
 		if err := c.UIA.ScrollIntoView(snap.Token, target); err != nil {
-			break
+			return Conversation{}, fmt.Errorf("scroll %s step %d of %d: %w", direction, n+1, steps, err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

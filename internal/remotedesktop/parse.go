@@ -2,6 +2,9 @@ package remotedesktop
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -12,6 +15,56 @@ const mainTitle = "Remote Desktop Connection"
 const sessionSuffix = " - " + mainTitle
 
 var errComputerRequired = errors.New("computer name is required")
+
+func resolveRDPFile(ref string) (string, string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", "", errors.New("RDP file is required")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	switch {
+	case ref == "~":
+		ref = home
+	case strings.HasPrefix(ref, `~\`), strings.HasPrefix(ref, "~/"):
+		ref = filepath.Join(home, ref[2:])
+	case strings.HasPrefix(ref, "%"):
+		for _, key := range []string{"EDGEAI_DOWNLOAD_DIR", "GOUI_EDGE_DOWNLOAD_DIR"} {
+			prefix := "%" + key + "%"
+			if !strings.HasPrefix(strings.ToUpper(ref), prefix) {
+				continue
+			}
+			root := strings.TrimSpace(os.Getenv(key))
+			if root == "" {
+				return "", "", fmt.Errorf("%s is not set", prefix)
+			}
+			ref = filepath.Join(root, ref[len(prefix):])
+			break
+		}
+	}
+	abs, err := filepath.Abs(ref)
+	if err != nil {
+		return "", "", err
+	}
+	if !strings.EqualFold(filepath.Ext(abs), ".rdp") {
+		return "", "", errors.New("Remote Desktop file must have an .rdp extension")
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", "", errors.New("RDP file does not exist or cannot be read")
+	}
+	if info.IsDir() || info.Size() == 0 {
+		return "", "", errors.New("RDP file must be a nonempty file")
+	}
+	display := ref
+	if rel, err := filepath.Rel(home, abs); err == nil && rel != "." && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		display = filepath.Join("~", rel)
+	}
+	return abs, display, nil
+}
 
 // validateComputer rejects names that cannot be typed into the Computer box.
 func validateComputer(name string) (string, error) {
@@ -57,6 +110,17 @@ func cleanText(s string) string {
 // that was requested, ignoring case and surrounding whitespace.
 func sameComputer(shown, want string) bool {
 	return strings.EqualFold(strings.TrimSpace(shown), strings.TrimSpace(want))
+}
+
+func sessionMatchesVM(title, vm string) bool {
+	vm = strings.TrimSpace(vm)
+	host, ok := sessionHost(title)
+	if !ok || vm == "" {
+		return false
+	}
+	return strings.EqualFold(host, vm) ||
+		strings.HasPrefix(strings.ToLower(host), strings.ToLower(vm)+",") ||
+		strings.HasPrefix(strings.ToLower(host), strings.ToLower(vm)+" ")
 }
 
 // promptText joins the static texts of a dialog, dropping empty and
