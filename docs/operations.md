@@ -65,6 +65,7 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 | `-max-parallel` | 2 | commands that may run at once when none drives windows (shells, az, sql, disk); one that drives windows (app, Teams, plugin) always runs alone |
 | `-session-timeout` (env `GOUI_SESSION_TIMEOUT`) | 30s | end a session after this idle time (0 = never) |
 | `-stop-key` | insert | press 5x quickly to stop the helper |
+| `-wake-keys` | F15,F16 | up to four of F13 to F24, registered as hotkeys and counted (see `goui remote wake-probe`); `off` for none |
 | `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`, `godisktalk:write`; see `goui plugins`); repeatable. `-edge-eval` and `-edge-clone` are the older spellings of the first two |
 | `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |
 | `-plugin-profile plugin=profile` | none | default profile of a plugin; repeatable |
@@ -101,7 +102,9 @@ Subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart (the
 helper), teams (status, chats, open, read, scroll, search, clear-search,
 snapshot), `edge` and `plugin <name>` (plugins.md), `az`, `ps`, `cmd`, `ctx`,
 `adf`, `recipe`, `sql`, `job` (shell.md), `disk` (disk.md), `update`, `keepalive` (below), hub, paste,
-probe-input (dev: the decoy probes of plan-stealth-input.md).
+probe-input (dev: the decoy probes of plan-stealth-input.md), wake-probe (dev:
+posts the helper's wake keys with each technique and reads from the helper
+which arrived; `-front` brings the session forward for the run).
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
 `-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),

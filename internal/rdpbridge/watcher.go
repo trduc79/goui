@@ -189,6 +189,29 @@ func (w *codeWatcher) watch(ctx context.Context) (stop func()) {
 	return func() { cancel(); <-done }
 }
 
+// seenSince waits until the code has been seen, in any colour, after since. It
+// returns ErrBillboardNotVisible when it is not seen within timeout.
+func (w *codeWatcher) seenSince(ctx context.Context, since time.Time, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		w.look()
+		w.mu.Lock()
+		fresh := w.seen.After(since)
+		w.mu.Unlock()
+		if fresh {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return ErrBillboardNotVisible
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // waitBlack waits for a sighting taken after `after` that shows the billboard
 // focused and idle (black). On every red sighting it calls onRed, if set: the
 // foreground delivery clicks the code there, at the rate it chooses. A yellow

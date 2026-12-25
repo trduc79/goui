@@ -5,6 +5,7 @@ package rdpbridge
 import (
 	"context"
 	"image"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,6 +66,8 @@ type lineTyper struct {
 	// lower-case lines: from then on a foreground session posts its lines while
 	// it is behind (postLine), so closing it never brings it forward.
 	closing atomic.Bool
+	// mu keeps wake keys (sendWake) out of the middle of a typed line.
+	mu sync.Mutex
 }
 
 // newLineTyper returns a typer for the session window and its input window
@@ -138,6 +141,8 @@ const typeChunk = 24
 // part-way, the half-typed line is ended with Enter once the billboard has focus
 // again (the helper discards it) and the line is retyped.
 func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	Stats.Inc("type.lines", 1)
 	d := t.delivery()
 	err := t.typeLine(ctx, d, line)
