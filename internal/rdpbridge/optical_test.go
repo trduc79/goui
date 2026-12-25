@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
 	"sync"
 	"testing"
 	"time"
+
+	"goui/internal/visualcode"
 )
 
 // fakeScreen models the billboard: last-value semantics (a render overwrites the
@@ -178,4 +181,37 @@ func recvResult(t *testing.T, ctx context.Context, l *Link) Result {
 		t.Fatalf("decode result: %v", err)
 	}
 	return r
+}
+
+// TestHostReadsAnyResistance: the host reads a helper that draws its code with
+// another error-correction level, and tries the one that worked first.
+func TestHostReadsAnyResistance(t *testing.T) {
+	var m resistanceMemory
+	host := visualcode.Default()
+	for _, res := range []visualcode.Resistance{visualcode.ResistanceHigh, visualcode.ResistanceLow, visualcode.ResistanceMedium} {
+		helper := host
+		helper.Resistance = res
+		img, err := helper.Encode(visualcode.Header{Ver: 1, Seq: 1, Total: 1}, []byte("idle"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Damage a byte, so only the right level can correct it.
+		if res != visualcode.ResistanceLow {
+			x0 := (helper.Quiet + 1) * helper.Module
+			for y := x0; y < x0+helper.Module; y++ {
+				for x := x0 + 9*helper.Module; x < x0+10*helper.Module; x++ {
+					img.SetGray(x, y, color.Gray{Y: 255 - img.GrayAt(x, y).Y})
+				}
+			}
+		}
+		grids := m.grids(host)
+		i, _, _, payload, err := visualcode.DecodeAny(img, grids...)
+		if err != nil || string(payload) != "idle" {
+			t.Fatalf("%v: decode = %q, %v", res, payload, err)
+		}
+		m.worked(host, i)
+		if got := m.grids(host)[0]; got != grids[i] {
+			t.Fatalf("%v: %v read the code but %v is tried first", res, grids[i].Resistance, got.Resistance)
+		}
+	}
 }

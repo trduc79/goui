@@ -23,6 +23,7 @@ type codeWatcher struct {
 	// the typer waits.
 	capture ScreenReader
 	params  visualcode.Params
+	levels  resistanceMemory
 
 	mu    sync.Mutex
 	code  image.Rectangle // where the billboard's code was last found, in session coordinates
@@ -35,6 +36,48 @@ type codeWatcher struct {
 	idle   bool
 	echoes bool
 	echo   string
+	// The docking helper's tab, when one has been seen: whether it last said a
+	// person is using the session, and when it was last read.
+	tabSeen bool
+	inUse   bool
+	tabAt   time.Time
+}
+
+// tabEvery is how often the watch reads the tab while a line is typed.
+const tabEvery = 500 * time.Millisecond
+
+func (w *codeWatcher) setTab(s TabStatus) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tabSeen, w.inUse, w.tabAt = true, s.InUse, time.Now()
+}
+
+func (w *codeWatcher) hasTab() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tabSeen
+}
+
+// personActive reports that the tab last said a person is using the session.
+func (w *codeWatcher) personActive() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.inUse
+}
+
+// lookTab rereads a known tab when its last reading is old.
+func (w *codeWatcher) lookTab() {
+	w.mu.Lock()
+	due := w.tabSeen && time.Since(w.tabAt) >= tabEvery
+	w.mu.Unlock()
+	if !due || w.capture == nil {
+		return
+	}
+	if img, err := w.capture.Capture(); err == nil {
+		if s, _, ok := findTab(img); ok {
+			w.setTab(s)
+		}
+	}
 }
 
 // idlePayload is what the helper shows while it waits for a host knock. The
@@ -110,7 +153,8 @@ func (w *codeWatcher) look() {
 	if err != nil {
 		return
 	}
-	box, hdr, payload, err := w.params.DecodeNear(img, w.box())
+	i, box, hdr, payload, err := visualcode.DecodeNearAny(img, w.box(), w.levels.grids(w.params)...)
+	w.levels.worked(w.params, i)
 	if err != nil {
 		return
 	}
@@ -180,6 +224,7 @@ func (w *codeWatcher) watch(ctx context.Context) (stop func()) {
 		defer close(done)
 		for wctx.Err() == nil {
 			w.look()
+			w.lookTab()
 			select {
 			case <-wctx.Done():
 			case <-time.After(10 * time.Millisecond):
@@ -187,6 +232,29 @@ func (w *codeWatcher) watch(ctx context.Context) (stop func()) {
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// seenSince waits until the code has been seen, in any colour, after since. It
+// returns ErrBillboardNotVisible when it is not seen within timeout.
+func (w *codeWatcher) seenSince(ctx context.Context, since time.Time, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		w.look()
+		w.mu.Lock()
+		fresh := w.seen.After(since)
+		w.mu.Unlock()
+		if fresh {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return ErrBillboardNotVisible
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // waitBlack waits for a sighting taken after `after` that shows the billboard

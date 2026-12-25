@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"time"
 
 	"goui/internal/jsonb"
 )
@@ -79,7 +80,16 @@ type Exec struct {
 	ID  uint32
 	Op  uint8
 	Arg string
+	// Hold is how long the helper may hold the task while a person uses the
+	// session: whole seconds plus one, 0 when the host does not say. It is
+	// only sent to a helper with HelloCapHold.
+	Hold uint32
+
+	received time.Time // set by the helper: Hold counts from here
 }
+
+// execHold is set on the Exec op byte when Hold follows it.
+const execHold = 0x40
 
 // resultJSONB marks a Result whose Data is in the jsonb form (bit 1 of the ok byte).
 const resultJSONB = 2
@@ -162,12 +172,17 @@ func (m HelloAck) Encode() []byte {
 func (m Exec) Encode() []byte {
 	b := []byte{OpExec}
 	b = binary.AppendUvarint(b, uint64(m.ID))
+	var flag byte
+	var hold []byte
+	if m.Hold > 0 {
+		flag, hold = execHold, binary.AppendUvarint(nil, uint64(m.Hold))
+	}
 	if c, ok := compactArg(m.Op, m.Arg); ok {
 		// Known command: arguments as short codes, taking the rest of the message.
-		b = append(b, m.Op|execCompact)
+		b = append(append(b, m.Op|execCompact|flag), hold...)
 		return append(b, c...)
 	}
-	b = append(b, m.Op)
+	b = append(append(b, m.Op|flag), hold...)
 	b = appendStr(b, m.Arg)
 	return b
 }
@@ -238,6 +253,10 @@ func DecodeExec(msg []byte) (Exec, error) {
 	var e Exec
 	e.ID = uint32(r.uvarint())
 	e.Op, _ = r.byte()
+	if e.Op&execHold != 0 {
+		e.Op &^= execHold
+		e.Hold = uint32(r.uvarint())
+	}
 	if e.Op&execCompact != 0 {
 		e.Op &^= execCompact
 		if r.err != nil {

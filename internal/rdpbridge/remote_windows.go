@@ -68,6 +68,14 @@ func FindInputWindow(session uintptr) uintptr {
 // fails it connects again in the foreground, with a new connection ID: no
 // command exists yet, so the fallback costs time, never a second execution.
 func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte, p visualcode.Params, o HostOptions) (*HostSession, error) {
+	return retryWhileInUse(ctx, o.SkipIfInUse, sleepFor, func() (*HostSession, error) {
+		return connectHost(ctx, sessionHWND, inputHWND, key, p, o)
+	})
+}
+
+// connectHost is one round of ConnectHost: background, and for auto the
+// foreground after it.
+func connectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte, p visualcode.Params, o HostOptions) (*HostSession, error) {
 	if sessionHWND == 0 || inputHWND == 0 {
 		return nil, errors.New("rdpbridge: session and input window handles are required")
 	}
@@ -78,27 +86,27 @@ func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte
 	restore := o.Input != InputForeground
 	typer := newLineTyper(sessionHWND, inputHWND, WindowCapturer{HWND: sessionHWND, RestoreMinimized: restore}, p, o.Technique)
 	if o.Input == InputForeground {
-		sess, _, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0)
+		sess, _, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0, o.SkipIfInUse)
 		if err != nil {
 			return nil, err
 		}
 		sess.setInput(InputForeground, "", typer.bg.technique())
 		return sess, nil
 	}
-	sess, step, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, true, o.HelloWait)
+	sess, step, err := connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, true, o.HelloWait, o.SkipIfInUse)
 	if err == nil {
 		sess.setInput(InputBackground, "", typer.bg.technique())
 		return sess, nil
 	}
 	// A busy helper (yellow) is not fixed by the foreground either: it would
 	// only take the user's window to wait on the same task.
-	if connectStepAction(o.Input, step, false) != stepFallBack || errors.Is(err, ErrBillboardBusy) || ctx.Err() != nil {
+	if connectStepAction(o.Input, step, false) != stepFallBack || errors.Is(err, ErrBillboardBusy) || errors.Is(err, ErrSessionInUse) || ctx.Err() != nil {
 		return nil, err
 	}
 	Stats.Inc("type.mode.fallback", 1)
 	Stats.Inc("type.mode.fallback."+step.String(), 1)
 	Logf("host: background input failed at the %s step (%v); connecting in the foreground", step, err)
-	sess, _, err = connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0)
+	sess, _, err = connectOnce(ctx, typer, sessionHWND, inputHWND, key, p, false, 0, o.SkipIfInUse)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +123,7 @@ var ErrSessionMinimized = errors.New("rdpbridge: the session is minimized and co
 // with posted (background) or real (foreground) input. A background attempt
 // reports the connect step that failed; a foreground failure, or one outside
 // the steps, reports step 0.
-func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, key []byte, p visualcode.Params, posted bool, helloWait time.Duration) (*HostSession, connectStep, error) {
+func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, key []byte, p visualcode.Params, posted bool, helloWait time.Duration, skipInUse bool) (*HostSession, connectStep, error) {
 	typer.setMode(posted)
 	// A locked local workstation (R5) shows nothing and takes no input: wait
 	// until it is unlocked, as for the Scroll Lock pause, instead of failing
@@ -165,11 +173,29 @@ func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, 
 	}
 	Logf("host: link key fingerprint %s, connection %x, %s input", keyFingerprint(key), connID[:4], inputModeName(posted))
 	Logf("host: session %#x, input %#x: knocking, then waiting for the helper's hello", session, input)
+	// A docking helper's billboard may be hidden: wake it first, while nothing
+	// has been typed.
+	woke, err := typer.wake(ctx, posted, skipInUse)
+	if err != nil {
+		Logf("host: %v", err)
+		step := stepFocus // auto may still wake it with a real click
+		if !posted {
+			step = 0
+		}
+		return fail(step, err)
+	}
+	codeWait, focusWait := 8*time.Second, 12*time.Second
+	if woke {
+		codeWait, focusWait = wakeCodeWait, wakeCodeWait
+		if helloWait <= 0 {
+			helloWait = wakeHelloWait
+		}
+	}
 	// Step 2. Never type before the billboard code has been seen. If the remote
 	// is on its lock screen or sign-in page, the keystrokes would go into the
 	// password box and count as failed sign-ins.
 	wt := time.Now()
-	found := typer.w.waitCode(ctx, 8*time.Second)
+	found := typer.w.waitCode(ctx, codeWait)
 	Stats.Since("connect.code", wt)
 	if !found {
 		Logf("host: %v", ErrBillboardNotVisible)
@@ -180,7 +206,7 @@ func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, 
 		// Step 3: the code black, so the knock is not posted into a red code
 		// (13.3). A yellow one is waited out up to busyWait.
 		ft := time.Now()
-		err := typer.w.waitBlack(ctx, time.Now(), 12*time.Second, nil)
+		err := typer.w.waitBlack(ctx, time.Now(), focusWait, nil)
 		Stats.Since("connect.focus", ft)
 		if err != nil {
 			Logf("host: %v", err)
@@ -261,6 +287,10 @@ func connectOnce(ctx context.Context, typer *lineTyper, session, input uintptr, 
 	sess.OnClose(func() { link.Close() })
 	sess.OnClose(typer.Restore)
 	sess.SetRelease(typer.Restore)
+	sess.prepare = typer.prepare
+	sess.wake = func(ctx context.Context, keys []uint16, tech InputTechnique) (InputTechnique, error) {
+		return typer.sendWake(ctx, keys, tech, typer.seeBoard)
+	}
 	return sess, 0, nil
 }
 
@@ -278,6 +308,12 @@ func ServeHelper(ctx context.Context, bb *Billboard, key []byte, info Hello, exe
 	}
 	base := NewWindowsHelperTransport(bb, OpticalOptions{Params: p, Dwell: HelperDwell})
 	act := &activityTransport{Transport: base, exec: exec}
+	var link0 Transport = act
+	if bb.dock != nil {
+		// Whatever is drawn for the host brings a docked board back first.
+		link0 = &gatedTransport{Transport: act, gate: bb.dock}
+		exec.beforeReply = bb.dock.holdReply
+	}
 	Logf("helper: link key fingerprint %s", keyFingerprint(key))
 	Logf("helper: billboard %dx%d, %dpx code, waiting for a host knock", bb.w, bb.h, CodeSide(p))
 	var pending *KnockError
@@ -306,11 +342,14 @@ func ServeHelper(ctx context.Context, bb *Billboard, key []byte, info Hello, exe
 		}
 		sess, stop := context.WithCancel(ctx)
 		act.touch()
+		bb.dock.sessionStarted() // a docking helper stays shown while it lasts
 		go watchIdle(sess, act, exec, idle, stop)
-		link := NewLink(act, LinkOptions{Sealer: sealer})
+		link := NewLink(link0, LinkOptions{Sealer: sealer})
 		pipe := NewMessagePipe(link, OpticalMaxChunk(p, sealer))
-		sid, err := HelperHandshake(sess, pipe, info)
+		ack, err := helperHandshake(sess, pipe, info)
+		sid := ack.Token
 		if err == nil {
+			bb.dock.hostCanWake(ack.Nonce&helloAckCanWake != 0)
 			Logf("helper: host connected (session %s), serving commands", sid)
 			err = HelperServe(sess, pipe, exec)
 			if errors.Is(err, ErrSessionBye) {
@@ -321,6 +360,7 @@ func ServeHelper(ctx context.Context, bb *Billboard, key []byte, info Hello, exe
 		}
 		link.Close()
 		stop()
+		bb.dock.sessionEnded()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -76,7 +76,7 @@ to bring it up:
   the plugin's allowlist and the helper refuses it. The helper only runs `serve`
   as its internal hub-start step.
 
-- **From the billboard.** The **Restart plugins** button runs `edgeai stop` then
+- **From the billboard.** The **Plugins** button runs `edgeai stop` then
   `serve` for the `edge` plugin, stopping the group but leaving Edge and its tabs
   open. See [plugins.md](plugins.md#restart-plugins-button).
 

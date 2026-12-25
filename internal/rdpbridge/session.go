@@ -71,6 +71,10 @@ type Executor struct {
 	// cannot each hold half the slots.
 	drives func(op uint8) bool
 	gate   chan struct{}
+	// beforeReply, when set, runs before a result is sent (a docking helper's
+	// wait for a person to be done). Set it before serving.
+	beforeReply func(context.Context)
+	person      *PersonGate
 }
 
 // inputState owns stdin routing for one served session. The Executor is reused
@@ -195,6 +199,10 @@ func (e *Executor) MaxParallel() int {
 	return 1
 }
 
+// SetPersonGate keeps the ops that drive windows (SetWindowOps) from starting
+// while a person uses the session. Set it before serving.
+func (e *Executor) SetPersonGate(g *PersonGate) { e.person = g }
+
 // SetWorkHook registers f to be called when the executor starts working (a
 // command begins) and when it goes idle again. The helper uses it to turn the
 // billboard's code yellow while a task runs. Set it before serving. With
@@ -299,6 +307,21 @@ func (e *Executor) RegisterStream(op uint8, fn ExecStreamFunc) {
 
 func (e *Executor) account(ctx context.Context, op uint8, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 	working, alone := e.drivesWindows(op)
+	gate := e.person
+	if !alone { // only an op known to drive windows is held
+		gate = nil
+	}
+	var until time.Time
+	if gate != nil {
+		// Held before the code turns yellow, so shells and other commands go on.
+		// It counts as running, so the session does not end under it.
+		e.running.Add(1)
+		defer e.running.Add(-1)
+		until = gate.giveUpAt(ctx, e.taskTimeout)
+		if err := gate.wait(ctx, op, until); err != nil {
+			return nil, err
+		}
+	}
 	if working {
 		// The code turns yellow as soon as the command is in hand, before it
 		// waits for its slots: the host then sends nothing more, so the
@@ -311,10 +334,20 @@ func (e *Executor) account(ctx context.Context, op uint8, fn func(context.Contex
 		}()
 	}
 	release, err := e.acquire(ctx, alone)
+	// The person may have come back while it waited for its slots.
+	for err == nil && gate != nil && gate.Presence.InUse() {
+		release()
+		if err = gate.wait(ctx, op, until); err == nil {
+			release, err = e.acquire(ctx, alone)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if gate != nil && gate.Watch != nil {
+		defer gate.Watch(gate.clock())()
+	}
 	e.running.Add(1)
 	defer func() {
 		e.running.Add(-1)
@@ -472,31 +505,40 @@ func (h *helperState) handle(ctx context.Context, e Exec) (packed []byte) {
 // HelperHandshake sends the opening Hello (assigning a random Token if info has
 // none) and waits for the host's matching HelloAck. It returns the session id.
 func HelperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (sid string, err error) {
+	ack, err := helperHandshake(ctx, pipe, info)
+	return ack.Token, err
+}
+
+// helloAckCanWake is set in HelloAck.Nonce by a host that can wake a docked
+// helper. An older host sends 0, and the helper then stays shown.
+const helloAckCanWake uint32 = 1
+
+func helperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (ack HelloAck, err error) {
 	if info.Token == "" {
 		info.Token = randomToken()
 	}
 	if err := pipe.SendMessage(ctx, Pack(info.Encode())); err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
 	raw, err := pipe.ReceiveMessage(ctx)
 	if err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
 	msg, err := Unpack(raw)
 	if err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
 	if op, _ := OpcodeOf(msg); op != OpHelloAck {
-		return "", errNotHelloAck
+		return HelloAck{}, errNotHelloAck
 	}
-	ack, err := DecodeHelloAck(msg)
+	got, err := DecodeHelloAck(msg)
 	if err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
-	if ack.Token != info.Token {
-		return "", ErrTokenMismatch
+	if got.Token != info.Token {
+		return HelloAck{}, ErrTokenMismatch
 	}
-	return info.Token, nil
+	return got, nil
 }
 
 // resultSendLimit bounds how long the helper keeps trying to deliver one result.
@@ -519,6 +561,7 @@ func newExecQueue() *execQueue {
 }
 
 func (q *execQueue) push(e Exec) {
+	e.received = time.Now()
 	q.mu.Lock()
 	if !q.closed {
 		q.items = append(q.items, e)
@@ -571,7 +614,11 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 				if execCtx.Err() != nil {
 					return // never start a command after bye/cancel
 				}
-				reply := h.handle(execCtx, e)
+				hctx := execCtx
+				if e.Hold > 0 {
+					hctx = withHostHold(execCtx, e.received.Add(time.Duration(e.Hold-1)*time.Second))
+				}
+				reply := h.handle(hctx, e)
 				if reply == nil {
 					continue // cancelled while waiting on a duplicate
 				}
@@ -580,6 +627,11 @@ func HelperServe(ctx context.Context, pipe *MessagePipe, exec *Executor) error {
 				// session counts as busy while it is sent, but only for a bounded
 				// time.
 				exec.running.Add(1)
+				// A docked board does not come back over a person's work: the
+				// result is held before its send clock starts.
+				if exec.beforeReply != nil {
+					exec.beforeReply(execCtx)
+				}
 				sctx, cancel := context.WithTimeout(execCtx, resultSendLimit)
 				err := pipe.SendMessage(sctx, reply)
 				cancel()
@@ -658,6 +710,12 @@ type HostSession struct {
 	SendTimeout time.Duration
 
 	release func() // gives the user's window back; set by ConnectHost
+	// wake posts wake keys into the session's window (PostWakeKeys); set by
+	// ConnectHost.
+	wake func(context.Context, []uint16, InputTechnique) (InputTechnique, error)
+	// prepare runs before anything is sent and before its send clock starts
+	// (waiting while the remote session is in use); set by ConnectHost.
+	prepare func(context.Context) error
 
 	input     InputMode      // how the lines are typed: foreground or background, decided at connect
 	fallback  string         // the connect step at which auto fell back to the foreground, if it did
@@ -682,13 +740,31 @@ func (s *HostSession) setInput(mode InputMode, fallback string, tech InputTechni
 	s.input, s.fallback, s.technique = mode, fallback, tech
 }
 
-// NotSentError reports that a command was not delivered to the helper, so the
-// caller may reconnect and send it again. (If only the last acknowledgement was
-// lost the helper may already have run it, so retry only commands that are safe
-// to repeat or only on a session that was kept open.)
+// sendPerByte is the time allowed to type one byte of a command: a byte is
+// about 1.6 typed characters of 8 ms or more each, with room for a resend.
+const sendPerByte = 30 * time.Millisecond
+
+// sendLimit is SendTimeout for a command of n argument bytes.
+func sendLimit(base time.Duration, n int) time.Duration {
+	return base + time.Duration(n)*sendPerByte
+}
+
+// NotSentError reports that the delivery of a command to the helper was not
+// confirmed. Unless MaybeDelivered is true, nothing of it was written and the
+// caller may reconnect and send it again.
 type NotSentError struct{ Err error }
 
-func (e *NotSentError) Error() string { return "command not delivered: " + e.Err.Error() }
+// MaybeDelivered reports that the command was written but not acknowledged: the
+// helper may have run it, so sending it again could run it twice.
+func (e *NotSentError) MaybeDelivered() bool { return errors.Is(e.Err, ErrSendAbandoned) }
+
+func (e *NotSentError) Error() string {
+	if e.MaybeDelivered() {
+		return "command delivery not confirmed (it may have run: check before repeating it): " + e.Err.Error()
+	}
+	return "command not delivered: " + e.Err.Error()
+}
+
 func (e *NotSentError) Unwrap() error { return e.Err }
 
 // SetRelease registers what Release does.
@@ -727,7 +803,7 @@ func HostConnect(ctx context.Context, pipe *MessagePipe, allow func(Hello) bool)
 	if allow != nil && !allow(hello) {
 		return nil, ErrRejected
 	}
-	if err := pipe.SendMessage(ctx, Pack(HelloAck{Token: hello.Token}.Encode())); err != nil {
+	if err := pipe.SendMessage(ctx, Pack(HelloAck{Token: hello.Token, Nonce: helloAckCanWake}.Encode())); err != nil {
 		return nil, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
@@ -770,13 +846,27 @@ func (s *HostSession) Close() error {
 	for _, f := range bye {
 		f()
 	}
-	bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
-	if err := s.pipe.SendMessage(bctx, Pack([]byte{OpBye})); err != nil {
-		Logf("host: goodbye sent, no acknowledgement (%v)", err)
+	// The timeout covers typing the goodbye, not only its acknowledgement. On a
+	// link closed by an abandoned command this fails at once and the helper
+	// leaves the session on its idle timeout or at the next knock. No goodbye is
+	// typed into a session in use, or to a helper that already left it.
+	// A helper docked during a task is woken, so the goodbye stops the task.
+	pctx, pcancel := context.WithTimeout(context.Background(), goodbyeWakeLimit)
+	var err error
+	if s.pipe.link.ctx.Err() == nil {
+		err = s.ready(pctx)
+	}
+	pcancel()
+	if err == nil {
+		bctx, bcancel := context.WithTimeout(context.Background(), 8*time.Second)
+		err = s.pipe.SendMessage(bctx, Pack([]byte{OpBye}))
+		bcancel()
+	}
+	if err != nil {
+		Logf("host: goodbye not acknowledged (%v)", err)
 	} else {
 		Logf("host: goodbye sent")
 	}
-	bcancel()
 	s.cancel()
 	s.mu.Lock()
 	hooks := s.onClose
@@ -805,9 +895,45 @@ func (s *HostSession) OnClose(f func()) {
 	s.onClose = append(s.onClose, f)
 }
 
+// exec builds the command to send, saying how long a helper that can hold it
+// for a person may do so.
+func (s *HostSession) exec(ctx context.Context, id uint32, op uint8, arg string) Exec {
+	e := Exec{ID: id, Op: op, Arg: arg}
+	if s.hello.Caps&HelloCapHold != 0 {
+		e.Hold = hostHold(ctx, time.Now())
+	}
+	return e
+}
+
+// goodbyeWakeLimit is how long closing a session may take to wake a docked
+// helper for its goodbye.
+const goodbyeWakeLimit = 20 * time.Second
+
+// ready runs prepare, when there is one.
+func (s *HostSession) ready(ctx context.Context) error {
+	if s.prepare == nil {
+		return nil
+	}
+	return s.prepare(ctx)
+}
+
+// readyToRun is ready for a command: a helper that has left the session is a
+// delivery that did not happen, so the caller may reconnect and send it.
+func (s *HostSession) readyToRun(ctx context.Context) error {
+	err := s.ready(ctx)
+	if errors.Is(err, ErrHelperLeft) {
+		return &NotSentError{Err: err}
+	}
+	return err
+}
+
 // Call sends one command and waits for its correlated Result.
 func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, error) {
 	if err := waitWhilePaused(ctx); err != nil {
+		return Result{}, err
+	}
+	// Waiting for a person to finish comes before the send clock starts.
+	if err := s.readyToRun(ctx); err != nil {
 		return Result{}, err
 	}
 	id := atomic.AddUint32(&s.nextID, 1)
@@ -825,10 +951,10 @@ func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, e
 	sctx := ctx
 	if s.SendTimeout > 0 {
 		var c context.CancelFunc
-		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
+		sctx, c = context.WithTimeout(ctx, sendLimit(s.SendTimeout, len(arg)))
 		defer c()
 	}
-	if err := s.pipe.SendMessage(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	if err := s.pipe.SendMessageOrClose(sctx, Pack(s.exec(ctx, id, op, arg).Encode())); err != nil {
 		if ctx.Err() == nil {
 			return Result{}, &NotSentError{Err: err}
 		}
@@ -860,11 +986,17 @@ func (s *HostSession) CallWithInput(ctx context.Context, op uint8, arg string, i
 // SendInput delivers stdin data to a running stream command on the helper,
 // addressed by the exec id from CallWithInputStream's onStart.
 func (s *HostSession) SendInput(ctx context.Context, id uint32, data string) error {
+	if err := s.ready(ctx); err != nil {
+		return err
+	}
 	return s.pipe.SendMessage(ctx, Pack(Input{ID: id, Data: data}.Encode()))
 }
 
 // SendInputEOF closes a running stream command's stdin.
 func (s *HostSession) SendInputEOF(ctx context.Context, id uint32) error {
+	if err := s.ready(ctx); err != nil {
+		return err
+	}
 	return s.pipe.SendMessage(ctx, Pack(Input{ID: id, EOF: true}.Encode()))
 }
 
@@ -874,6 +1006,10 @@ func (s *HostSession) SendInputEOF(ctx context.Context, id uint32) error {
 // stdin is left open for those calls (the caller must send EOF).
 func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg string, input <-chan string, onStart func(uint32)) (Result, error) {
 	if err := waitWhilePaused(ctx); err != nil {
+		return Result{}, err
+	}
+	// Waiting for a person to finish comes before the send clock starts.
+	if err := s.readyToRun(ctx); err != nil {
 		return Result{}, err
 	}
 	id := atomic.AddUint32(&s.nextID, 1)
@@ -891,10 +1027,10 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 	sctx := ctx
 	if s.SendTimeout > 0 {
 		var c context.CancelFunc
-		sctx, c = context.WithTimeout(ctx, s.SendTimeout)
+		sctx, c = context.WithTimeout(ctx, sendLimit(s.SendTimeout, len(arg)))
 		defer c()
 	}
-	if err := s.pipe.SendMessage(sctx, Pack(Exec{ID: id, Op: op, Arg: arg}.Encode())); err != nil {
+	if err := s.pipe.SendMessageOrClose(sctx, Pack(s.exec(ctx, id, op, arg).Encode())); err != nil {
 		if ctx.Err() == nil {
 			return Result{}, &NotSentError{Err: err}
 		}
@@ -918,8 +1054,13 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 		go func() {
 			defer func() {
 				// Best effort: never leave the remote stdin open when we stop
-				// streaming (input closed, send failed or call returned).
-				eofCtx, c := context.WithTimeout(context.Background(), time.Second)
+				// streaming (input closed, send failed or call returned). The
+				// timeout covers typing the line, not only its acknowledgement.
+				// A docked helper is woken first, so that is outside the limit.
+				wctx, wc := context.WithTimeout(context.Background(), goodbyeWakeLimit)
+				_ = s.ready(wctx)
+				wc()
+				eofCtx, c := context.WithTimeout(context.Background(), 10*time.Second)
 				_ = s.pipe.SendMessage(eofCtx, Pack(Input{ID: id, EOF: true}.Encode()))
 				c()
 			}()
@@ -927,6 +1068,9 @@ func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg str
 				select {
 				case line, ok := <-input:
 					if !ok {
+						return
+					}
+					if err := s.ready(ictx); err != nil {
 						return
 					}
 					if err := s.pipe.SendMessage(ictx, Pack(Input{ID: id, Data: line}.Encode())); err != nil {

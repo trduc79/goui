@@ -60,15 +60,15 @@ cuts them at about 95 characters. Only the plugin name and the command name the 
 logged: never arguments, output or error text, and only the program's file name, not its path.
 Without `-debug` the numbers are still counted but nothing is shown.
 
-### Restart plugins button
+### Plugins button (restart plugins)
 When a plugin's manifest has a hub `stop` command and its program is found, the
-billboard gets a third button, **Restart plugins**. Click it and a row opens above
-the bar with **All** (when there are several) and one entry per plugin; click an
+billboard gets a third button, **Plugins**. Click it and a menu opens over the
+button bar, below the code, with **All** (when there are several) and one entry per plugin; click an
 entry to stop that plugin's hub, wait for it to go, and start it again. The code
 turns yellow while it runs so the host does not type, and the helper log (and the
 `-debug` lines on the billboard) say what happened. For `edge` the hub stop is
 `edgeai stop`, which stops the group but leaves Edge and its tabs open. A plugin
-whose manifest has no `hub.stop` is not listed. A click elsewhere closes the row.
+whose manifest has no `hub.stop` is not listed. A click elsewhere (or **Close**) closes the menu.
 
 At start the helper logs, for each plugin, whether the program was found, whether
 its hub is running, and which opt-ins are on.

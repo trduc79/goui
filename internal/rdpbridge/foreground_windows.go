@@ -130,7 +130,7 @@ func (f *foregroundDelivery) Restore() {
 	f.prev = 0
 }
 
-// clickCode clicks beside the billboard's code (top right), so the remote gives the
+// clickCode clicks beside the billboard's code (right of it), so the remote gives the
 // billboard keyboard focus. It does nothing until the code has been found.
 func (f *foregroundDelivery) clickCode() error {
 	// Refresh the code position right before clicking: a stale box is how a
@@ -146,6 +146,7 @@ func (f *foregroundDelivery) clickCode() error {
 	}
 	cx, cy := clickOffset(box)
 	x, y := rect.Left+int32(cx), rect.Top+int32(cy)
+	onCode := false
 	// Always give the billboard focus: if the right margin is off the session
 	// (the board sits at the screen edge), click the code itself instead.
 	if err := f.checkClickTarget(x, y); err != nil {
@@ -155,24 +156,19 @@ func (f *foregroundDelivery) clickCode() error {
 		if err := f.checkClickTarget(x, y); err != nil {
 			return err
 		}
+		onCode = true
 	}
 	Logf("host: click code at %d,%d (code box %v in window at %d,%d)", x, y, box, rect.Left, rect.Top)
-	return w32.MouseClick(x, y, "left", false)
-}
-
-// clickOffset is where, relative to the session window, the host clicks to give
-// the billboard focus: the top-right corner of the code's quiet margin, not on
-// its modules (the pointer is part of the captured screen, and a pointer over
-// the modules hides them). The mouse pointer can be set large, and a large
-// pointer hanging down and to the right of the click point would cover the code
-// if it were left of it, so the click is to the right of the code, near its top
-// edge, where the pointer's body falls on the margin and the empty screen
-// beyond it. The margin is a quarter of the outline's size (4 of the 32
-// modules, per side, plus the outline itself), so its middle is box.Dx()/16
-// from the outline.
-func clickOffset(box image.Rectangle) (x, y int) {
-	margin := box.Dx() / 8
-	return box.Max.X + margin/2, box.Min.Y + margin/2
+	if err := w32.MouseClick(x, y, "left", false); err != nil {
+		return err
+	}
+	if onCode {
+		// A pointer resting on a small code hides it from the host: move it off.
+		win := image.Rect(0, 0, int(rect.Right-rect.Left), int(rect.Bottom-rect.Top))
+		p := restPoint(box, win)
+		w32.SetCursorPos(rect.Left+int32(p.X), rect.Top+int32(p.Y))
+	}
+	return nil
 }
 
 // ErrClickOutsideSession is returned when the point the host would click is not

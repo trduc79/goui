@@ -4,7 +4,9 @@ package rdpbridge
 
 import (
 	"context"
+	"errors"
 	"image"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,6 +67,8 @@ type lineTyper struct {
 	// lower-case lines: from then on a foreground session posts its lines while
 	// it is behind (postLine), so closing it never brings it forward.
 	closing atomic.Bool
+	// mu keeps wake keys (sendWake) out of the middle of a typed line.
+	mu sync.Mutex
 }
 
 // newLineTyper returns a typer for the session window and its input window
@@ -138,6 +142,16 @@ const typeChunk = 24
 // part-way, the half-typed line is ended with Enter once the billboard has focus
 // again (the helper discards it) and the line is retyped.
 func (t *lineTyper) TypeLine(ctx context.Context, line string) error {
+	// A person at work in the session, or a board that docked during a task, is
+	// dealt with first. A helper that left the session is for the link to find.
+	if err := t.prepare(ctx); err != nil && !errors.Is(err, ErrHelperLeft) {
+		if refusedForNow(err) || errors.Is(err, ErrWakeFailed) {
+			return MarkRetryable(err)
+		}
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	Stats.Inc("type.lines", 1)
 	d := t.delivery()
 	err := t.typeLine(ctx, d, line)
@@ -293,6 +307,11 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string, en
 		}
 		if err := d.beforePiece(ctx); err != nil {
 			return false, err
+		}
+		if t.w.personActive() {
+			// They started working while the line was being typed: stop here. The
+			// line is typed again once the session is quiet (prepare).
+			return false, ErrSessionInUse
 		}
 		gateEnd := time.Now()
 		waited += gateEnd.Sub(g0)

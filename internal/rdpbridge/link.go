@@ -3,6 +3,7 @@ package rdpbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +14,12 @@ import (
 // time, retransmitted until the peer's cumulative ack catches up. That costs a
 // round trip per message but keeps both ends in lockstep, which is the right
 // trade for a low-rate control channel.
+//
+// A sequence number that has been put on the wire belongs to that frame for
+// good: the peer may already hold it, and it is the AEAD nonce. A send that is
+// abandoned (context done, retries exhausted, failed write) after writing is
+// therefore finished before anything new is sent, or, where delivering it later
+// would be wrong (SendBatchOrClose), the link is closed.
 //
 // When a Sealer is set, each payload is encrypted with the frame's seq as nonce
 // input and the seq authenticated as associated data; the frame CRC still
@@ -27,12 +34,14 @@ type Link struct {
 
 	writeMu sync.Mutex // serializes WriteFrame (data retransmits + acks)
 	sendMu  sync.Mutex // one outstanding Send at a time (stop-and-wait)
-	sendSeq uint32     // last acked outbound seq; guarded by sendMu
+	sendSeq uint32     // last outbound seq given to a written frame; guarded by sendMu
+	pending []Frame    // written by an abandoned send and not acked yet; guarded by sendMu
 
-	recvSeq uint32 // last in-order delivered seq; touched only by readLoop
+	recvSeq uint32            // last in-order delivered seq; touched only by readLoop
 	ahead   map[uint32][]byte // frames received past a gap, kept until it fills; readLoop only
 
 	lastAck   uint32 // highest ack seen; atomic
+	sentSeq   uint32 // highest seq handed to the transport; atomic
 	ackNotify chan struct{}
 	inbox     chan []byte
 
@@ -63,6 +72,14 @@ func (o LinkOptions) withDefaults() LinkOptions {
 
 // ErrSendTimeout is returned by Send when MaxRetries is exhausted.
 var ErrSendTimeout = errors.New("rdpbridge: send timed out")
+
+// ErrSendAbandoned marks a SendBatchOrClose that gave up after it had written a
+// frame: the peer may or may not have received the message. The link is closed.
+var ErrSendAbandoned = errors.New("rdpbridge: send abandoned, the peer may have received it")
+
+// errLinkAbandoned is what later calls on such a link get. It is distinct from
+// ErrSendAbandoned: those calls wrote nothing.
+var errLinkAbandoned = errors.New("rdpbridge: link closed after an abandoned send")
 
 // retryableError marks a write failure that is not fatal: the carrier refused or
 // lost this frame for now (for example the host would not type because the
@@ -123,65 +140,32 @@ func (l *Link) Err() error {
 }
 
 // Send delivers one message reliably and in order. It blocks until the peer
-// acknowledges it, ctx is done, or the link closes.
+// acknowledges it, ctx is done, or the link closes. An abandoned message may
+// still be delivered later, ahead of the next one.
 func (l *Link) Send(ctx context.Context, payload []byte) error {
-	l.sendMu.Lock()
-	defer l.sendMu.Unlock()
-	if err := l.ctx.Err(); err != nil {
-		return l.closedErr()
-	}
-	seq := l.sendSeq + 1
-	body := payload
-	if l.sealer != nil {
-		body = l.sealer.Seal(seq, payload)
-	}
-	if len(body) > MaxPayload {
-		return errors.New("rdpbridge: payload exceeds MaxPayload")
-	}
-	fr := Frame{Ver: frameVersion, Flags: flagData | flagPoll, Seq: seq, Payload: body}
-	attempts := 0
-	for {
-		if err := l.writeFrame(fr); err != nil {
-			if !IsRetryable(err) {
-				return err
-			}
-			// The carrier refused the frame for now. Like a lost frame, it is sent
-			// again; a half-typed line was discarded by the receiver (bad checksum).
-			attempts++
-			if l.opt.MaxRetries > 0 && attempts >= l.opt.MaxRetries {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-l.ctx.Done():
-				return l.closedErr()
-			case <-time.After(retryBackoff):
-			}
-			continue
-		}
-		acked, err := l.waitAck(ctx, seq)
-		if err != nil {
-			return err
-		}
-		if acked {
-			l.sendSeq = seq
-			return nil
-		}
-		Stats.Inc("link.tx.resend", 1)
-		attempts++
-		if l.opt.MaxRetries > 0 && attempts >= l.opt.MaxRetries {
-			return ErrSendTimeout
-		}
-	}
+	return l.send(ctx, [][]byte{payload}, l.opt.Retransmit, false)
 }
 
 // SendBatch delivers several messages in order as one burst, like UDP with a
 // repair step: every frame is written at once with no wait between them, only
 // the last asks for an answer, and the receiver replies with how far it got. The
 // sender then writes again only the frames after that point. On the optical link
-// this replaces one typed acknowledgement per frame with one per burst.
+// this replaces one typed acknowledgement per frame with one per burst. An
+// abandoned burst may still be delivered later, ahead of the next one.
 func (l *Link) SendBatch(ctx context.Context, payloads [][]byte) error {
+	return l.send(ctx, payloads, l.opt.BatchWait, false)
+}
+
+// SendBatchOrClose is SendBatch for messages that must not arrive after the
+// caller has given up on them, such as a command: if it gives up after writing a
+// frame, it closes the link, so nothing more is sent, and returns an error
+// matching ErrSendAbandoned. Any other error means no frame of these payloads
+// was written.
+func (l *Link) SendBatchOrClose(ctx context.Context, payloads [][]byte) error {
+	return l.send(ctx, payloads, l.opt.BatchWait, true)
+}
+
+func (l *Link) send(ctx context.Context, payloads [][]byte, wait time.Duration, orClose bool) error {
 	if len(payloads) == 0 {
 		return nil
 	}
@@ -190,11 +174,20 @@ func (l *Link) SendBatch(ctx context.Context, payloads [][]byte) error {
 	if err := l.ctx.Err(); err != nil {
 		return l.closedErr()
 	}
-	base := l.sendSeq
-	n := len(payloads)
-	frames := make([]Frame, n)
+	// First what an abandoned send left unacknowledged, under its own numbers.
+	if len(l.pending) > 0 {
+		if _, err := l.push(ctx, l.pending, wait); err != nil {
+			l.pending = l.unacked(l.pending)
+			return err
+		}
+		l.pending = nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err // do not seal what will not be written
+	}
+	frames := make([]Frame, len(payloads))
 	for i, p := range payloads {
-		seq := base + 1 + uint32(i)
+		seq := l.sendSeq + 1 + uint32(i)
 		body := p
 		if l.sealer != nil {
 			body = l.sealer.Seal(seq, p)
@@ -204,32 +197,69 @@ func (l *Link) SendBatch(ctx context.Context, payloads [][]byte) error {
 		}
 		frames[i] = Frame{Ver: frameVersion, Flags: flagData, Seq: seq, Payload: body}
 	}
-	last := base + uint32(n)
-	from := 0
+	frames[len(frames)-1].Flags |= flagPoll
+	wrote, err := l.push(ctx, frames, wait)
+	if !wrote {
+		return err // nothing left this end: the numbers are still free
+	}
+	l.sendSeq += uint32(len(frames))
+	if err == nil {
+		return nil
+	}
+	if !orClose {
+		l.pending = l.unacked(frames)
+		return err
+	}
+	l.setErr(errLinkAbandoned)
+	return fmt.Errorf("%w: %w", ErrSendAbandoned, err)
+}
+
+// unacked returns the frames the peer has not acknowledged.
+func (l *Link) unacked(frames []Frame) []Frame {
+	ack := atomic.LoadUint32(&l.lastAck)
+	for len(frames) > 0 && frames[0].Seq <= ack {
+		frames = frames[1:]
+	}
+	return frames
+}
+
+// push writes frames, which carry consecutive numbers, until the peer has
+// acknowledged all of them. wrote reports whether any write was attempted,
+// including one that failed: part of it may have reached the peer.
+func (l *Link) push(ctx context.Context, frames []Frame, wait time.Duration) (wrote bool, err error) {
+	n := len(frames)
+	base := frames[0].Seq - 1
+	last := frames[n-1].Seq
+	from := n - len(l.unacked(frames))
 	attempts := 0
-	for {
+	for from < n {
 		for i := from; i < n; i++ {
-			fr := frames[i]
-			if i == n-1 {
-				fr.Flags |= flagPoll
-			}
 			for {
-				err := l.writeFrame(fr)
+				tried, err := l.writeData(ctx, frames[i])
+				wrote = wrote || tried
 				if err == nil {
 					break
 				}
-				if !IsRetryable(err) {
-					return err
+				if l.ctx.Err() != nil {
+					return wrote, l.closedErr()
 				}
+				if ctx.Err() != nil {
+					return wrote, ctx.Err()
+				}
+				if !IsRetryable(err) {
+					return wrote, err
+				}
+				// The carrier refused the frame for now. Like a lost frame, it is
+				// sent again; a half-typed line is discarded by the receiver.
 				attempts++
 				if l.opt.MaxRetries > 0 && attempts >= l.opt.MaxRetries {
-					return err
+					return wrote, err
 				}
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return wrote, ctx.Err()
 				case <-l.ctx.Done():
-					return l.closedErr()
+					return wrote, l.closedErr()
 				case <-time.After(retryBackoff):
 				}
 			}
@@ -238,13 +268,12 @@ func (l *Link) SendBatch(ctx context.Context, payloads [][]byte) error {
 		if before < base {
 			before = base
 		}
-		ack, err := l.waitProgress(ctx, before, last)
+		ack, err := l.waitProgress(ctx, before, last, wait)
 		if err != nil {
-			return err
+			return wrote, err
 		}
 		if ack >= last {
-			l.sendSeq = last
-			return nil
+			return wrote, nil
 		}
 		// Partial or no answer: write again from the first frame not acknowledged.
 		Stats.Inc("link.tx.resend", int64(n-from))
@@ -253,15 +282,16 @@ func (l *Link) SendBatch(ctx context.Context, payloads [][]byte) error {
 		}
 		attempts++
 		if l.opt.MaxRetries > 0 && attempts >= l.opt.MaxRetries {
-			return ErrSendTimeout
+			return wrote, ErrSendTimeout
 		}
 	}
+	return wrote, nil
 }
 
 // waitProgress waits until the peer's cumulative ack passes before, reaches
-// last, or BatchWait runs out. It returns the highest ack seen.
-func (l *Link) waitProgress(ctx context.Context, before, last uint32) (uint32, error) {
-	timer := time.NewTimer(l.opt.BatchWait)
+// last, or wait runs out. It returns the highest ack seen.
+func (l *Link) waitProgress(ctx context.Context, before, last uint32, wait time.Duration) (uint32, error) {
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		if a := atomic.LoadUint32(&l.lastAck); a >= last || a > before {
@@ -293,26 +323,6 @@ func (l *Link) Receive(ctx context.Context) ([]byte, error) {
 			return b, nil
 		default:
 			return nil, l.closedErr()
-		}
-	}
-}
-
-func (l *Link) waitAck(ctx context.Context, seq uint32) (bool, error) {
-	timer := time.NewTimer(l.opt.Retransmit)
-	defer timer.Stop()
-	for {
-		if atomic.LoadUint32(&l.lastAck) >= seq {
-			return true, nil
-		}
-		select {
-		case <-l.ackNotify:
-			// re-check lastAck
-		case <-timer.C:
-			return false, nil
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-l.ctx.Done():
-			return false, l.closedErr()
 		}
 	}
 }
@@ -382,7 +392,7 @@ func (l *Link) readLoop() {
 		// The reply is the cumulative ack of the last in-order frame, which also
 		// tells the sender where to resume after a gap or a duplicate.
 		if f.Flags&flagPoll != 0 {
-			_ = l.writeFrame(Frame{Ver: frameVersion, Ack: l.recvSeq})
+			_ = l.writeAck(l.recvSeq)
 		}
 	}
 }
@@ -402,18 +412,44 @@ func (l *Link) deliver(seq uint32, payload []byte) bool {
 	}
 }
 
-func (l *Link) writeFrame(f Frame) error {
-	if f.isData() {
-		Stats.Inc("link.tx.data", 1)
-	} else {
-		Stats.Inc("link.tx.ack", 1)
-	}
+// writeData writes one data frame under the caller's context as well as the
+// link's. tried is false when the transport was never called.
+func (l *Link) writeData(ctx context.Context, f Frame) (tried bool, err error) {
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(l.ctx, cancel)()
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
-	return l.t.WriteFrame(l.ctx, encodeFrame(f))
+	if err := l.ctx.Err(); err != nil {
+		return false, l.closedErr()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// Noted before the write: the ack may arrive as soon as the frame is out.
+	if f.Seq > atomic.LoadUint32(&l.sentSeq) { // writeMu makes this the only writer
+		atomic.StoreUint32(&l.sentSeq, f.Seq)
+	}
+	Stats.Inc("link.tx.data", 1)
+	return true, l.t.WriteFrame(wctx, encodeFrame(f))
+}
+
+// writeAck writes an acknowledgement for the read loop.
+func (l *Link) writeAck(ack uint32) error {
+	Stats.Inc("link.tx.ack", 1)
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	return l.t.WriteFrame(l.ctx, encodeFrame(Frame{Ver: frameVersion, Ack: ack}))
 }
 
 func (l *Link) observeAck(a uint32) {
+	// Acks carry no connection identity, and a new connection can still read one
+	// the previous connection left on screen. One for a frame never sent is such
+	// a leftover: taking it would leave the next frames untyped.
+	if a > atomic.LoadUint32(&l.sentSeq) {
+		Stats.Inc("link.rx.staleack", 1)
+		return
+	}
 	for {
 		old := atomic.LoadUint32(&l.lastAck)
 		if a <= old {

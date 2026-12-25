@@ -70,6 +70,9 @@ const (
 	// the code turns red while the host tries a posted click on it. It touches
 	// no other window.
 	ExecProbeFocus uint8 = 0x2F
+	// ExecWakeStats returns the helper's wake key counters (WakeStatus, as
+	// JSON). It only reads them. Argument: none.
+	ExecWakeStats uint8 = 0x30
 )
 
 // ExecName names an exec operation for logs and the audit log: the name the
@@ -126,6 +129,8 @@ func ExecName(op uint8) string {
 		return "cmd"
 	case ExecProbeFocus:
 		return "probe-focus"
+	case ExecWakeStats:
+		return "wake-stats"
 	}
 	return fmt.Sprintf("op 0x%02x", op)
 }
@@ -151,6 +156,9 @@ const HelloCapShell uint16 = 2
 
 // HelloCapDisk is the Hello.Caps bit a helper sets when it was started with -disk.
 const HelloCapDisk uint16 = 4
+
+// HelloCapHold is the Hello.Caps bit a helper sets when it reads Exec.Hold.
+const HelloCapHold uint16 = 16
 
 // HelloCapLowerLines is the Hello.Caps bit a helper sets when it decodes typed
 // lines case-insensitively. Background input needs it: posted unshifted keys

@@ -162,7 +162,7 @@ AI / MCP:
   remote hub [-stop|-status]   the one background process that holds the helper session;
                                "goui remote ..." starts it by itself, runs commands through
                                it one at a time and reuses the open session (-direct skips it)
-  remote <subcommand>          talk to that helper over the session: keygen,
+  remote <subcommand>          talk to that helper over the session: keygen, keyimport,
                                ping, apps, snapshot -app <name> (teams, slack,
                                onenote, excel, word, storageexplorer), edge [-ep <profile>] [-force] [--] <edgeai cmd>
                                (Microsoft Edge through the edgeai hub in the session;

@@ -14,7 +14,8 @@ func TestBillboardMenu(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs a desktop")
 	}
-	bb, err := NewBillboard("goui-menu-test", 40, 40, 600, 600+ButtonBarHeight)
+	w, h := BoardSize(216, 0)
+	bb, err := NewBillboard("goui-menu-test", 40, 40, w, h+ButtonBarHeight)
 	if err != nil {
 		t.Skipf("no desktop: %v", err)
 	}
@@ -45,8 +46,8 @@ func TestBillboardMenu(t *testing.T) {
 		t.Errorf("wrong item ran: edge=%d all=%d", one.Load(), all.Load())
 	}
 	x, y = center(bb.menuButtonRect())
-	bb.click(x, y) // open again
-	bb.click(300, 100) // somewhere else
+	bb.click(x, y)     // open again
+	bb.click(100, 100) // somewhere else
 	if isOpen() {
 		t.Error("menu stayed open after a click elsewhere")
 	}

@@ -19,7 +19,7 @@ goui is one binary (`cmd/goui`) that plays several roles.
 | MCP server (stdio, JSON-RPC) | `case "mcp"` in `main.go` -> `internal/mcp/server.go` | Tools are registered in `internal/mcp/*.go` (section 3) |
 | Host hub (the one process that talks to the helper) | `cmdRemoteHub` in `cmd/goui/hub.go` | `runViaHub` is how a CLI call or MCP tool reaches it; state in `hub_stats.go` |
 | Helper (runs inside the RDP session) | `cmdHelper` in `cmd/goui/remote.go` -> `internal/rdpbridge` `HelperServe` / `remote_windows.go` | Executor ops are listed in `internal/rdpbridge/ops.go` |
-| Host remote client | `cmdRemote` in `cmd/goui/remote.go` | `remote` subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart, teams, edge, plugin, paste, hub, keepalive, probe-input, plus the shell family (az, ps, cmd, ctx, adf, sql, recipe, job and others) routed to `cmdRemoteShell` in `remote_shell.go` |
+| Host remote client | `cmdRemote` in `cmd/goui/remote.go` | `remote` subcommands: keygen, keyimport (`linkkey.go`), ping, apps, snapshot, teams-snapshot, act, restart, teams, edge, plugin, paste, hub, keepalive, probe-input, wake-probe (`remote_wake.go`), plus the shell family (az, ps, cmd, ctx, adf, sql, recipe, job and others) routed to `cmdRemoteShell` in `remote_shell.go` |
 | Radar hub / dashboard | `cmdRadar` in `cmd/goui/radar.go` (`serve`, watch via `runRadarWatch`); UI in `radar.html`, `radar.js` | `goui radar serve`; the remote families dbx, blob, radar and fix are routed in `cmdRemote` |
 | Web portal / dashboard | `cmd/goui/dashboard.go`, `dashboard_hub.go` -> `internal/portal` | |
 

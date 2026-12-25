@@ -3,12 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"os"
 	goexec "os/exec"
 	"os/signal"
@@ -42,10 +41,15 @@ func linkKey() ([]byte, error) {
 	// envx also reads the .env file and the Windows user/machine environment, so
 	// a long-lived process (the hub, an MCP server) finds a key set after it
 	// started. The value itself is never put into an error.
-	v, src, ok := envx.Lookup(linkKeyEnv)
-	if !ok {
-		return nil, fmt.Errorf("set %s (in the environment, a .env next to goui.exe, or the Windows user environment) to the shared link key (create one with: goui remote keygen)", linkKeyEnv)
+	// Values that a rotation replaced are passed over (linkkey.go).
+	found := linkKeyCandidates()
+	if len(found) == 0 {
+		if len(envx.Candidates(linkKeyEnv)) > 0 {
+			return nil, fmt.Errorf("every configured %s was replaced by a newer one that is not here: run goui remote keygen on one machine and goui remote keyimport on the other", linkKeyEnv)
+		}
+		return nil, fmt.Errorf("%s is not set: run goui remote keygen on one machine and goui remote keyimport on the other", linkKeyEnv)
 	}
+	v, src := found[0].Value, found[0].Source
 	key, err := rdpbridge.ParseLinkKey(v)
 	if err != nil {
 		return nil, fmt.Errorf("%s from the %s environment: %w", linkKeyEnv, src, err)
@@ -189,6 +193,7 @@ func helperExecutor() *rdpbridge.Executor {
 		return appsnap.Compact(snap, max)
 	})
 	register("probe-focus", rdpbridge.ExecProbeFocus, probeFocusOp)
+	register("wake-stats", rdpbridge.ExecWakeStats, wakeStatsOp)
 	register("restart", rdpbridge.ExecRestart, func(ctx context.Context, arg string) ([]byte, error) {
 		// Exit once the reply has had time to reach the host.
 		if err := restartHelper(2 * time.Second); err != nil {
@@ -455,6 +460,13 @@ func cmdHelper(args []string) error {
 	fs.BoolVar(&keepFocus, "keep-focus", true, "keep the billboard the focused window so the host's typed frames arrive (set false to share focus)")
 	fs.DurationVar(&focusIdle, "focus-idle", 5*time.Second, "with -keep-focus, do not take focus back while the mouse or keyboard was used in this session less than this long ago (0 = take it back without waiting)")
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
+	var wakeSpec string
+	fs.StringVar(&wakeSpec, "wake-keys", rdpbridge.DefaultWakeKeys, "keys F13 to F24 (up to four, comma separated, in order) the helper registers as hotkeys so the host can reach it without the focus; off = none")
+	var dock bool
+	dockCfg := rdpbridge.DefaultDockConfig()
+	fs.BoolVar(&dock, "dock", false, "hide the billboard while nothing needs it (no session, or a long task running) and keep a small \"goui helper\" tab: the host wakes it with the -wake-keys or a click on the tab")
+	fs.DurationVar(&dockCfg.Quiet, "dock-after", dockCfg.Quiet, "with -dock, how long after a session, a key or a click the billboard docks")
+	fs.DurationVar(&dockCfg.Trial, "dock-trial", dockCfg.Trial, "with -dock, a helper that was never woken shows the billboard again this long after docking, and stays shown")
 	var dwell time.Duration
 	fs.DurationVar(&dwell, "dwell", rdpbridge.HelperDwell, "least time each code of a burst stays on the billboard; the host must read it in this time (raise it if frames are missed, lower it to go faster)")
 	fs.Func("plugin-exe", "path of a plugin's program, as name=path (default: the plugin's environment variable, PATH, then its usual folders); repeatable", func(v string) error {
@@ -479,8 +491,9 @@ func cmdHelper(args []string) error {
 		return nil
 	})
 	fs.Func("edgeai", "path of edgeai.exe; same as -plugin-exe edge=<path>", func(v string) error { pluginExe["edge"] = v; return nil })
-	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", func(string) error { return allowPlugin("edge:eval") })
-	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", func(string) error { return allowPlugin("edge:clone") })
+	denied := map[string]bool{} // opt-ins refused on the command line, over -debug
+	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", optInFlag("edge:eval", denied))
+	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", optInFlag("edge:clone", denied))
 	var shellFamilies string
 	var shellCfg shellx.Config
 	fs.StringVar(&shellFamilies, "shell", os.Getenv("GOUI_SHELL"), "serve shell operations for the host: a comma-separated list of az (read-only Azure CLI and the adf recipes), sql (read-only SELECT on servers set as GOUI_SQL_<ALIAS>_*), ps (FREE POWERSHELL SCRIPTS, high risk); env GOUI_SHELL; default none (see docs/shell.md)")
@@ -519,13 +532,43 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&shellCfg.JobTimeout, "shell-job-timeout", 30*time.Minute, "a job running longer than this is stopped")
 	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
 	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
-	fs.BoolVar(&debug, "debug", envBool("GOUI_DEBUG"), "env GOUI_DEBUG=1; show the last few log lines in small text under the code on the billboard, and log plugin metrics (what each plugin is, a line per call, totals every minute)")
-	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
-	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
+	fs.BoolVar(&debug, "debug", envBool("GOUI_DEBUG"), "TURN ON EVERY OPTIONAL CAPABILITY (all -shell families, adf write, -fix lease, plugin opt-ins, the disk path with update and queue; a flag or setting you give wins), show the last few log lines in small text under the code on the billboard, and log plugin metrics; env GOUI_DEBUG=1 turns on the logging only")
+	fs.IntVar(&w, "w", 0, "billboard width (must hold the whole code; 0 = to fit the code and the buttons)")
+	fs.IntVar(&h, "h", 0, "billboard height above the button bar (must hold the whole code; 0 = to fit the code, the version line and the -debug log)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	// Only the command-line flag turns everything on: a GOUI_DEBUG left in a
+	// .env must not open free PowerShell.
+	if explicit["debug"] && debug {
+		plan := resolveDebug(gatherDebugInput(debugInput{
+			explicit: explicit, denied: denied,
+			shell: shellFamilies, adfWrite: shellCfg.ADFWrite, adfRest: adfRest, fixLease: shellCfg.FixLease,
+			disk: diskCfg.path, diskUpdate: diskCfg.update, diskQueue: diskCfg.queue,
+			radar: radarJSON, rules: shellCfg.RulesPath, ssis: shellCfg.SSISOutputsPath,
+		}))
+		shellFamilies, shellCfg.ADFWrite, shellCfg.FixLease = plan.shell, plan.adfWrite, plan.fixLease
+		diskCfg.update, diskCfg.queue = plan.diskUpdate, plan.diskQueue
+		radarJSON, shellCfg.RulesPath = plan.radar, plan.rules
+		for _, spec := range plan.allow {
+			if err := allowPlugin(spec); err != nil {
+				rdpbridge.Logf("plugin: -debug could not turn on %s: %v", spec, err)
+			}
+		}
+		rdpbridge.Logf("%s", plan.warning())
+	}
+	for spec := range denied {
+		name, c, _ := strings.Cut(spec, ":")
+		delete(pluginAllow[name], c)
+	}
 	diskCfg.apply(&shellCfg)
+	wakeKeys, err := rdpbridge.ParseWakeKeys(wakeSpec)
+	if err != nil {
+		warnDefault("-wake-keys", wakeSpec, err, rdpbridge.DefaultWakeKeys)
+		wakeKeys, _ = rdpbridge.ParseWakeKeys(rdpbridge.DefaultWakeKeys)
+	}
 	stopVK, err := parseStopKey(stopKey)
 	if err != nil {
 		warnDefault("-stop-key", stopKey, err, "insert")
@@ -543,14 +586,35 @@ func cmdHelper(args []string) error {
 		warnDefault("-shell-audit", shellCfg.Audit, errors.New("use full, hash or off"), "full")
 		shellCfg.Audit = "full"
 	}
-	explicit := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	logLines := 0
+	if debug {
+		logLines = helperLogLines
+	}
+	autoW, autoH := rdpbridge.BoardSize(rdpbridge.CodeSide(visualcode.Params{N: visualcode.Default().N, Module: module, Quiet: quiet}), logLines)
+	if w <= 0 {
+		w = autoW
+	}
+	if h <= 0 {
+		h = autoH
+	}
+	// Windows go inside the work area, so none sits on the taskbar.
+	work := image.Rect(0, 0, int(w32.SystemMetric(w32.SM_CXSCREEN)), int(w32.SystemMetric(w32.SM_CYSCREEN)))
+	if wa, ok := w32.WorkArea(); ok {
+		work = image.Rect(int(wa.Left), int(wa.Top), int(wa.Right), int(wa.Bottom))
+	}
 	if !explicit["x"] && !explicit["y"] {
-		sw := int(w32.SystemMetric(w32.SM_CXSCREEN))
-		sh := int(w32.SystemMetric(w32.SM_CYSCREEN))
 		var perr error
-		if x, y, perr = cornerPosition(corner, sw, sh, w, h+rdpbridge.ButtonBarHeight, margin); perr != nil {
+		if x, y, perr = cornerPosition(corner, work, w, h+rdpbridge.ButtonBarHeight, margin); perr != nil {
 			return perr
+		}
+	}
+	var tabAt image.Point
+	if dock {
+		// Beside the tab: neither window covers the other.
+		var boardAt image.Point
+		boardAt, tabAt = rdpbridge.DockPlaces(work, corner, margin, w, h+rdpbridge.ButtonBarHeight)
+		if !explicit["x"] && !explicit["y"] {
+			x, y = boardAt.X, boardAt.Y
 		}
 	}
 	rdpbridge.HelperDwell = dwell
@@ -569,6 +633,13 @@ func cmdHelper(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Only one helper per session, settled before the disk helper touches
+	// state the two would share.
+	claimed, err := claimHelper(rdpbridge.Logf)
+	if err != nil {
+		return err
+	}
+	defer claimed()
 	// The executor is made after the disk helper (it registers the disk op), so
 	// -disk-yield asks through a closure.
 	var exec *rdpbridge.Executor
@@ -586,6 +657,8 @@ func cmdHelper(args []string) error {
 		return err
 	}
 	defer bb.Close()
+	stampHelper(bb.HWND())
+	claimed()
 	if rec, rerr := rdpbridge.StartRecorder("helper"); rerr == nil {
 		defer rec.Stop()
 	} else {
@@ -635,10 +708,34 @@ func cmdHelper(args []string) error {
 		}
 	})
 	setupPluginMenu(bb)
+	// Whether a person is using this session: the board and the wake keys say
+	// which input is the host's.
+	presence := rdpbridge.NewPresence(focusIdle, w32.IdleTime)
+	bb.SetPresence(presence)
+	w32.SetInjectHook(presence.Injected)
+	go presence.Run(ctx)
+	// The docker is made before the wake keys, which wake it.
+	var docker *rdpbridge.Docker
+	if dock {
+		if len(wakeKeys) == 0 {
+			rdpbridge.Logf("helper: -dock needs -wake-keys; the billboard stays shown")
+		} else {
+			docker, err = rdpbridge.StartDocker(ctx, bb, rdpbridge.DockOptions{
+				Tab: tabAt, Keys: wakeKeys, Config: dockCfg, Presence: presence,
+				Ready:   func() bool { return helperWake.Status().Registered },
+				Running: func() bool { return exec != nil && exec.Busy() },
+			})
+			if err != nil {
+				return err
+			}
+			rdpbridge.Logf("helper: docking is on; it starts once a host that can wake the helper has connected")
+		}
+	}
 	// Esc five times in quick succession closes the helper at once.
 	// The helper runs inside the remote session, where the person's keys may
 	// arrive marked as injected, so it counts those too.
 	go emergencyStop(ctx, stopVK, true)
+	startWakeKeys(ctx, wakeKeys, presence.Heard, func() { docker.Wake("the wake keys") })
 	if keepFocus {
 		// The host types into the remote desktop, which only delivers keys to its
 		// focused window. Take focus now and retake it whenever it is lost.
@@ -657,6 +754,15 @@ func cmdHelper(args []string) error {
 	exec.SetWindowOps(rdpbridge.DrivesWindows)
 	bb.SetBusyLimit(taskTimeout)
 	exec.SetWorkHook(bb.SetBusy)
+	exec.SetPersonGate(&rdpbridge.PersonGate{Presence: presence, Watch: func(since time.Time) func() {
+		w32.SetInterrupt(func() error {
+			if presence.UsedSince(since) {
+				return rdpbridge.ErrPersonTookOver
+			}
+			return nil
+		})
+		return func() { w32.SetInterrupt(nil) }
+	}})
 	resistance, err := visualcode.ParseResistance(codeResistance)
 	if err != nil {
 		return err
@@ -673,7 +779,7 @@ func cmdHelper(args []string) error {
 		caps |= rdpbridge.HelloCapDisk
 	}
 	return rdpbridge.ServeHelper(ctx, bb, key,
-		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps, Ver: 1, Build: buildCommit()}, exec, params, sessionTimeout)
+		rdpbridge.Hello{Host: host, User: os.Getenv("USERNAME"), Caps: caps | rdpbridge.HelloCapHold, Ver: 1, Build: buildCommit()}, exec, params, sessionTimeout)
 }
 
 // envBool reports whether the environment variable is set to a true value
@@ -747,6 +853,13 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if bb.Hidden() {
+				// Docked: the focus stays where it is. Red until it is shown and
+				// seen to have the focus again.
+				active = false
+				bb.SetFocused(false)
+				continue
+			}
 			if w32.IsForegroundWindow(hwnd) {
 				if !active {
 					rdpbridge.Logf("helper: billboard is active again (black code)")
@@ -759,6 +872,9 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 				rdpbridge.Logf("helper: billboard lost focus to %q, code is red until it is retaken", w32.WindowCaption(w32.RootWindow(w32.GetForegroundWindow())))
 				active = false
 				bb.SetFocused(false)
+			}
+			if bb.Leaving() {
+				continue // about to dock: retaking now would only move the focus
 			}
 			if bb.IsBusy() {
 				// A task is driving another window (typing, clicking). Taking focus
@@ -784,13 +900,14 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 }
 
 // cornerPosition returns the top-left corner of a w x h window placed in one
-// screen corner with margin pixels from the edges.
-func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
-	if w > sw-2*margin || h > sh-2*margin {
-		return 0, 0, fmt.Errorf("billboard %dx%d does not fit a %dx%d screen", w, h, sw, sh)
+// corner of the work area (the screen without the taskbar), with margin pixels
+// from its edges.
+func cornerPosition(corner string, work image.Rectangle, w, h, margin int) (int, int, error) {
+	if w > work.Dx()-2*margin || h > work.Dy()-2*margin {
+		return 0, 0, fmt.Errorf("billboard %dx%d does not fit a %dx%d work area", w, h, work.Dx(), work.Dy())
 	}
-	left, top := margin, margin
-	right, bottom := sw-w-margin, sh-h-margin
+	left, top := work.Min.X+margin, work.Min.Y+margin
+	right, bottom := work.Max.X-w-margin, work.Max.Y-h-margin
 	switch corner {
 	case "br":
 		return right, bottom, nil
@@ -807,7 +924,7 @@ func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
 // cmdRemote runs on the local PC and talks to a helper through the session.
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: goui remote <keygen|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input> [options]")
+		return errors.New("usage: goui remote <keygen|keyimport|ping|apps|snapshot|teams-snapshot|act|restart|plugin|edge|az|ps|cmd|ctx|adf|dbx|blob|radar|fix|sql|recipe|job|disk|paste|update|keepalive|probe-input|wake-probe> [options]")
 	}
 	sub := args[0]
 	if sub == "paste" {
@@ -822,16 +939,14 @@ func cmdRemote(args []string) error {
 	if sub == "probe-input" {
 		return cmdRemoteProbeInput(args[1:])
 	}
+	if sub == "wake-probe" {
+		return cmdRemoteWakeProbe(args[1:])
+	}
 	if sub == "az" || sub == "ps" || sub == "cmd" || sub == "ctx" || sub == "adf" || sub == "dbx" || sub == "blob" || sub == "sql" || sub == "radar" || sub == "fix" || sub == "recipe" || sub == "job" || sub == "disk" || sub == "update" {
 		return cmdRemoteShell(sub, args[1:])
 	}
-	if sub == "keygen" {
-		b := make([]byte, 32)
-		if _, err := rand.Read(b); err != nil {
-			return err
-		}
-		fmt.Println(hex.EncodeToString(b))
-		return nil
+	if sub == "keygen" || sub == "keyimport" {
+		return cmdRemoteKey(sub, args[1:], systemKeyHost(), os.Stdout)
 	}
 	switch sub {
 	case "ping", "apps", "snapshot", "teams-snapshot", "act", "restart", "teams", "edge", "plugin":
@@ -1206,11 +1321,12 @@ func callOK(ctx context.Context, sess *rdpbridge.HostSession, op uint8, arg stri
 	return res.Data, nil
 }
 
-// Default code geometry for the optical link. Helper and host must agree; the
-// defaults are the original 480 px code.
+// Default code geometry for the optical link: 6 px modules and a 2 module quiet
+// zone, a 216 px picture. The host takes the module size from the screen, so it
+// also reads a helper with the older 12 px default.
 const (
-	defaultCodeModule = 12
-	defaultCodeQuiet  = 4
+	defaultCodeModule = 6
+	defaultCodeQuiet  = 2
 )
 
 // emergencyStop ends this goui process at once when the stop key (Insert by
@@ -1264,7 +1380,7 @@ var remoteTeamsSubs = map[string]bool{"status": true, "chats": true, "open": tru
 
 // logPlugins notes at helper start which plugins can be used, so a missing
 // install or an opt-in that is off shows up in the log before the first command.
-// setupPluginMenu adds a "Restart plugins" button to the billboard. Clicking it
+// setupPluginMenu adds a "Plugins" (restart plugins) button to the billboard. Clicking it
 // opens a row with "All" and one entry per installed plugin that has a hub which
 // can be stopped, so a hub left in a bad state can be replaced from inside the
 // session, one plugin or all of them.
@@ -1318,7 +1434,7 @@ func setupPluginMenu(bb *rdpbridge.Billboard) {
 	for _, t := range targets {
 		items = append(items, rdpbridge.MenuItem{Label: t.name, Run: restart([]target{t})})
 	}
-	bb.SetMenuButton("Restart plugins", items)
+	bb.SetMenuButton("Plugins", items)
 }
 
 // setEdgeProfile is the -edgeai-profile / -ep flag of the helper.
@@ -1397,6 +1513,9 @@ func runLocalTeams(ctx context.Context, args []string) ([]byte, error) {
 	}
 }
 
+// restarting is set once a replacement helper has been started.
+var restarting atomic.Bool
+
 // restartHelper starts a fresh helper process with the same arguments and exits
 // this one after `after`, so a reply or a click has time to finish.
 func restartHelper(after time.Duration) error {
@@ -1405,8 +1524,13 @@ func restartHelper(after time.Duration) error {
 		return fmt.Errorf("find helper executable: %w", err)
 	}
 	cmd := goexec.Command(exe, os.Args[1:]...)
-	cmd.Env = os.Environ()
+	// The new helper waits for this one to exit before it looks for others.
+	cmd.Env = append(os.Environ(), envReplaces+"="+strconv.Itoa(os.Getpid()))
+	if !restarting.CompareAndSwap(false, true) {
+		return nil // a second click while the first restart is under way
+	}
 	if err := cmd.Start(); err != nil {
+		restarting.Store(false)
 		return fmt.Errorf("start new helper: %w", err)
 	}
 	go func() {
@@ -1418,8 +1542,11 @@ func restartHelper(after time.Duration) error {
 
 // showLogOnBoard mirrors every log line onto the billboard (the last 5 lines,
 // small text, under the code) as well as stderr.
+// helperLogLines is how many log lines -debug shows under the code.
+const helperLogLines = 5
+
 func showLogOnBoard(bb *rdpbridge.Billboard) {
-	bb.EnableLog(5)
+	bb.EnableLog(helperLogLines)
 	prev := rdpbridge.Logf
 	rdpbridge.Logf = func(format string, args ...any) {
 		prev(format, args...)

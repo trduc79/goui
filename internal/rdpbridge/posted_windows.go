@@ -126,17 +126,9 @@ func postKeysChecked(hwnd uintptr, text string, delay time.Duration, tech InputT
 	if tech == InputTechniqueAuto {
 		tech = InputFocusMessages // auto is a request; the connect resolves it, this is a safety net
 	}
-	cleanup := func() {}
-	switch tech {
-	case InputFocusMessages:
-		w32.PostMessage(hwnd, w32.WM_SETFOCUS, 0, 0)
-		cleanup = func() { w32.PostMessage(hwnd, w32.WM_KILLFOCUS, 0, 0) }
-	case InputAttachFocus:
-		restore, ok := w32.FocusWindow(hwnd)
-		if !ok {
-			return fmt.Errorf("could not attach to the input window's thread")
-		}
-		cleanup = restore
+	cleanup, err := focusForPost(tech, hwnd)
+	if err != nil {
+		return err
 	}
 	defer cleanup()
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -180,6 +172,23 @@ func postKeysChecked(hwnd uintptr, text string, delay time.Duration, tech InputT
 		}
 	}
 	return nil
+}
+
+// focusForPost gives hwnd the focus tech needs before keys are posted to it,
+// and returns what undoes that.
+func focusForPost(tech InputTechnique, hwnd uintptr) (cleanup func(), err error) {
+	switch tech {
+	case InputFocusMessages:
+		w32.PostMessage(hwnd, w32.WM_SETFOCUS, 0, 0)
+		return func() { w32.PostMessage(hwnd, w32.WM_KILLFOCUS, 0, 0) }, nil
+	case InputAttachFocus:
+		restore, ok := w32.FocusWindow(hwnd)
+		if !ok {
+			return nil, fmt.Errorf("could not attach to the input window's thread")
+		}
+		return restore, nil
+	}
+	return func() {}, nil
 }
 
 // clickLParam packs client coordinates the way mouse messages carry them.

@@ -8,6 +8,7 @@ import (
 	"image"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -63,6 +64,22 @@ type Billboard struct {
 	logLines []string
 	logFont  uintptr // created on the UI thread at first paint
 
+	// The tab of a docking helper is a second Billboard that never activates
+	// (passive): it shows caption under its code and runs onClick when clicked.
+	passive bool
+	caption string
+	onClick func()
+	// Docking: leaving draws the code red while the focus is still held, hidden
+	// says the window is off screen, lastInput is the last typed character or
+	// click (unix nanoseconds), and partialTTL drops a half-typed line.
+	leaving    bool
+	hidden     atomic.Bool
+	lastInput  atomic.Int64
+	partialTTL atomic.Int64
+	lastChar   time.Time // UI thread only
+	dock       *Docker   // nil unless the helper docks
+	presence   *Presence // told of the host's keys and clicks
+
 	linebuf string // assembled on the UI thread only
 	lines   chan string
 	quit    chan struct{}
@@ -77,12 +94,19 @@ type Billboard struct {
 // dedicated UI thread with the window's message pump and returns once the window
 // exists.
 func NewBillboard(title string, x, y, w, h int) (*Billboard, error) {
-	bb := &Billboard{
-		title: title, x: x, y: y, w: w, h: h,
-		lines:     make(chan string, 64),
-		quit:      make(chan struct{}),
-		partialCh: make(chan struct{}, 1),
-	}
+	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h})
+}
+
+// newTabWindow creates the tab: topmost, never activated, with caption under
+// its code. onClick runs on the window's thread and must not block.
+func newTabWindow(title string, x, y, w, h int, caption string, onClick func()) (*Billboard, error) {
+	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h, passive: true, caption: caption, onClick: onClick})
+}
+
+func startBillboard(bb *Billboard) (*Billboard, error) {
+	bb.lines = make(chan string, 64)
+	bb.quit = make(chan struct{})
+	bb.partialCh = make(chan struct{}, 1)
 	errc := make(chan error, 1)
 	go bb.run(errc)
 	if err := <-errc; err != nil {
@@ -166,27 +190,45 @@ func (bb *Billboard) SetMenuButton(label string, items []MenuItem) {
 	bb.invalidate()
 }
 
+// layoutLocked is the layout for the window's size and code. The caller holds
+// bb.mu.
+func (bb *Billboard) layoutLocked() boardLayout { return layoutBoard(bb.w, bb.h, bb.ch) }
+
 // menuButtonRect is the menu button's rectangle (client coords).
 func (bb *Billboard) menuButtonRect() rectStruct {
-	top := int32(bb.h - ButtonBarHeight + 6)
-	return rectStruct{336, top, 336 + 150, top + 32}
+	return toRect(layoutBoard(bb.w, bb.h, 0).Menu)
 }
 
-// menuItemRect is the rectangle of menu item i (client coords), in a column at
-// the top right of the board: an open menu must never cover the code.
+// menuCellsLocked are the cells of the open menu: one per item and a last one
+// that only closes it. The caller holds bb.mu.
+func (bb *Billboard) menuCellsLocked() []rectStruct {
+	codeH := bb.ch
+	if codeH == 0 {
+		codeH = bb.h - ButtonBarHeight - versionLineHeight
+	}
+	var out []rectStruct
+	for _, r := range menuCells(bb.w, bb.h, codeH, len(bb.menuItems)+1) {
+		out = append(out, toRect(r))
+	}
+	return out
+}
+
+// menuItemRect is the rectangle of menu item i (client coords): below the code,
+// so an open menu never covers it.
 func (bb *Billboard) menuItemRect(i int) rectStruct {
-	const w, h, gap = 116, 32, 4
-	top := int32(12 + i*(h+gap))
-	left := int32(bb.w) - 12 - w
-	return rectStruct{left, top, left + w, top + h}
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	return bb.menuCellsLocked()[i]
 }
 
 // buttonRects returns the Stop and Restart button rectangles (client coords).
 func (bb *Billboard) buttonRects() (stop, restart rectStruct) {
-	top := int32(bb.h - ButtonBarHeight + 6)
-	stop = rectStruct{12, top, 12 + 150, top + 32}
-	restart = rectStruct{174, top, 174 + 150, top + 32}
-	return
+	l := layoutBoard(bb.w, bb.h, 0)
+	return toRect(l.Stop), toRect(l.Restart)
+}
+
+func toRect(r image.Rectangle) rectStruct {
+	return rectStruct{int32(r.Min.X), int32(r.Min.Y), int32(r.Max.X), int32(r.Max.Y)}
 }
 
 // click handles a left click at (x, y): it takes keyboard focus and runs a button
@@ -207,28 +249,24 @@ func (bb *Billboard) click(x, y int32) {
 		bb.invalidate()
 	}
 	if open {
+		// The open menu lies over the buttons: whatever is clicked closes it, and
+		// only one of its items runs.
 		for i, it := range items {
-			if bb.menuItemRect(i).contains(x, y) {
-				setOpen(false)
-				if it.Run != nil {
-					go it.Run()
-				}
-				return
+			if bb.menuItemRect(i).contains(x, y) && it.Run != nil {
+				go it.Run()
 			}
 		}
+		setOpen(false)
+		return
 	}
 	stop, restart := bb.buttonRects()
 	switch {
 	case hasMenu && bb.menuButtonRect().contains(x, y):
-		setOpen(!open)
+		setOpen(true)
 	case onStop != nil && stop.contains(x, y):
 		go onStop()
 	case onRestart != nil && restart.contains(x, y):
 		go onRestart()
-	default:
-		if open {
-			setOpen(false)
-		}
 	}
 }
 
@@ -236,46 +274,54 @@ func (r rectStruct) contains(x, y int32) bool {
 	return x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-// paintButtons draws the button bar on hdc. The caller holds bb.mu.
+// paintButtons draws the version line, the button bar and the open menu on hdc.
+// The caller holds bb.mu.
 func (bb *Billboard) paintButtons(hdc uintptr) {
 	hasMenu := bb.menuLabel != "" && len(bb.menuItems) > 0
 	if bb.onStop == nil && bb.onRestart == nil && !hasMenu {
 		return
 	}
-	bar := rectStruct{0, int32(bb.h - ButtonBarHeight), int32(bb.w), int32(bb.h)}
-	barBrush, _, _ := procCreateSolidBrush.Call(0x00F0F0F0)
-	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&bar)), barBrush)
-	procDeleteObject.Call(barBrush)
+	l := bb.layoutLocked()
+	fill := func(r rectStruct, color uintptr) {
+		brush, _, _ := procCreateSolidBrush.Call(color)
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), brush)
+		procDeleteObject.Call(brush)
+	}
+	text := func(r rectStruct, s string, format uintptr) {
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(s))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), format|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+	}
+	fill(toRect(l.Bar), 0x00F0F0F0)
 	procSetBkMode.Call(hdc, 1) // TRANSPARENT
 	procSetTextColor.Call(hdc, 0x00202020)
-	stop, restart := bb.buttonRects()
 	for _, b := range []struct {
-		r     rectStruct
+		r     image.Rectangle
 		text  string
 		shown bool
-	}{{stop, "Stop helper", bb.onStop != nil}, {restart, "Restart helper", bb.onRestart != nil}, {bb.menuButtonRect(), bb.menuLabel, hasMenu}} {
+	}{{l.Stop, "Stop", bb.onStop != nil}, {l.Restart, "Restart", bb.onRestart != nil}, {l.Menu, bb.menuLabel, hasMenu}} {
 		if !b.shown {
 			continue
 		}
-		fill, _, _ := procCreateSolidBrush.Call(0x00D8D8D8)
-		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&b.r)), fill)
-		procDeleteObject.Call(fill)
-		r := b.r
-		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(b.text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+		fill(toRect(b.r), 0x00D8D8D8)
+		text(toRect(b.r), b.text, dtCenter)
 	}
-	if bb.version != "" {
-		top := int32(bb.h - ButtonBarHeight + 6)
-		r := rectStruct{492, top, int32(bb.w) - 8, top + 32}
-		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(bb.version))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+	if bb.version != "" && !l.Version.Empty() {
+		text(toRect(l.Version), bb.version, dtRight)
 	}
-	if hasMenu && bb.menuOpen {
-		for i, it := range bb.menuItems {
-			r := bb.menuItemRect(i)
-			fill, _, _ := procCreateSolidBrush.Call(0x00F8E8D0) // light blue: it is a choice, not a bar button
-			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), fill)
-			procDeleteObject.Call(fill)
-			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16ptr(it.Label))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine)
+	if !hasMenu || !bb.menuOpen {
+		return
+	}
+	cells := bb.menuCellsLocked()
+	if len(cells) == 0 {
+		return
+	}
+	fill(rectStruct{0, cells[0].top - 2, int32(bb.w), int32(bb.h)}, 0x00F0F0F0)
+	for i, r := range cells {
+		label := "Close"
+		if i < len(bb.menuItems) {
+			label = bb.menuItems[i].Label
 		}
+		fill(r, 0x00F8E8D0) // light blue: it is a choice, not a bar button
+		text(r, label, dtCenter)
 	}
 }
 
@@ -441,7 +487,7 @@ func (bb *Billboard) redrawLocked() {
 				// Dark module: dark amber while a task runs (B,G,R,A). Its luma is
 				// still well below white, so the decoder reads the code.
 				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 140, 190, 0xFF
-			} else if bb.unfocused && lum < 128 {
+			} else if (bb.unfocused || bb.leaving) && lum < 128 {
 				// Dark module: red while unfocused. Its luma stays well below the
 				// light modules, so the decoder still reads the code.
 				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 0, 0xFF, 0xFF
@@ -475,6 +521,65 @@ func (bb *Billboard) ReadLine(ctx context.Context) (string, error) {
 	}
 }
 
+// setLeaving draws the code red while the helper is about to dock, so the host
+// types nothing, while the board keeps the focus.
+func (bb *Billboard) setLeaving(leaving bool) {
+	bb.mu.Lock()
+	changed := bb.leaving != leaving
+	bb.leaving = leaving
+	if changed && bb.code != nil {
+		bb.redrawLocked()
+	}
+	bb.mu.Unlock()
+	if changed {
+		bb.invalidate()
+	}
+}
+
+// Leaving reports that the helper is about to dock.
+func (bb *Billboard) Leaving() bool {
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	return bb.leaving
+}
+
+// Hidden reports that the billboard is docked: off screen.
+func (bb *Billboard) Hidden() bool { return bb.hidden.Load() }
+
+// hide takes the window off the screen.
+func (bb *Billboard) hide() {
+	bb.hidden.Store(true)
+	w32.ShowWindow(bb.hwnd, swHide)
+}
+
+// show puts the window back on top without activating it.
+func (bb *Billboard) show() {
+	procSetWindowPos.Call(bb.hwnd, ^uintptr(0), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
+	bb.hidden.Store(false)
+	bb.invalidate()
+}
+
+// expirePartial drops a half-typed line older than partialTTL. It runs on the
+// UI thread.
+func (bb *Billboard) expirePartial(now time.Time) {
+	if bb.linebuf != "" && partialExpired(bb.lastChar, now, time.Duration(bb.partialTTL.Load())) {
+		Logf("helper: dropping a half-typed line of %d characters", len(bb.linebuf))
+		bb.linebuf = ""
+		bb.setPartial("")
+	}
+}
+
+// SetPresence has the billboard report the keys and clicks it receives. Call it
+// before serving.
+func (bb *Billboard) SetPresence(p *Presence) { bb.presence = p }
+
+func (bb *Billboard) setCaption(s string) {
+	bb.mu.Lock()
+	bb.caption = s
+	bb.mu.Unlock()
+	bb.invalidate()
+}
+
 // Close destroys the window and stops the pump.
 func (bb *Billboard) Close() error {
 	if bb.hwnd != 0 {
@@ -502,11 +607,15 @@ func (bb *Billboard) run(errc chan<- error) {
 	// Ignore the error: a non-zero atom or "class already exists" are both fine.
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
+	exStyle, style := uintptr(wsExTopmost|wsExToolWindow), uintptr(wsPopup|wsVisible)
+	if bb.passive {
+		exStyle, style = exStyle|wsExNoActivate, wsPopup
+	}
 	hwnd, _, callErr := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWindow,
+		exStyle,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16ptr(bb.title))),
-		wsPopup|wsVisible,
+		style,
 		uintptr(int32(bb.x)), uintptr(int32(bb.y)),
 		uintptr(int32(bb.w)), uintptr(int32(bb.h)),
 		0, 0, hinst, 0,
@@ -517,8 +626,12 @@ func (bb *Billboard) run(errc chan<- error) {
 	}
 	bb.hwnd = hwnd
 	bbStore(hwnd, bb)
-	procShowWindow.Call(hwnd, swShow)
-	procSetFocus.Call(hwnd)
+	if bb.passive {
+		bb.show()
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+		procSetFocus.Call(hwnd)
+	}
 	procSetTimer.Call(hwnd, repaintTimerID, repaintEvery, 0)
 	errc <- nil
 
@@ -591,6 +704,12 @@ func (bb *Billboard) paint(hwnd uintptr) {
 	}
 	bb.paintLog(target)
 	bb.paintButtons(target)
+	if caption := bb.caption; caption != "" { // bb.mu is still held
+		r := rectStruct{0, h - tabLabelHeight, w, h}
+		procSetBkMode.Call(target, 1) // TRANSPARENT
+		procSetTextColor.Call(target, 0x00202020)
+		procDrawTextW.Call(target, uintptr(unsafe.Pointer(utf16ptr(caption))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	}
 	bb.mu.Unlock()
 
 	if target == memdc && memdc != 0 {
@@ -645,6 +764,11 @@ func (bb *Billboard) paintByHand(hdc uintptr) {
 }
 
 func (bb *Billboard) onChar(ch uintptr) {
+	now := time.Now()
+	bb.lastInput.Store(now.UnixNano())
+	bb.presence.Heard()
+	bb.expirePartial(now)
+	bb.lastChar = now
 	r := rune(ch)
 	if r == '\r' || r == '\n' {
 		if bb.linebuf != "" {
@@ -728,6 +852,7 @@ func billboardWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		// picture of a big area while the helper's own screen is right; an identical
 		// repaint sends nothing, so it would never heal. A different one is sent again.
 		if bb := bbLookup(hwnd); bb != nil {
+			bb.expirePartial(time.Now())
 			bb.mu.Lock()
 			bb.flip = !bb.flip
 			if bb.code != nil {
@@ -740,14 +865,26 @@ func billboardWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		procSetWindowPos.Call(hwnd, ^uintptr(0), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		return 0
 	case wmChar:
-		if bb := bbLookup(hwnd); bb != nil {
+		if bb := bbLookup(hwnd); bb != nil && !bb.passive {
 			bb.onChar(wparam)
 			return 0
 		}
 	case wmLButtonUp:
 		if bb := bbLookup(hwnd); bb != nil {
+			bb.presence.Heard()
+			if bb.passive {
+				if bb.onClick != nil {
+					bb.onClick()
+				}
+				return 0
+			}
+			bb.lastInput.Store(time.Now().UnixNano())
 			bb.click(int32(int16(lparam&0xFFFF)), int32(int16((lparam>>16)&0xFFFF)))
 			return 0
+		}
+	case wmMouseActivate:
+		if bb := bbLookup(hwnd); bb != nil && bb.passive {
+			return maNoActivate
 		}
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
@@ -818,6 +955,12 @@ const (
 	wsVisible      = 0x10000000
 	wsExTopmost    = 0x00000008
 	wsExToolWindow = 0x00000080
+	wsExNoActivate = 0x08000000
+
+	swHide          = 0
+	swpShowWindow   = 0x0040
+	wmMouseActivate = 0x0021
+	maNoActivate    = 3
 
 	wmDestroy    = 0x0002
 	wmPaint      = 0x000F

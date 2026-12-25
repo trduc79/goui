@@ -4,8 +4,8 @@ Layers, bottom to top. Both sides must run the same build: formats are not
 backward compatible.
 
 ## 1. Physical
-- **helper -> host:** GVC optical code on the billboard (N=32, 12 px module,
-  480 px, about 100 bytes per code). Colour of the code is status: **black**
+- **helper -> host:** GVC optical code on the billboard (N=32, 6 px module,
+  216 px with its quiet zone; about 70 usable bytes per code). Colour of the code is status: **black**
   focused and idle, **red** no focus, **amber/yellow** a task that drives
   windows is running (app, Teams, plugin; `rdpbridge.DrivesWindows`). Shell,
   CLI and disk commands leave it black and may overlap, up to the helper's

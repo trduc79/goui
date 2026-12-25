@@ -265,6 +265,12 @@ func (h *hubServer) keepAliveTick(ctx context.Context) bool {
 	}
 	ping.Call = inputToken()
 	rep := h.run(&hubJob{req: ping, ctx: ctx, queued: now, keepAlive: true})
+	if strings.Contains(rep.Err, rdpbridge.ErrSessionInUse.Error()) {
+		// Someone is working there, and the VM sees their input.
+		h.ka.personActive(time.Now())
+		rdpbridge.Logf("hub: keep-alive skipped: the remote session is in use")
+		return false
+	}
 	h.ka.pinged(time.Now(), rep.Err)
 	if rep.Err != "" {
 		rdpbridge.Logf("hub: keep-alive ping failed: %s", rep.Err)

@@ -1,11 +1,9 @@
 # Operations
 
 ## Setup
-1. `goui remote keygen` once; put the key in `.env` as `GOUI_LINK_KEY`
-   (gitignored). Host commands do not read `.env` themselves:
-   `set -a && . ./.env && set +a` (bash) or set the env var in PowerShell.
-   Alternatively put `GOUI_LINK_KEY=<key>` in a `.env` file in the same folder as
-   `goui.exe`: goui loads it at start (only `GOUI_*` and `EDGEAI_*` names, and a
+1. Make the link key: `goui remote keygen` on one machine, `goui remote keyimport`
+   on the other (see "The link key" below). Other settings can go in a `.env`
+   file in the same folder as `goui.exe`: goui loads it at start (only `GOUI_*` and `EDGEAI_*` names, and a
    variable already set in the environment wins). `.env` is gitignored; never
    commit or print it.
    A long-lived process (the hub, an MCP server) also finds a variable set
@@ -20,6 +18,44 @@
    this once: start the helper with `-disk <path> -disk-update`, and every later
    build reaches it with `goui remote update` (below).
 
+## The link key
+Both sides need the same `GOUI_LINK_KEY`. Nobody has to see it:
+
+1. On one machine (normally inside the remote session): `goui remote keygen`. It
+   makes 32 random bytes, writes them to your Windows user environment
+   (`HKCU\Environment`, no admin), reads them back to check, and copies them to
+   the clipboard, marked to stay out of clipboard history and cloud sync.
+2. Copy nothing else. On the other machine: `goui remote keyimport`. It takes the
+   key from the redirected clipboard, stores and checks it the same way, and
+   clears the clipboard. Text that is not a key is refused and left alone.
+3. Compare the two fingerprints.
+
+If the clipboard is redirected in one direction only, run `keygen` on the side the
+clipboard can be copied from.
+
+**Rotating** is the same two steps again. Running processes keep the old key until
+they restart, so after `keyimport`, in this order:
+
+1. Remote session: click **Restart** on the helper's billboard (or stop it and run
+   `goui helper serve` again).
+2. This PC: `goui remote hub -stop` (the next command starts it again). Restart
+   `goui dashboard`, `radar serve` and `disk collect` if they run.
+3. `goui remote ping`.
+
+Do the helper restart in the session: once this PC has the new key,
+`goui remote restart` cannot reach a helper that still has the old one.
+
+Old copies do not win over the new key. Both commands remove a `GOUI_LINK_KEY`
+line from the `.env` next to `goui.exe` (every other line is kept), and record a
+hash of each replaced key under `HKCU\Software\goui`. goui passes over those
+values wherever it finds them, such as in a terminal opened before the rotation
+(an elevated goui does not: restart it from a new terminal). Other programs and
+older goui builds know nothing of that list, so open a new terminal for them. A
+`.env` elsewhere (say the repo root, for `build.ps1`) is not edited.
+
+Clipboard history on the receiving PC may still record what clipboard
+redirection delivers; clear it with Win+V if it is on.
+
 ## Settings (environment)
 Names are read as described in Setup (process environment, `.env` next to
 `goui.exe`, Windows user and machine environment). `.env.example` lists the
@@ -29,12 +65,12 @@ remote session) or both. A flag, where there is one, wins over the variable.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen`); must be equal on both sides |
+| `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen` / `keyimport`, see "The link key"); must be equal on both sides |
 | `GOUI_STRICT=1` | host | same as `-strict`: never press Enter unless the target was just verified |
 | `GOUI_CODE_RESISTANCE` | both | billboard code error correction `low` (default), `medium`, `high`; must match |
 | `GOUI_KEEP_ALIVE`, `GOUI_KEEP_ALIVE_FOR` | host | same as the hub's `-keep-alive` (e.g. `4m`; unset = off) and `-keep-alive-for` (default `8h`, `0` = no end); see "Keep-alive" below |
 | `GOUI_REMOTE_INPUT` | host | input mode of every remote command: `background` (default), `foreground` or `auto` (same as `-input`; the MCP remote tools follow it) |
-| `GOUI_DEBUG=1` | helper | same as `-debug` |
+| `GOUI_DEBUG=1` | helper | only the logging of `-debug`; it turns on no capability |
 | `GOUI_SESSION_TIMEOUT` | helper | same as `-session-timeout`, e.g. `45s` |
 | `GOUI_SHELL` | helper | same as `-shell` (`az`, `sql`, `ps`, `cmd`) |
 | `GOUI_SQL_<ALIAS>_SERVER`, `_DATABASE`, `_AUTH`, `_USER`, `_PASSWORD`, `_TRUST_CERT` | helper | one block per SQL alias for `-shell sql` ([shell.md](shell.md)) |
@@ -59,12 +95,13 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 ## Helper (`goui helper serve`)
 | Flag | Default | Meaning |
 |---|---|---|
-| `-debug` (env `GOUI_DEBUG=1`) | off | last 5 log lines in small text under the code |
+| `-debug` | off | turn on every optional capability ([shell.md](shell.md#-debug-everything-on)), show the last 5 log lines under the code and log plugin metrics. `GOUI_DEBUG=1` does only the logging |
 | `-dwell` | 150ms | least time per code of a burst |
 | `-task-timeout` | 2m | longest one task; the light is yellow meanwhile if the task drives windows |
 | `-max-parallel` | 2 | commands that may run at once when none drives windows (shells, az, sql, disk); one that drives windows (app, Teams, plugin) always runs alone |
 | `-session-timeout` (env `GOUI_SESSION_TIMEOUT`) | 30s | end a session after this idle time (0 = never) |
 | `-stop-key` | insert | press 5x quickly to stop the helper |
+| `-wake-keys` | F15,F16 | up to four of F13 to F24, registered as hotkeys and counted (see `goui remote wake-probe`); `off` for none |
 | `-plugin-allow plugin:cap` | none | turn on an opt-in plugin capability (`edge:clone`, `edge:eval`, `edge:screenshot`, `godisktalk:write`; see `goui plugins`); repeatable. `-edge-eval` and `-edge-clone` are the older spellings of the first two |
 | `-plugin-exe plugin=path` | search | a plugin's program path (older: `-edgeai`) |
 | `-plugin-profile plugin=profile` | none | default profile of a plugin; repeatable |
@@ -88,20 +125,86 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 | `-focus-idle` | 5s | do not retake focus while the mouse or keyboard was used in the VM less than this ago (0 = retake at once) |
 | `-fix lease` | off | allow the `fix.lease` recipe (break a blob lease listed in `GOUI_FIX_LEASE_ALLOW`; preview, then confirm token) |
 | `-radar <radar.json>` | off | run the Radar watch from this schedule file inside the helper (the host can only pause, resume or force a run; see plan-radar.md) |
-| `-module`, `-quiet` | defaults | must equal the host's |
+| `-module`, `-quiet` | 6, 2 | module size in px and quiet zone in modules (a 216 px code); give the host the same values |
 | `-code-resistance` | low (env `GOUI_CODE_RESISTANCE`) | billboard code error correction `low`, `medium` or `high`; must equal the host's |
-| `-x -y -corner -margin -w -h` | br, 16, 600x600 | billboard placement |
+| `-dock` | off | hide the billboard while no session is open and keep a small "goui helper" tab (below) |
+| `-dock-after`, `-dock-trial` | 8s, 10m | how long after a session, key or click the board docks; a helper never woken shows the board again after the trial and stays shown |
+| `-x -y -corner -margin -w -h` | br, 16, fitted (260x236 and the 44 px button bar) | billboard placement and size |
 
-The billboard has **Stop** and **Restart** buttons, and **Restart plugins** (a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
+### One helper per session
+
+A helper starts only when no other helper of the same or a newer build runs in
+its Windows session. Start a newer build and it stops the older one first: it
+closes the older helper's board, and ends the process if it has not exited
+after 5 seconds, so commands that helper was still running are cut off. Builds
+are ordered by commit time; a helper from before this rule counts as older.
+Stopping a helper that runs elevated needs the new one to be elevated too.
+
+To replace a newer helper with an older build, stop the newer one first (its
+**Stop** button).
+
+### Docking (`-dock`)
+
+With `-dock` the billboard leaves the screen while nothing needs it: when no
+session is open, or during a session once a task has run for 5 s with nothing
+typed or sent (the time the host has to read the command's ack). A small
+topmost tab stays in the corner of the work area; its code says where the board
+is, whether a person is using the session, and which `-wake-keys` wake it.
+
+- The host wakes the board before it knocks: the wake keys, posted with the
+  focus technique, then a posted click on the tab. With the session in front, or
+  for foreground input, it clicks the tab for real. Clicking the tab yourself
+  also brings the board back.
+- **During a task.** The helper brings the board back, without taking the
+  focus, before it sends a result, an ack or output; the host clicks it before
+  typing as usual. Before the host sends on an open session (stdin, the next
+  command, goodbye) it wakes a board whose tab says "docked in a session",
+  before the send's time limit starts. While a task that drives windows runs
+  the tab says "busy": the host waits, and the board only docks if it does not
+  have the focus. A held result waits while a person uses the session.
+- Before docking the code is red for 1.5 s; a key or a click cancels it.
+- The helper docks only after a host that can wake it has connected, so an
+  older host is never locked out. `-debug` does not turn docking on.
+- **In use.** While a person uses the session (`-focus-idle`, default 5 s; 0
+  turns this off) the tab says "in use": the host sends nothing and retries
+  until the command's time runs out, the keep-alive skips its ping, and a wake
+  is held. The helper reads only the session's last-input time (no hooks). It
+  cannot tell a person typing into or clicking the billboard or tab from the
+  host, and input injected by another program looks like a person.
+- Every dock and wake is logged.
+
+### A person in the session and window tasks
+
+With or without `-dock`, a task that drives windows (snapshot, act, teams,
+plugin, restart, probe-focus) is not started while a person is using the
+session; it starts once the session has been quiet for `-focus-idle` (0 turns
+this off). Shells, CLI, SQL and disk ops are not delayed.
+
+- The host does not get a message while a task is held: the helper logs it, and
+  with `-dock` the tab says "in use".
+- The hold ends at the task timeout, or 30 s before the host's own `-timeout`,
+  whichever is first (1 minute for the disk queue). Then the task fails with
+  "the remote session is in use; the task was not started" and never runs
+  later. Cancelling on the host does not reach a held task unless the session
+  is closed, so it may still start within that time.
+- With one worker, commands queued behind a held task wait too.
+- If a person starts working during a task, it stops before the next real
+  keystroke, chord or click and says how much was typed. Plugin programs,
+  posted and UI Automation actions (teams, background act) and restart cannot
+  be interrupted. It takes about 0.6 s to tell a person from goui's input.
+
+The billboard has **Stop** and **Restart** buttons, and **Plugins** (restart plugins: a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
 goodbye before exiting a session and sends results from a goroutine so it
 still hears goodbye while a result is unacked.
 
 ## Host (`goui remote <sub>`)
-Subcommands: keygen, ping, apps, snapshot, teams-snapshot, act, restart (the
+Subcommands: keygen, keyimport, ping, apps, snapshot, teams-snapshot, act, restart (the
 helper), teams (status, chats, open, read, scroll, search, clear-search,
 snapshot), `edge` and `plugin <name>` (plugins.md), `az`, `ps`, `cmd`, `ctx`,
 `adf`, `recipe`, `sql`, `job` (shell.md), `disk` (disk.md), `update`, `keepalive` (below), hub, paste,
-probe-input (dev: the decoy probes of plan-stealth-input.md).
+probe-input (dev: the decoy probes of plan-stealth-input.md), wake-probe (dev:
+posts the helper's wake keys with each technique and reads from the helper
+which arrived; `-front` brings the session forward for the run).
 Useful flags: `-direct` (skip the hub), `-stats` (default true), `-type-delay`,
 `-timeout 3m`, `-chat`, `-limit`, `-direction`, `-steps`, `-query`, `-tab`,
 `-app`, `-o`, `-max`, `-action -name -type -nth -value -foreground` (act: force real input),

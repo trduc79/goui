@@ -183,6 +183,9 @@ func helloWaitFor(helperIdle bool) time.Duration {
 // HostOptions are the input settings of one connection.
 type HostOptions struct {
 	Input InputMode
+	// SkipIfInUse fails the connect at once, instead of waiting, while a person
+	// is using the remote session (the keep-alive's ping).
+	SkipIfInUse bool
 	// Technique delivers background (posted) keys. Its zero value,
 	// InputTechniqueAuto, lets the connect pick one with probe lines (plan
 	// 13.5); any other value is used as given, after one probe line that

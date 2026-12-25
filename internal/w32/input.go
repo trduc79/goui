@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -186,6 +187,7 @@ func sendInput(b []byte) error {
 
 func sendInputs(b []byte, size, count int) error {
 	r, _, err := procSendInput.Call(uintptr(count), uintptr(pointerOf(b)), uintptr(size))
+	injected()
 	if int(r) != count {
 		return fmt.Errorf("SendInput failed: %v", err)
 	}
@@ -202,6 +204,9 @@ func pointerOf(b []byte) uintptr {
 // MouseClick moves the real cursor to screen coordinates (x, y) and performs a
 // foreground mouse click using SendInput.
 func MouseClick(x, y int32, button string, double bool) error {
+	if err := interrupted(); err != nil {
+		return fmt.Errorf("%w; the click was not made", err)
+	}
 	if !SetCursorPos(x, y) {
 		return fmt.Errorf("SetCursorPos(%d, %d) failed", x, y)
 	}
@@ -269,6 +274,9 @@ func KeyEvent(vk uint16, extended, keyup bool) error {
 
 // SendChord presses modifiers and key in order, then releases them in reverse.
 func SendChord(c Chord) error {
+	if err := interrupted(); err != nil {
+		return fmt.Errorf("%w; the keys were not sent", err)
+	}
 	for _, m := range c.Modifiers {
 		ext := m == VK_LWIN || m == VK_RWIN
 		if err := KeyEvent(m, ext, false); err != nil {
@@ -294,6 +302,9 @@ func SendChord(c Chord) error {
 
 // SendKey sends a single named key press (not a chord).
 func SendKey(vk uint16, extended bool) error {
+	if err := interrupted(); err != nil {
+		return fmt.Errorf("%w; the key was not sent", err)
+	}
 	if err := KeyEvent(vk, extended, false); err != nil {
 		return err
 	}
@@ -331,7 +342,10 @@ func SendText(text string) error { return SendTextDelay(text, 8*time.Millisecond
 // pause is safer for a remote desktop client that can drop keys sent too fast;
 // a shorter one types faster.
 func SendTextDelay(text string, perChar time.Duration) error {
-	for _, r := range text {
+	for i, r := range []rune(text) {
+		if err := interrupted(); err != nil {
+			return fmt.Errorf("%w; %d of %d characters were typed", err, i, len([]rune(text)))
+		}
 		switch r {
 		case '\n':
 			if err := SendKey(VK_RETURN, false); err != nil {
@@ -477,3 +491,28 @@ func UTF16Ptr(s string) (*uint16, error) {
 
 // ErrNoWindow is returned when no window matches a query.
 var ErrNoWindow = errors.New("no matching window")
+
+var injectHook atomic.Pointer[func()]
+
+var interrupt atomic.Pointer[func() error]
+
+// SetInterrupt sets what is asked before each input step (a typed character, a
+// key chord, a click); an error stops the step and the rest. nil clears it.
+func SetInterrupt(f func() error) { interrupt.Store(&f) }
+
+func interrupted() error {
+	if f := interrupt.Load(); f != nil && *f != nil {
+		return (*f)()
+	}
+	return nil
+}
+
+// SetInjectHook sets what runs after each input goui injects (SendInput and
+// keybd_event), so a watcher can tell it from a person's.
+func SetInjectHook(f func()) { injectHook.Store(&f) }
+
+func injected() {
+	if f := injectHook.Load(); f != nil && *f != nil {
+		(*f)()
+	}
+}
