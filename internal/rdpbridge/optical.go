@@ -5,6 +5,7 @@ import (
 	"encoding/base32"
 	"fmt"
 	"image"
+	"sync/atomic"
 	"time"
 
 	"goui/internal/visualcode"
@@ -89,6 +90,7 @@ type hostOptical struct {
 	scr     ScreenReader
 	opt     OpticalOptions
 	lastSeq int // GVC render counter last returned; -1 = none yet
+	levels  resistanceMemory
 }
 
 func (h *hostOptical) Name() string { return "optical-host" }
@@ -105,7 +107,8 @@ func (h *hostOptical) ReadFrame(ctx context.Context) ([]byte, error) {
 	for {
 		t0 := time.Now()
 		if img, err := h.scr.Capture(); err == nil {
-			box, hdr, payload, derr := h.opt.Params.DecodeLocated(img)
+			i, box, hdr, payload, derr := visualcode.DecodeAny(img, h.levels.grids(h.opt.Params)...)
+			h.levels.worked(h.opt.Params, i)
 			Stats.Since("capture.read", t0)
 			if derr == nil {
 				if h.opt.OnTint != nil {
@@ -126,6 +129,37 @@ func (h *hostOptical) ReadFrame(ctx context.Context) ([]byte, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+	}
+}
+
+// resistanceMemory lets the host read a code whatever error-correction level
+// the helper draws it with: it tries all three, the one that last worked first.
+// The zero value starts with the configured level.
+type resistanceMemory struct {
+	last atomic.Int32 // the level that last worked, plus 1; 0 is none yet
+}
+
+// grids returns p at each resistance, in the order to try them.
+func (m *resistanceMemory) grids(p visualcode.Params) []visualcode.Params {
+	first := p.Resistance
+	if v := m.last.Load(); v != 0 {
+		first = visualcode.Resistance(v - 1)
+	}
+	p.Resistance = first
+	grids := []visualcode.Params{p}
+	for _, r := range []visualcode.Resistance{visualcode.ResistanceLow, visualcode.ResistanceMedium, visualcode.ResistanceHigh} {
+		if r != first {
+			p.Resistance = r
+			grids = append(grids, p)
+		}
+	}
+	return grids
+}
+
+// worked records that grid i of grids(p) read a code; i < 0 records nothing.
+func (m *resistanceMemory) worked(p visualcode.Params, i int) {
+	if i >= 0 {
+		m.last.Store(int32(m.grids(p)[i].Resistance) + 1)
 	}
 }
 

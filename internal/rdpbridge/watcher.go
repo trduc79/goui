@@ -23,6 +23,7 @@ type codeWatcher struct {
 	// the typer waits.
 	capture ScreenReader
 	params  visualcode.Params
+	levels  resistanceMemory
 
 	mu    sync.Mutex
 	code  image.Rectangle // where the billboard's code was last found, in session coordinates
@@ -110,7 +111,8 @@ func (w *codeWatcher) look() {
 	if err != nil {
 		return
 	}
-	box, hdr, payload, err := w.params.DecodeNear(img, w.box())
+	i, box, hdr, payload, err := visualcode.DecodeNearAny(img, w.box(), w.levels.grids(w.params)...)
+	w.levels.worked(w.params, i)
 	if err != nil {
 		return
 	}

@@ -12,7 +12,7 @@ import (
 const (
 	maxCandidates    = 24 // largest regions tried per image
 	minCandidateSide = 24 // pixels; smaller regions cannot be a code
-	locateStride     = 3  // grid step for region search; a code module is ~12px
+	locateStride     = 2  // grid step for region search; fine enough for a scaled-down small code
 )
 
 // codeCandidates returns the bounding boxes of the largest connected dark
@@ -81,7 +81,9 @@ func codeCandidates(img image.Image, thr int) []image.Rectangle {
 			min(b.Min.X+(maxX+1)*s, b.Max.X), min(b.Min.Y+(maxY+1)*s, b.Max.Y),
 		)
 		box = tightBox(img, box, thr)
-		if box.Dx() >= minCandidateSide && box.Dy() >= minCandidateSide {
+		// A code is square. Dropping the rest here keeps bars, lines of text
+		// and window edges from using up the candidate limit.
+		if box.Dx() >= minCandidateSide && box.Dy() >= minCandidateSide && squarish(box) {
 			boxes = append(boxes, box)
 		}
 	}
@@ -92,6 +94,12 @@ func codeCandidates(img image.Image, thr int) []image.Rectangle {
 		boxes = boxes[:maxCandidates]
 	}
 	return boxes
+}
+
+// squarish reports whether box's sides differ by at most a fifth.
+func squarish(box image.Rectangle) bool {
+	w, h := box.Dx(), box.Dy()
+	return 5*max(w-h, h-w) <= max(w, h)
 }
 
 // tightBox shrinks a coarse box to the exact extent of its dark pixels at full
@@ -131,19 +139,41 @@ func tightBox(img image.Image, box image.Rectangle, thr int) image.Rectangle {
 // and falls back to a full search when the code has moved. The returned box is
 // where the code was actually read.
 func (p Params) DecodeNear(img image.Image, hint image.Rectangle) (image.Rectangle, Header, []byte, error) {
-	if hint.Empty() || !p.valid() {
-		return p.DecodeLocated(img)
+	_, box, h, payload, err := DecodeNearAny(img, hint, p)
+	return box, h, payload, err
+}
+
+// DecodeNearAny is DecodeNear over several grids, as DecodeAny.
+func DecodeNearAny(img image.Image, hint image.Rectangle, grids ...Params) (int, image.Rectangle, Header, []byte, error) {
+	if i, box, h, payload, ok := decodeAt(img, hint, grids); ok {
+		return i, box, h, payload, nil
 	}
-	lo, hi, ok := lumaRangeIn(img, hint.Inset(-hint.Dx()/4))
-	if ok {
-		for _, thr := range []int{(lo + hi) / 2, lo + (hi-lo)/4, lo + 3*(hi-lo)/4} {
-			box := darkExtentIn(img, hint.Inset(-hint.Dx()/4), thr)
-			if h, payload, err := p.decodeBox(img, box, thr); err == nil {
-				return box, h, payload, nil
+	return DecodeAny(img, grids...)
+}
+
+// decodeAt reads a code at the spot hint only.
+func decodeAt(img image.Image, hint image.Rectangle, grids []Params) (int, image.Rectangle, Header, []byte, bool) {
+	// The margin must stay inside the quiet zone, or the text around the board
+	// is taken for part of the code: under one module of the smallest grid.
+	n := 0
+	for _, p := range grids {
+		if !p.valid() {
+			return -1, image.Rectangle{}, Header{}, nil, false
+		}
+		n = max(n, p.N)
+	}
+	if !hint.Empty() && n > 0 {
+		around := hint.Inset(-max(2, hint.Dx()*3/(4*n)))
+		if lo, hi, ok := lumaRangeIn(img, around); ok {
+			for _, thr := range []int{(lo + hi) / 2, lo + (hi-lo)/4, lo + 3*(hi-lo)/4} {
+				box := darkExtentIn(img, around, thr)
+				if i, h, payload, err := decodeGrids(img, box, thr, grids); err == nil {
+					return i, box, h, payload, true
+				}
 			}
 		}
 	}
-	return p.DecodeLocated(img)
+	return -1, image.Rectangle{}, Header{}, nil, false
 }
 
 // lumaRangeIn is lumaRange over the part of img inside r.
