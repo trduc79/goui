@@ -99,3 +99,26 @@ func restPoint(box, bounds image.Rectangle) image.Point {
 	p.Y = max(bounds.Min.Y, min(p.Y, bounds.Max.Y-1))
 	return p
 }
+
+// dockPlaces puts the tab in a corner (br, bl, tr or tl) of the work area and
+// the billboard beside it, along the same edge, so neither covers the other.
+func dockPlaces(work image.Rectangle, corner string, margin int, board, tab image.Point) (boardAt, tabAt image.Point) {
+	right, bottom := corner == "br" || corner == "tr", corner == "br" || corner == "bl"
+	edge := func(size image.Point, inset int) image.Point {
+		p := image.Pt(work.Min.X+margin+inset, work.Min.Y+margin)
+		if right {
+			p.X = work.Max.X - margin - inset - size.X
+		}
+		if bottom {
+			p.Y = work.Max.Y - margin - size.Y
+		}
+		return p
+	}
+	return edge(board, tab.X+buttonGap), edge(tab, 0)
+}
+
+// DockPlaces is dockPlaces for a board of w x h (with the button bar).
+func DockPlaces(work image.Rectangle, corner string, margin, w, h int) (boardAt, tabAt image.Point) {
+	tw, th := TabSize()
+	return dockPlaces(work, corner, margin, image.Pt(w, h), image.Pt(tw, th))
+}

@@ -81,10 +81,11 @@ func postWakeMessages(hwnd uintptr, msgs []wakeMessage, tech InputTechnique) err
 
 // sendWake posts the wake sequence to the session's input window, behind the
 // same gates as other posted input (modifiers up; local input idle when the
-// session is in front), and only right after the helper's code was seen. It
+// session is in front), and only right after seen found the helper on screen
+// (its code, or a docked helper's tab). It
 // does not interleave with a line being typed. It returns the technique the
 // keys were really posted with.
-func (t *lineTyper) sendWake(ctx context.Context, keys []uint16, tech InputTechnique) (InputTechnique, error) {
+func (t *lineTyper) sendWake(ctx context.Context, keys []uint16, tech InputTechnique, seen func(context.Context) error) (InputTechnique, error) {
 	msgs, err := wakeMessages(keys)
 	if err != nil {
 		return tech, err
@@ -98,7 +99,7 @@ func (t *lineTyper) sendWake(ctx context.Context, keys []uint16, tech InputTechn
 	if err := d.beforePiece(ctx); err != nil {
 		return tech, err
 	}
-	if err := t.w.seenSince(ctx, time.Now(), wakeSeenWithin); err != nil {
+	if err := seen(ctx); err != nil {
 		return tech, err
 	}
 	if !validInputTarget(d.session, d.input) {
@@ -114,6 +115,12 @@ func (t *lineTyper) sendWake(ctx context.Context, keys []uint16, tech InputTechn
 		return used, ErrWakeTookFront
 	}
 	return used, err
+}
+
+// seeBoard is the wake gate of a connected session: the helper's code must be
+// on screen.
+func (t *lineTyper) seeBoard(ctx context.Context) error {
+	return t.w.seenSince(ctx, time.Now(), wakeSeenWithin)
 }
 
 // PostWakeKeys posts the wake sequence into the session of this connection

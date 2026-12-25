@@ -4,6 +4,7 @@ package rdpbridge
 
 import (
 	"context"
+	"errors"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -213,6 +214,13 @@ func (t *lineTyper) typeLine(ctx context.Context, d lineDelivery, line string) e
 		if err := waitWhilePaused(ctx); err != nil {
 			return err
 		}
+		// A person at work in the session: nothing is typed until they are done.
+		t.w.lookTab()
+		if t.w.personActive() {
+			if err := t.prepare(ctx); err != nil && !errors.Is(err, ErrHelperLeft) {
+				return err
+			}
+		}
 		pre := time.Now()
 		if err := d.bring(); err != nil {
 			return err
@@ -298,6 +306,11 @@ func (t *lineTyper) typeChunks(ctx context.Context, d lineDelivery, s string, en
 		}
 		if err := d.beforePiece(ctx); err != nil {
 			return false, err
+		}
+		if t.w.personActive() {
+			// They started working while the line was being typed: stop here. The
+			// line is typed again once the session is quiet (prepare).
+			return false, ErrSessionInUse
 		}
 		gateEnd := time.Now()
 		waited += gateEnd.Sub(g0)

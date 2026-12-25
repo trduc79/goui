@@ -62,7 +62,7 @@ func waitLocalQuiet(ctx context.Context, idle func() time.Duration, quiet, timeo
 // wrong with the link, so it sends the frame again instead of failing the
 // session.
 func refusedForNow(err error) bool {
-	for _, e := range []error{ErrBillboardNotVisible, ErrBillboardNotFocused, ErrBillboardBusy, ErrModifierHeld, ErrLocalInputActive} {
+	for _, e := range []error{ErrBillboardNotVisible, ErrBillboardNotFocused, ErrBillboardBusy, ErrModifierHeld, ErrLocalInputActive, ErrSessionInUse} {
 		if errors.Is(err, e) {
 			return true
 		}

@@ -223,6 +223,10 @@ func resolveDebug(in debugInput) debugPlan {
 	}
 
 	off("-disk-raw", "-debug keeps redaction")
+	// -dock gives the key holder nothing and hides the log -debug shows.
+	if !in.explicit["dock"] {
+		off("-dock", "a window behaviour, not a capability: give the flag")
+	}
 	return p
 }
 

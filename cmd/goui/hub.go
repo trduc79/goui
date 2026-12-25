@@ -605,6 +605,7 @@ func (h *hubServer) runJob(job *hubJob, aud *remoteAudit) hubReply {
 
 	rep := hubReply{QueuedMs: time.Since(job.queued).Milliseconds()}
 	for attempt := 0; attempt < 2; attempt++ {
+		opts.SkipIfInUse = job.keepAlive
 		sess, session, reused, cms, err := h.ensure(ctx, req, opts, module, quiet, resistance)
 		if err != nil {
 			h.abandonInput(req.Call)

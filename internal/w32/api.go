@@ -837,6 +837,7 @@ func activate(hwnd uintptr, withInput bool) bool {
 	// ALT tap makes Windows treat us as having received user input.
 	procKeybdEvent.Call(uintptr(VK_MENU), 0, 0, 0)
 	procKeybdEvent.Call(uintptr(VK_MENU), 0, 2, 0) // KEYEVENTF_KEYUP
+	injected()
 	procSetForegroundWindow.Call(root)
 	procBringWindowToTop.Call(root)
 	if IsForegroundWindow(root) {

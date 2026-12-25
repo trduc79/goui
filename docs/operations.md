@@ -127,7 +127,30 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 | `-radar <radar.json>` | off | run the Radar watch from this schedule file inside the helper (the host can only pause, resume or force a run; see plan-radar.md) |
 | `-module`, `-quiet` | 6, 2 | module size in px and quiet zone in modules (a 216 px code); give the host the same values |
 | `-code-resistance` | low (env `GOUI_CODE_RESISTANCE`) | billboard code error correction `low`, `medium` or `high`; must equal the host's |
+| `-dock` | off | hide the billboard while no session is open and keep a small "goui helper" tab (below) |
+| `-dock-after`, `-dock-trial` | 8s, 10m | how long after a session, key or click the board docks; a helper never woken shows the board again after the trial and stays shown |
 | `-x -y -corner -margin -w -h` | br, 16, fitted (260x236 and the 44 px button bar) | billboard placement and size |
+
+### Docking (`-dock`)
+
+With `-dock` the billboard leaves the screen when no session is open. A small
+topmost tab stays in the corner of the work area; its code says where the board
+is, whether a person is using the session, and which `-wake-keys` wake it.
+
+- The host wakes the board before it knocks: the wake keys, posted with the
+  focus technique, then a posted click on the tab. With the session in front, or
+  for foreground input, it clicks the tab for real. Clicking the tab yourself
+  also brings the board back.
+- Before docking the code is red for 1.5 s; a key or a click cancels it.
+- The helper docks only after a host that can wake it has connected, so an
+  older host is never locked out. `-debug` does not turn docking on.
+- **In use.** While a person uses the session (`-focus-idle`, default 5 s; 0
+  turns this off) the tab says "in use": the host sends nothing and retries
+  until the command's time runs out, the keep-alive skips its ping, and a wake
+  is held. The helper reads only the session's last-input time (no hooks). It
+  cannot tell a person typing into or clicking the billboard or tab from the
+  host, and input injected by another program looks like a person.
+- Every dock and wake is logged.
 
 The billboard has **Stop** and **Restart** buttons, and **Plugins** (restart plugins: a row to pick one plugin or all; see plugins.md) when a plugin has a hub that can be stopped. The helper acks the
 goodbye before exiting a session and sends results from a goroutine so it

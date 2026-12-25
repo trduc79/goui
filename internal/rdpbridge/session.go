@@ -472,31 +472,40 @@ func (h *helperState) handle(ctx context.Context, e Exec) (packed []byte) {
 // HelperHandshake sends the opening Hello (assigning a random Token if info has
 // none) and waits for the host's matching HelloAck. It returns the session id.
 func HelperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (sid string, err error) {
+	ack, err := helperHandshake(ctx, pipe, info)
+	return ack.Token, err
+}
+
+// helloAckCanWake is set in HelloAck.Nonce by a host that can wake a docked
+// helper. An older host sends 0, and the helper then stays shown.
+const helloAckCanWake uint32 = 1
+
+func helperHandshake(ctx context.Context, pipe *MessagePipe, info Hello) (ack HelloAck, err error) {
 	if info.Token == "" {
 		info.Token = randomToken()
 	}
 	if err := pipe.SendMessage(ctx, Pack(info.Encode())); err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
 	raw, err := pipe.ReceiveMessage(ctx)
 	if err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
 	msg, err := Unpack(raw)
 	if err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
 	if op, _ := OpcodeOf(msg); op != OpHelloAck {
-		return "", errNotHelloAck
+		return HelloAck{}, errNotHelloAck
 	}
-	ack, err := DecodeHelloAck(msg)
+	got, err := DecodeHelloAck(msg)
 	if err != nil {
-		return "", err
+		return HelloAck{}, err
 	}
-	if ack.Token != info.Token {
-		return "", ErrTokenMismatch
+	if got.Token != info.Token {
+		return HelloAck{}, ErrTokenMismatch
 	}
-	return info.Token, nil
+	return got, nil
 }
 
 // resultSendLimit bounds how long the helper keeps trying to deliver one result.
@@ -661,6 +670,9 @@ type HostSession struct {
 	// wake posts wake keys into the session's window (PostWakeKeys); set by
 	// ConnectHost.
 	wake func(context.Context, []uint16, InputTechnique) (InputTechnique, error)
+	// prepare runs before anything is sent and before its send clock starts
+	// (waiting while the remote session is in use); set by ConnectHost.
+	prepare func(context.Context) error
 
 	input     InputMode      // how the lines are typed: foreground or background, decided at connect
 	fallback  string         // the connect step at which auto fell back to the foreground, if it did
@@ -739,7 +751,7 @@ func HostConnect(ctx context.Context, pipe *MessagePipe, allow func(Hello) bool)
 	if allow != nil && !allow(hello) {
 		return nil, ErrRejected
 	}
-	if err := pipe.SendMessage(ctx, Pack(HelloAck{Token: hello.Token}.Encode())); err != nil {
+	if err := pipe.SendMessage(ctx, Pack(HelloAck{Token: hello.Token, Nonce: helloAckCanWake}.Encode())); err != nil {
 		return nil, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
@@ -784,14 +796,21 @@ func (s *HostSession) Close() error {
 	}
 	// The timeout covers typing the goodbye, not only its acknowledgement. On a
 	// link closed by an abandoned command this fails at once and the helper
-	// leaves the session on its idle timeout or at the next knock.
-	bctx, bcancel := context.WithTimeout(context.Background(), 8*time.Second)
-	if err := s.pipe.SendMessage(bctx, Pack([]byte{OpBye})); err != nil {
+	// leaves the session on its idle timeout or at the next knock. No goodbye is
+	// typed into a session in use, or to a helper that already left it.
+	pctx, pcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := s.ready(pctx)
+	pcancel()
+	if err == nil {
+		bctx, bcancel := context.WithTimeout(context.Background(), 8*time.Second)
+		err = s.pipe.SendMessage(bctx, Pack([]byte{OpBye}))
+		bcancel()
+	}
+	if err != nil {
 		Logf("host: goodbye not acknowledged (%v)", err)
 	} else {
 		Logf("host: goodbye sent")
 	}
-	bcancel()
 	s.cancel()
 	s.mu.Lock()
 	hooks := s.onClose
@@ -820,9 +839,31 @@ func (s *HostSession) OnClose(f func()) {
 	s.onClose = append(s.onClose, f)
 }
 
+// ready runs prepare, when there is one.
+func (s *HostSession) ready(ctx context.Context) error {
+	if s.prepare == nil {
+		return nil
+	}
+	return s.prepare(ctx)
+}
+
+// readyToRun is ready for a command: a helper that has left the session is a
+// delivery that did not happen, so the caller may reconnect and send it.
+func (s *HostSession) readyToRun(ctx context.Context) error {
+	err := s.ready(ctx)
+	if errors.Is(err, ErrHelperLeft) {
+		return &NotSentError{Err: err}
+	}
+	return err
+}
+
 // Call sends one command and waits for its correlated Result.
 func (s *HostSession) Call(ctx context.Context, op uint8, arg string) (Result, error) {
 	if err := waitWhilePaused(ctx); err != nil {
+		return Result{}, err
+	}
+	// Waiting for a person to finish comes before the send clock starts.
+	if err := s.readyToRun(ctx); err != nil {
 		return Result{}, err
 	}
 	id := atomic.AddUint32(&s.nextID, 1)
@@ -875,11 +916,17 @@ func (s *HostSession) CallWithInput(ctx context.Context, op uint8, arg string, i
 // SendInput delivers stdin data to a running stream command on the helper,
 // addressed by the exec id from CallWithInputStream's onStart.
 func (s *HostSession) SendInput(ctx context.Context, id uint32, data string) error {
+	if err := s.ready(ctx); err != nil {
+		return err
+	}
 	return s.pipe.SendMessage(ctx, Pack(Input{ID: id, Data: data}.Encode()))
 }
 
 // SendInputEOF closes a running stream command's stdin.
 func (s *HostSession) SendInputEOF(ctx context.Context, id uint32) error {
+	if err := s.ready(ctx); err != nil {
+		return err
+	}
 	return s.pipe.SendMessage(ctx, Pack(Input{ID: id, EOF: true}.Encode()))
 }
 
@@ -889,6 +936,10 @@ func (s *HostSession) SendInputEOF(ctx context.Context, id uint32) error {
 // stdin is left open for those calls (the caller must send EOF).
 func (s *HostSession) CallWithInputStream(ctx context.Context, op uint8, arg string, input <-chan string, onStart func(uint32)) (Result, error) {
 	if err := waitWhilePaused(ctx); err != nil {
+		return Result{}, err
+	}
+	// Waiting for a person to finish comes before the send clock starts.
+	if err := s.readyToRun(ctx); err != nil {
 		return Result{}, err
 	}
 	id := atomic.AddUint32(&s.nextID, 1)

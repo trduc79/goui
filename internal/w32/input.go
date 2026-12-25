@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -186,6 +187,7 @@ func sendInput(b []byte) error {
 
 func sendInputs(b []byte, size, count int) error {
 	r, _, err := procSendInput.Call(uintptr(count), uintptr(pointerOf(b)), uintptr(size))
+	injected()
 	if int(r) != count {
 		return fmt.Errorf("SendInput failed: %v", err)
 	}
@@ -477,3 +479,15 @@ func UTF16Ptr(s string) (*uint16, error) {
 
 // ErrNoWindow is returned when no window matches a query.
 var ErrNoWindow = errors.New("no matching window")
+
+var injectHook atomic.Pointer[func()]
+
+// SetInjectHook sets what runs after each input goui injects (SendInput and
+// keybd_event), so a watcher can tell it from a person's.
+func SetInjectHook(f func()) { injectHook.Store(&f) }
+
+func injected() {
+	if f := injectHook.Load(); f != nil && *f != nil {
+		(*f)()
+	}
+}

@@ -36,6 +36,48 @@ type codeWatcher struct {
 	idle   bool
 	echoes bool
 	echo   string
+	// The docking helper's tab, when one has been seen: whether it last said a
+	// person is using the session, and when it was last read.
+	tabSeen bool
+	inUse   bool
+	tabAt   time.Time
+}
+
+// tabEvery is how often the watch reads the tab while a line is typed.
+const tabEvery = 500 * time.Millisecond
+
+func (w *codeWatcher) setTab(s TabStatus) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tabSeen, w.inUse, w.tabAt = true, s.InUse, time.Now()
+}
+
+func (w *codeWatcher) hasTab() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tabSeen
+}
+
+// personActive reports that the tab last said a person is using the session.
+func (w *codeWatcher) personActive() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.inUse
+}
+
+// lookTab rereads a known tab when its last reading is old.
+func (w *codeWatcher) lookTab() {
+	w.mu.Lock()
+	due := w.tabSeen && time.Since(w.tabAt) >= tabEvery
+	w.mu.Unlock()
+	if !due || w.capture == nil {
+		return
+	}
+	if img, err := w.capture.Capture(); err == nil {
+		if s, _, ok := findTab(img); ok {
+			w.setTab(s)
+		}
+	}
 }
 
 // idlePayload is what the helper shows while it waits for a host knock. The
@@ -182,6 +224,7 @@ func (w *codeWatcher) watch(ctx context.Context) (stop func()) {
 		defer close(done)
 		for wctx.Err() == nil {
 			w.look()
+			w.lookTab()
 			select {
 			case <-wctx.Done():
 			case <-time.After(10 * time.Millisecond):

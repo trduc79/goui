@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"os"
 	goexec "os/exec"
 	"os/signal"
@@ -461,6 +462,11 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&focusEvery, "focus-interval", 5*time.Second, "with -keep-focus, how often the billboard checks it still has focus and takes it back")
 	var wakeSpec string
 	fs.StringVar(&wakeSpec, "wake-keys", rdpbridge.DefaultWakeKeys, "keys F13 to F24 (up to four, comma separated, in order) the helper registers as hotkeys so the host can reach it without the focus; off = none")
+	var dock bool
+	dockCfg := rdpbridge.DefaultDockConfig()
+	fs.BoolVar(&dock, "dock", false, "while no session is open, hide the billboard and keep a small \"goui helper\" tab: the host wakes it with the -wake-keys or a click on the tab")
+	fs.DurationVar(&dockCfg.Quiet, "dock-after", dockCfg.Quiet, "with -dock, how long after a session, a key or a click the billboard docks")
+	fs.DurationVar(&dockCfg.Trial, "dock-trial", dockCfg.Trial, "with -dock, a helper that was never woken shows the billboard again this long after docking, and stays shown")
 	var dwell time.Duration
 	fs.DurationVar(&dwell, "dwell", rdpbridge.HelperDwell, "least time each code of a burst stays on the billboard; the host must read it in this time (raise it if frames are missed, lower it to go faster)")
 	fs.Func("plugin-exe", "path of a plugin's program, as name=path (default: the plugin's environment variable, PATH, then its usual folders); repeatable", func(v string) error {
@@ -599,6 +605,20 @@ func cmdHelper(args []string) error {
 			return perr
 		}
 	}
+	var tabAt image.Point
+	if dock {
+		// Beside the tab, inside the work area: the tab must not sit on the
+		// taskbar, and neither window covers the other.
+		work := image.Rect(0, 0, int(w32.SystemMetric(w32.SM_CXSCREEN)), int(w32.SystemMetric(w32.SM_CYSCREEN)))
+		if wa, ok := w32.WorkArea(); ok {
+			work = image.Rect(int(wa.Left), int(wa.Top), int(wa.Right), int(wa.Bottom))
+		}
+		var boardAt image.Point
+		boardAt, tabAt = rdpbridge.DockPlaces(work, corner, margin, w, h+rdpbridge.ButtonBarHeight)
+		if !explicit["x"] && !explicit["y"] {
+			x, y = boardAt.X, boardAt.Y
+		}
+	}
 	rdpbridge.HelperDwell = dwell
 	if v, _, ok := envx.Lookup("GOUI_EDGEAI_PROFILE"); ok && pluginProfile["edge"] == "" {
 		if !plugin.ValidProfile(v) {
@@ -681,11 +701,34 @@ func cmdHelper(args []string) error {
 		}
 	})
 	setupPluginMenu(bb)
+	// Whether a person is using this session: the board and the wake keys say
+	// which input is the host's.
+	presence := rdpbridge.NewPresence(focusIdle, w32.IdleTime)
+	bb.SetPresence(presence)
+	w32.SetInjectHook(presence.Injected)
+	go presence.Run(ctx)
+	// The docker is made before the wake keys, which wake it.
+	var docker *rdpbridge.Docker
+	if dock {
+		if len(wakeKeys) == 0 {
+			rdpbridge.Logf("helper: -dock needs -wake-keys; the billboard stays shown")
+		} else {
+			docker, err = rdpbridge.StartDocker(ctx, bb, rdpbridge.DockOptions{
+				Tab: tabAt, Keys: wakeKeys, Config: dockCfg, Presence: presence,
+				Ready: func() bool { return helperWake.Status().Registered },
+				Busy:  func() bool { return exec != nil && exec.Busy() },
+			})
+			if err != nil {
+				return err
+			}
+			rdpbridge.Logf("helper: docking is on; it starts once a host that can wake the helper has connected")
+		}
+	}
 	// Esc five times in quick succession closes the helper at once.
 	// The helper runs inside the remote session, where the person's keys may
 	// arrive marked as injected, so it counts those too.
 	go emergencyStop(ctx, stopVK, true)
-	startWakeKeys(ctx, wakeKeys)
+	startWakeKeys(ctx, wakeKeys, presence.Heard, func() { docker.Wake("the wake keys") })
 	if keepFocus {
 		// The host types into the remote desktop, which only delivers keys to its
 		// focused window. Take focus now and retake it whenever it is lost.
@@ -794,6 +837,13 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if bb.Hidden() {
+				// Docked: the focus stays where it is. Red until it is shown and
+				// seen to have the focus again.
+				active = false
+				bb.SetFocused(false)
+				continue
+			}
 			if w32.IsForegroundWindow(hwnd) {
 				if !active {
 					rdpbridge.Logf("helper: billboard is active again (black code)")
@@ -806,6 +856,9 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 				rdpbridge.Logf("helper: billboard lost focus to %q, code is red until it is retaken", w32.WindowCaption(w32.RootWindow(w32.GetForegroundWindow())))
 				active = false
 				bb.SetFocused(false)
+			}
+			if bb.Leaving() {
+				continue // about to dock: retaking now would only move the focus
 			}
 			if bb.IsBusy() {
 				// A task is driving another window (typing, clicking). Taking focus

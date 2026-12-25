@@ -8,6 +8,7 @@ import (
 	"image"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -63,6 +64,22 @@ type Billboard struct {
 	logLines []string
 	logFont  uintptr // created on the UI thread at first paint
 
+	// The tab of a docking helper is a second Billboard that never activates
+	// (passive): it shows caption under its code and runs onClick when clicked.
+	passive bool
+	caption string
+	onClick func()
+	// Docking: leaving draws the code red while the focus is still held, hidden
+	// says the window is off screen, lastInput is the last typed character or
+	// click (unix nanoseconds), and partialTTL drops a half-typed line.
+	leaving    bool
+	hidden     atomic.Bool
+	lastInput  atomic.Int64
+	partialTTL atomic.Int64
+	lastChar   time.Time // UI thread only
+	dock       *Docker   // nil unless the helper docks
+	presence   *Presence // told of the host's keys and clicks
+
 	linebuf string // assembled on the UI thread only
 	lines   chan string
 	quit    chan struct{}
@@ -77,12 +94,19 @@ type Billboard struct {
 // dedicated UI thread with the window's message pump and returns once the window
 // exists.
 func NewBillboard(title string, x, y, w, h int) (*Billboard, error) {
-	bb := &Billboard{
-		title: title, x: x, y: y, w: w, h: h,
-		lines:     make(chan string, 64),
-		quit:      make(chan struct{}),
-		partialCh: make(chan struct{}, 1),
-	}
+	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h})
+}
+
+// newTabWindow creates the tab: topmost, never activated, with caption under
+// its code. onClick runs on the window's thread and must not block.
+func newTabWindow(title string, x, y, w, h int, caption string, onClick func()) (*Billboard, error) {
+	return startBillboard(&Billboard{title: title, x: x, y: y, w: w, h: h, passive: true, caption: caption, onClick: onClick})
+}
+
+func startBillboard(bb *Billboard) (*Billboard, error) {
+	bb.lines = make(chan string, 64)
+	bb.quit = make(chan struct{})
+	bb.partialCh = make(chan struct{}, 1)
 	errc := make(chan error, 1)
 	go bb.run(errc)
 	if err := <-errc; err != nil {
@@ -463,7 +487,7 @@ func (bb *Billboard) redrawLocked() {
 				// Dark module: dark amber while a task runs (B,G,R,A). Its luma is
 				// still well below white, so the decoder reads the code.
 				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 140, 190, 0xFF
-			} else if bb.unfocused && lum < 128 {
+			} else if (bb.unfocused || bb.leaving) && lum < 128 {
 				// Dark module: red while unfocused. Its luma stays well below the
 				// light modules, so the decoder still reads the code.
 				buf[i], buf[i+1], buf[i+2], buf[i+3] = 0, 0, 0xFF, 0xFF
@@ -497,6 +521,65 @@ func (bb *Billboard) ReadLine(ctx context.Context) (string, error) {
 	}
 }
 
+// setLeaving draws the code red while the helper is about to dock, so the host
+// types nothing, while the board keeps the focus.
+func (bb *Billboard) setLeaving(leaving bool) {
+	bb.mu.Lock()
+	changed := bb.leaving != leaving
+	bb.leaving = leaving
+	if changed && bb.code != nil {
+		bb.redrawLocked()
+	}
+	bb.mu.Unlock()
+	if changed {
+		bb.invalidate()
+	}
+}
+
+// Leaving reports that the helper is about to dock.
+func (bb *Billboard) Leaving() bool {
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	return bb.leaving
+}
+
+// Hidden reports that the billboard is docked: off screen.
+func (bb *Billboard) Hidden() bool { return bb.hidden.Load() }
+
+// hide takes the window off the screen.
+func (bb *Billboard) hide() {
+	bb.hidden.Store(true)
+	w32.ShowWindow(bb.hwnd, swHide)
+}
+
+// show puts the window back on top without activating it.
+func (bb *Billboard) show() {
+	procSetWindowPos.Call(bb.hwnd, ^uintptr(0), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
+	bb.hidden.Store(false)
+	bb.invalidate()
+}
+
+// expirePartial drops a half-typed line older than partialTTL. It runs on the
+// UI thread.
+func (bb *Billboard) expirePartial(now time.Time) {
+	if bb.linebuf != "" && partialExpired(bb.lastChar, now, time.Duration(bb.partialTTL.Load())) {
+		Logf("helper: dropping a half-typed line of %d characters", len(bb.linebuf))
+		bb.linebuf = ""
+		bb.setPartial("")
+	}
+}
+
+// SetPresence has the billboard report the keys and clicks it receives. Call it
+// before serving.
+func (bb *Billboard) SetPresence(p *Presence) { bb.presence = p }
+
+func (bb *Billboard) setCaption(s string) {
+	bb.mu.Lock()
+	bb.caption = s
+	bb.mu.Unlock()
+	bb.invalidate()
+}
+
 // Close destroys the window and stops the pump.
 func (bb *Billboard) Close() error {
 	if bb.hwnd != 0 {
@@ -524,11 +607,15 @@ func (bb *Billboard) run(errc chan<- error) {
 	// Ignore the error: a non-zero atom or "class already exists" are both fine.
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
+	exStyle, style := uintptr(wsExTopmost|wsExToolWindow), uintptr(wsPopup|wsVisible)
+	if bb.passive {
+		exStyle, style = exStyle|wsExNoActivate, wsPopup
+	}
 	hwnd, _, callErr := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWindow,
+		exStyle,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16ptr(bb.title))),
-		wsPopup|wsVisible,
+		style,
 		uintptr(int32(bb.x)), uintptr(int32(bb.y)),
 		uintptr(int32(bb.w)), uintptr(int32(bb.h)),
 		0, 0, hinst, 0,
@@ -539,8 +626,12 @@ func (bb *Billboard) run(errc chan<- error) {
 	}
 	bb.hwnd = hwnd
 	bbStore(hwnd, bb)
-	procShowWindow.Call(hwnd, swShow)
-	procSetFocus.Call(hwnd)
+	if bb.passive {
+		bb.show()
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+		procSetFocus.Call(hwnd)
+	}
 	procSetTimer.Call(hwnd, repaintTimerID, repaintEvery, 0)
 	errc <- nil
 
@@ -613,6 +704,15 @@ func (bb *Billboard) paint(hwnd uintptr) {
 	}
 	bb.paintLog(target)
 	bb.paintButtons(target)
+	bb.mu.Lock()
+	caption := bb.caption
+	bb.mu.Unlock()
+	if caption != "" {
+		r := rectStruct{0, h - tabLabelHeight, w, h}
+		procSetBkMode.Call(target, 1) // TRANSPARENT
+		procSetTextColor.Call(target, 0x00202020)
+		procDrawTextW.Call(target, uintptr(unsafe.Pointer(utf16ptr(caption))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	}
 	bb.mu.Unlock()
 
 	if target == memdc && memdc != 0 {
@@ -667,6 +767,11 @@ func (bb *Billboard) paintByHand(hdc uintptr) {
 }
 
 func (bb *Billboard) onChar(ch uintptr) {
+	now := time.Now()
+	bb.lastInput.Store(now.UnixNano())
+	bb.presence.Heard()
+	bb.expirePartial(now)
+	bb.lastChar = now
 	r := rune(ch)
 	if r == '\r' || r == '\n' {
 		if bb.linebuf != "" {
@@ -750,6 +855,7 @@ func billboardWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		// picture of a big area while the helper's own screen is right; an identical
 		// repaint sends nothing, so it would never heal. A different one is sent again.
 		if bb := bbLookup(hwnd); bb != nil {
+			bb.expirePartial(time.Now())
 			bb.mu.Lock()
 			bb.flip = !bb.flip
 			if bb.code != nil {
@@ -762,14 +868,26 @@ func billboardWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		procSetWindowPos.Call(hwnd, ^uintptr(0), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		return 0
 	case wmChar:
-		if bb := bbLookup(hwnd); bb != nil {
+		if bb := bbLookup(hwnd); bb != nil && !bb.passive {
 			bb.onChar(wparam)
 			return 0
 		}
 	case wmLButtonUp:
 		if bb := bbLookup(hwnd); bb != nil {
+			bb.presence.Heard()
+			if bb.passive {
+				if bb.onClick != nil {
+					bb.onClick()
+				}
+				return 0
+			}
+			bb.lastInput.Store(time.Now().UnixNano())
 			bb.click(int32(int16(lparam&0xFFFF)), int32(int16((lparam>>16)&0xFFFF)))
 			return 0
+		}
+	case wmMouseActivate:
+		if bb := bbLookup(hwnd); bb != nil && bb.passive {
+			return maNoActivate
 		}
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
@@ -840,6 +958,12 @@ const (
 	wsVisible      = 0x10000000
 	wsExTopmost    = 0x00000008
 	wsExToolWindow = 0x00000080
+	wsExNoActivate = 0x08000000
+
+	swHide          = 0
+	swpShowWindow   = 0x0040
+	wmMouseActivate = 0x0021
+	maNoActivate    = 3
 
 	wmDestroy    = 0x0002
 	wmPaint      = 0x000F

@@ -30,9 +30,10 @@ const (
 	wakeRegisterRetry = time.Second
 )
 
-// startWakeKeys registers the sequence in the background. A failure is logged
+// startWakeKeys registers the sequence in the background; heard, when set, runs
+// on every key and woken on each completed sequence. A failure is logged
 // and reported by wake-stats; the helper runs on without the sequence.
-func startWakeKeys(ctx context.Context, keys []uint16) {
+func startWakeKeys(ctx context.Context, keys []uint16, heard, woken func()) {
 	c := rdpbridge.NewWakeCounter(keys, rdpbridge.WakeWithin)
 	helperWake = c
 	if len(keys) == 0 {
@@ -46,10 +47,16 @@ func startWakeKeys(ctx context.Context, keys []uint16) {
 				c.SetRegistered(true, "")
 				rdpbridge.Logf("helper: wake keys %s registered", names)
 			}, func(vk uint16) {
+				if heard != nil {
+					heard()
+				}
 				done := c.Hit(vk, time.Now())
 				rdpbridge.Logf("helper: wake key %s", rdpbridge.WakeKeyName(vk))
 				if done {
 					rdpbridge.Logf("helper: wake sequence %s completed (%d so far)", names, c.Status().Sequences)
+					if woken != nil {
+						woken()
+					}
 				}
 			})
 			if err == nil || ctx.Err() != nil {
