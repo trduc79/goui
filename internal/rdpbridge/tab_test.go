@@ -18,7 +18,7 @@ func TestTabReadAndClicked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tw, th := TabSize()
+	tw, th := TabSize(false)
 	for _, scale := range []int{1, 2} {
 		screen := image.NewRGBA(image.Rect(0, 0, 600, 500))
 		draw.Draw(screen, screen.Bounds(), image.NewUniform(color.RGBA{20, 30, 40, 255}), image.Point{}, draw.Src)
@@ -35,9 +35,8 @@ func TestTabReadAndClicked(t *testing.T) {
 			t.Fatalf("scale %d: %+v ok=%v", scale, got, ok)
 		}
 		p := tabClickPoint(box)
-		codeArea := image.Rectangle{at, at.Add(image.Pt(tw*scale, tw*scale))}
-		if !p.In(window) || p.In(codeArea) {
-			t.Errorf("scale %d: click %v must be on the tab %v below its code %v", scale, p, window, codeArea)
+		if !p.In(window) || p.Y < box.Max.Y {
+			t.Errorf("scale %d: click %v must be on the tab %v under its code %v", scale, p, window, box)
 		}
 	}
 }
@@ -53,9 +52,9 @@ func TestParseTabRefusesOtherCodes(t *testing.T) {
 func TestDockPlacesDoNotOverlap(t *testing.T) {
 	work := image.Rect(0, 0, 1280, 680)
 	w, h := 260, 280
-	tw, th := TabSize()
+	tw, th := TabSize(true)
 	for _, corner := range []string{"br", "bl", "tr", "tl"} {
-		b, tab := DockPlaces(work, corner, 16, w, h)
+		b, tab := DockPlaces(work, corner, 16, w, h, true)
 		board := image.Rectangle{b, b.Add(image.Pt(w, h))}
 		small := image.Rectangle{tab, tab.Add(image.Pt(tw, th))}
 		if !board.In(work) || !small.In(work) || board.Overlaps(small) {

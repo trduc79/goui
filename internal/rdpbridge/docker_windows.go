@@ -26,6 +26,8 @@ type DockOptions struct {
 	Ready  func() bool // the wake keys are registered
 	// Presence says whether a person is using the session.
 	Presence *Presence
+	// Greet gives the tab a word under its code that keeps changing (-debug).
+	Greet bool
 	// Running says a task is running or its result is being sent. Whether one
 	// drives windows is the billboard's busy light.
 	Running func() bool
@@ -48,7 +50,7 @@ type Docker struct {
 // StartDocker shows the tab and docks bb when nothing needs it, until ctx ends.
 // Call it before ServeHelper.
 func StartDocker(ctx context.Context, bb *Billboard, opt DockOptions) (*Docker, error) {
-	w, h := TabSize()
+	w, h := TabSize(opt.Greet)
 	d := &Docker{bb: bb, opt: opt, events: make(chan func(*dockMachine), 16), done: ctx.Done()}
 	tab, err := newTabWindow("goui helper tab", opt.Tab.X, opt.Tab.Y, w, h, func() {
 		select {
@@ -205,8 +207,11 @@ func (d *Docker) run(ctx context.Context) {
 	}
 }
 
-// greet puts another greeting under the tab's code.
+// greet puts another greeting under the tab's code, on a tab that has one.
 func (d *Docker) greet() {
+	if !d.opt.Greet {
+		return
+	}
 	d.hello = nextHello(d.hello)
 	d.tab.setCaption(d.hello)
 }
