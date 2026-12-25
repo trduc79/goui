@@ -70,7 +70,7 @@ remote session) or both. A flag, where there is one, wins over the variable.
 | `GOUI_CODE_RESISTANCE` | both | billboard code error correction `low` (default), `medium`, `high`; must match |
 | `GOUI_KEEP_ALIVE`, `GOUI_KEEP_ALIVE_FOR` | host | same as the hub's `-keep-alive` (e.g. `4m`; unset = off) and `-keep-alive-for` (default `8h`, `0` = no end); see "Keep-alive" below |
 | `GOUI_REMOTE_INPUT` | host | input mode of every remote command: `background` (default), `foreground` or `auto` (same as `-input`; the MCP remote tools follow it) |
-| `GOUI_DEBUG=1` | helper | same as `-debug` |
+| `GOUI_DEBUG=1` | helper | only the logging of `-debug`; it turns on no capability |
 | `GOUI_SESSION_TIMEOUT` | helper | same as `-session-timeout`, e.g. `45s` |
 | `GOUI_SHELL` | helper | same as `-shell` (`az`, `sql`, `ps`, `cmd`) |
 | `GOUI_SQL_<ALIAS>_SERVER`, `_DATABASE`, `_AUTH`, `_USER`, `_PASSWORD`, `_TRUST_CERT` | helper | one block per SQL alias for `-shell sql` ([shell.md](shell.md)) |
@@ -95,7 +95,7 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 ## Helper (`goui helper serve`)
 | Flag | Default | Meaning |
 |---|---|---|
-| `-debug` (env `GOUI_DEBUG=1`) | off | last 5 log lines in small text under the code |
+| `-debug` | off | turn on every optional capability ([shell.md](shell.md#-debug-everything-on)), show the last 5 log lines under the code and log plugin metrics. `GOUI_DEBUG=1` does only the logging |
 | `-dwell` | 150ms | least time per code of a burst |
 | `-task-timeout` | 2m | longest one task; the light is yellow meanwhile if the task drives windows |
 | `-max-parallel` | 2 | commands that may run at once when none drives windows (shells, az, sql, disk); one that drives windows (app, Teams, plugin) always runs alone |
