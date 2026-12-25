@@ -68,6 +68,14 @@ func FindInputWindow(session uintptr) uintptr {
 // fails it connects again in the foreground, with a new connection ID: no
 // command exists yet, so the fallback costs time, never a second execution.
 func ConnectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte, p visualcode.Params, o HostOptions) (*HostSession, error) {
+	return retryWhileInUse(ctx, o.SkipIfInUse, sleepFor, func() (*HostSession, error) {
+		return connectHost(ctx, sessionHWND, inputHWND, key, p, o)
+	})
+}
+
+// connectHost is one round of ConnectHost: background, and for auto the
+// foreground after it.
+func connectHost(ctx context.Context, sessionHWND, inputHWND uintptr, key []byte, p visualcode.Params, o HostOptions) (*HostSession, error) {
 	if sessionHWND == 0 || inputHWND == 0 {
 		return nil, errors.New("rdpbridge: session and input window handles are required")
 	}
