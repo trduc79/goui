@@ -41,6 +41,7 @@ type Link struct {
 	ahead   map[uint32][]byte // frames received past a gap, kept until it fills; readLoop only
 
 	lastAck   uint32 // highest ack seen; atomic
+	sentSeq   uint32 // highest seq handed to the transport; atomic
 	ackNotify chan struct{}
 	inbox     chan []byte
 
@@ -425,6 +426,10 @@ func (l *Link) writeData(ctx context.Context, f Frame) (tried bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	// Noted before the write: the ack may arrive as soon as the frame is out.
+	if f.Seq > atomic.LoadUint32(&l.sentSeq) { // writeMu makes this the only writer
+		atomic.StoreUint32(&l.sentSeq, f.Seq)
+	}
 	Stats.Inc("link.tx.data", 1)
 	return true, l.t.WriteFrame(wctx, encodeFrame(f))
 }
@@ -438,6 +443,13 @@ func (l *Link) writeAck(ack uint32) error {
 }
 
 func (l *Link) observeAck(a uint32) {
+	// Acks carry no connection identity, and a new connection can still read one
+	// the previous connection left on screen. One for a frame never sent is such
+	// a leftover: taking it would leave the next frames untyped.
+	if a > atomic.LoadUint32(&l.sentSeq) {
+		Stats.Inc("link.rx.staleack", 1)
+		return
+	}
 	for {
 		old := atomic.LoadUint32(&l.lastAck)
 		if a <= old {
