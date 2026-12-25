@@ -597,22 +597,20 @@ func cmdHelper(args []string) error {
 	if h <= 0 {
 		h = autoH
 	}
+	// Windows go inside the work area, so none sits on the taskbar.
+	work := image.Rect(0, 0, int(w32.SystemMetric(w32.SM_CXSCREEN)), int(w32.SystemMetric(w32.SM_CYSCREEN)))
+	if wa, ok := w32.WorkArea(); ok {
+		work = image.Rect(int(wa.Left), int(wa.Top), int(wa.Right), int(wa.Bottom))
+	}
 	if !explicit["x"] && !explicit["y"] {
-		sw := int(w32.SystemMetric(w32.SM_CXSCREEN))
-		sh := int(w32.SystemMetric(w32.SM_CYSCREEN))
 		var perr error
-		if x, y, perr = cornerPosition(corner, sw, sh, w, h+rdpbridge.ButtonBarHeight, margin); perr != nil {
+		if x, y, perr = cornerPosition(corner, work, w, h+rdpbridge.ButtonBarHeight, margin); perr != nil {
 			return perr
 		}
 	}
 	var tabAt image.Point
 	if dock {
-		// Beside the tab, inside the work area: the tab must not sit on the
-		// taskbar, and neither window covers the other.
-		work := image.Rect(0, 0, int(w32.SystemMetric(w32.SM_CXSCREEN)), int(w32.SystemMetric(w32.SM_CYSCREEN)))
-		if wa, ok := w32.WorkArea(); ok {
-			work = image.Rect(int(wa.Left), int(wa.Top), int(wa.Right), int(wa.Bottom))
-		}
+		// Beside the tab: neither window covers the other.
 		var boardAt image.Point
 		boardAt, tabAt = rdpbridge.DockPlaces(work, corner, margin, w, h+rdpbridge.ButtonBarHeight)
 		if !explicit["x"] && !explicit["y"] {
@@ -893,13 +891,14 @@ func keepBillboardFocusedIdle(ctx context.Context, bb *rdpbridge.Billboard, ever
 }
 
 // cornerPosition returns the top-left corner of a w x h window placed in one
-// screen corner with margin pixels from the edges.
-func cornerPosition(corner string, sw, sh, w, h, margin int) (int, int, error) {
-	if w > sw-2*margin || h > sh-2*margin {
-		return 0, 0, fmt.Errorf("billboard %dx%d does not fit a %dx%d screen", w, h, sw, sh)
+// corner of the work area (the screen without the taskbar), with margin pixels
+// from its edges.
+func cornerPosition(corner string, work image.Rectangle, w, h, margin int) (int, int, error) {
+	if w > work.Dx()-2*margin || h > work.Dy()-2*margin {
+		return 0, 0, fmt.Errorf("billboard %dx%d does not fit a %dx%d work area", w, h, work.Dx(), work.Dy())
 	}
-	left, top := margin, margin
-	right, bottom := sw-w-margin, sh-h-margin
+	left, top := work.Min.X+margin, work.Min.Y+margin
+	right, bottom := work.Max.X-w-margin, work.Max.Y-h-margin
 	switch corner {
 	case "br":
 		return right, bottom, nil
