@@ -71,7 +71,9 @@ func TestJobExportRaw(t *testing.T) {
 }
 
 func TestHandlerExportStatusAndControl(t *testing.T) {
-	e := newE2E(t, OSFS{}, nil)
+	e := newE2E(t, OSFS{}, func(c *Config) {
+		c.RemoteState = func() string { return "locked" }
+	})
 	jobs := func(id int) (JobData, error) {
 		if id == 5 {
 			return JobData{Family: "sql", Verb: "sql rpt", Cols: []string{"id", "name", "hash"}, Rows: testRows(500)}, nil
@@ -113,7 +115,7 @@ func TestHandlerExportStatusAndControl(t *testing.T) {
 		t.Errorf("text export: %v %v", m, err)
 	}
 	m, err = call(shellreq.DiskReq{Op: shellreq.DiskStatus})
-	if err != nil || m["disk"] == nil || len(m["x"].([]any)) != 2 {
+	if err != nil || m["disk"] == nil || m["remote_state"] != "locked" || len(m["x"].([]any)) != 2 {
 		t.Errorf("status all: %v %v", m, err)
 	}
 	if _, err := call(shellreq.DiskReq{Op: shellreq.DiskResend, ID: 5, Chunks: "0"}); err != nil {

@@ -175,10 +175,48 @@ func (c *Client) Status() (Status, error) {
 	}
 	for _, s := range sessionWindows() {
 		if s.Host != "" {
-			st.Sessions = append(st.Sessions, s.Session)
+			st.Sessions = append(st.Sessions, describeSession(s.Session))
 		}
 	}
 	st.Prompt = c.activePrompt()
+	return st, nil
+}
+
+// ReadStatus describes mstsc without requiring the connection dialog to be
+// open. An ended or blocked session commonly leaves only its session window and
+// an owned dialog; callers must still be able to read that state before trying
+// the optical link.
+func ReadStatus(hwnd uintptr) (Status, error) {
+	if hwnd == 0 {
+		if h, err := findMainWindow(); err == nil {
+			hwnd = h
+		}
+	} else {
+		hwnd = w32.RootWindow(hwnd)
+	}
+	if hwnd != 0 && isMainDialog(hwnd) {
+		c := &Client{HWND: hwnd, UIA: uia.NewClient()}
+		defer c.Close()
+		return c.Status()
+	}
+	st := Status{Sessions: []Session{}}
+	for _, entry := range sessionWindows() {
+		if entry.Host == "" {
+			continue
+		}
+		session := describeSession(entry.Session)
+		if hwnd == 0 || uintptr(session.HWND) == hwnd {
+			st.Sessions = append(st.Sessions, session)
+		}
+	}
+	st.Prompt = activeRemotePrompt(hwnd)
+	if st.Prompt != nil {
+		st.HWND = st.Prompt.HWND
+		st.WindowTitle = st.Prompt.Title
+	}
+	if len(st.Sessions) == 0 && st.Prompt == nil {
+		return Status{}, errors.New("Remote Desktop Connection window or session not found")
+	}
 	return st, nil
 }
 
@@ -247,10 +285,24 @@ func VisibleSessions() []Session {
 	out := []Session{}
 	for _, s := range sessionWindows() {
 		if s.Host != "" && s.Visible {
-			out = append(out, s.Session)
+			out = append(out, describeSession(s.Session))
 		}
 	}
 	return out
+}
+
+// SessionBlocker returns the visible mstsc dialog that prevents a session from
+// accepting input. Reading its standard controls is enough; the remote pixels
+// are never captured.
+func SessionBlocker(session uintptr) *Prompt {
+	return activeRemotePrompt(session)
+}
+
+func describeSession(s Session) Session {
+	if s.Prompt = activeRemotePrompt(uintptr(s.HWND)); s.Prompt != nil {
+		s.State = s.Prompt.State
+	}
+	return s
 }
 
 // CloseVM closes existing mstsc session windows whose title starts with vm.
@@ -383,6 +435,28 @@ func (c *Client) activePrompt() *Prompt {
 	return nil
 }
 
+// activeRemotePrompt finds a visible mstsc dialog. session restricts the result
+// to a dialog owned by that session; zero accepts any non-main prompt.
+func activeRemotePrompt(session uintptr) *Prompt {
+	var found uintptr
+	w32.EnumTopLevel(func(h uintptr) bool {
+		if !isMSTSC(h) || w32.ClassName(h) != classDialog ||
+			!w32.IsWindowVisible(h) || isMainDialog(h) {
+			return true
+		}
+		owner := w32.RootWindow(w32.OwnerWindow(h))
+		if session != 0 && owner != 0 && owner != session {
+			return true
+		}
+		found = h
+		return false
+	})
+	if found == 0 {
+		return nil
+	}
+	return promptFromWindow(found)
+}
+
 // promptFromWindow reads the static text and buttons of a dialog so the
 // caller can show them to the user. It never clicks a button.
 func promptFromWindow(h uintptr) *Prompt {
@@ -406,7 +480,24 @@ func promptFromWindow(h uintptr) *Prompt {
 		}
 		return true
 	})
+	client := uia.NewClient()
+	if snap, err := client.Snapshot(h); err == nil {
+		for _, e := range snap.Elements {
+			switch e.Type {
+			case "text", "document":
+				if e.Name != "" {
+					statics = append(statics, e.Name)
+				}
+			case "button":
+				if e.Name != "" && len(e.Name) <= 40 {
+					p.Buttons = addUnique(p.Buttons, cleanText(e.Name))
+				}
+			}
+		}
+	}
+	client.Close()
 	p.Text = promptText(statics, 8)
+	p.State = promptState(p.Title, p.Text)
 	return p
 }
 

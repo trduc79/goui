@@ -126,6 +126,23 @@ func TestPromptText(t *testing.T) {
 	}
 }
 
+func TestPromptState(t *testing.T) {
+	cases := []struct {
+		title, text, want string
+	}{
+		{"Remote Desktop Connection", "Your Remote Desktop Services session has ended.", "expired"},
+		{"Remote Desktop Connection", "Your remote session was disconnected.", "expired"},
+		{"Remote Desktop Connection", "The remote computer is locked; unlock it to continue.", "locked"},
+		{"Credentials", "Enter your credentials.", "verification"},
+		{"Remote Desktop Connection", "The connection has been lost.", "disconnected"},
+	}
+	for _, c := range cases {
+		if got := promptState(c.title, c.text); got != c.want {
+			t.Errorf("promptState(%q, %q) = %q, want %q", c.title, c.text, got, c.want)
+		}
+	}
+}
+
 func TestAddUnique(t *testing.T) {
 	got := addUnique(nil, "Connect")
 	got = addUnique(got, "Connect")

@@ -142,6 +142,24 @@ func promptText(parts []string, maxParts int) string {
 	return strings.Join(out, " ")
 }
 
+func promptState(title, text string) string {
+	s := strings.ToLower(title + " " + text)
+	switch {
+	case strings.Contains(s, "session has ended"), strings.Contains(s, "session was disconnected"):
+		return "expired"
+	case strings.Contains(s, "locked"), strings.Contains(s, "unlock"):
+		return "locked"
+	case strings.Contains(s, "disconnected"), strings.Contains(s, "connection has been lost"),
+		strings.Contains(s, "remote desktop services session"):
+		return "disconnected"
+	case strings.Contains(s, "credentials"), strings.Contains(s, "password"),
+		strings.Contains(s, "authenticate"), strings.Contains(s, "identity"):
+		return "verification"
+	default:
+		return "blocked"
+	}
+}
+
 // addUnique appends s to list unless it is already present or empty.
 func addUnique(list []string, s string) []string {
 	if s == "" {

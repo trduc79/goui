@@ -21,9 +21,11 @@ import (
 	"unicode/utf8"
 
 	"goui/internal/disktalk"
+	"goui/internal/envx"
 	"goui/internal/rdpbridge"
 	"goui/internal/shellreq"
 	"goui/internal/shellx"
+	"goui/internal/w32"
 )
 
 // The bulk path (docs/disk.md, docs/plan-disktalk.md): results too big for the
@@ -148,7 +150,12 @@ func setupDisk(d diskFlags, key []byte, busy func() bool, queueExec func(context
 		Window: d.window.or(512 << 20), AckEvery: d.ackEvery, AckWait: d.ackWait, HostMinFree: d.hostMinFree.or(2 << 30),
 		JobMax: d.jobMax.or(2 << 30), SpoolMax: d.spoolMax.or(5 << 30), Keep: d.keep, GiveUp: d.giveUp, Raw: d.raw, Audit: audit,
 		Metrics: diskMetrics, Streams: d.streams, Update: d.update, Install: installUpload,
-		Queue: d.queue, QueueExec: queueExec,
+		Queue: d.queue, QueueExec: queueExec, RemoteHost: host, RemoteState: func() string {
+			if w32.WorkstationLocked() {
+				return "locked"
+			}
+			return "unlocked"
+		},
 	}
 	if d.yield && busy != nil {
 		cfg.Yield = busy
@@ -1085,12 +1092,88 @@ func readQueuedResponse(dir, ns string, keys disktalk.Keys, seq uint64, rid stri
 					return m.Data, nil
 				}
 			}
+
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("no answer after %v (the request may still run; its answer stays in %s)", wait, p)
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+type remoteHelperState struct {
+	Host  string `json:"remote_host"`
+	State string `json:"remote_state"`
+}
+
+// queuedRemoteStates asks every helper namespace for its workstation state over
+// the redirected drive. It needs -disk-queue and never reads remote pixels.
+func queuedRemoteStates(wait time.Duration) ([]remoteHelperState, error) {
+	dir, _, ok := envx.Lookup("GOUI_DISK_DIR")
+	dir = strings.TrimSpace(dir)
+	if !ok || dir == "" {
+		return nil, errors.New("GOUI_DISK_DIR is not set")
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	key, err := linkKey()
+	if err != nil {
+		return nil, err
+	}
+	keys := disktalk.NewKeys(key)
+	var states []remoteHelperState
+	for _, e := range ents {
+		ns := e.Name()
+		if !e.IsDir() || !isHex8(ns) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, ns, "in", disktalk.QueueHeadName)); err != nil {
+			continue
+		}
+		state, err := queuedRemoteStateFrom(dir, ns, keys, wait)
+		if err == nil {
+			states = append(states, state)
+		}
+	}
+	return states, nil
+}
+
+func queuedRemoteStateFrom(dir, ns string, keys disktalk.Keys, wait time.Duration) (remoteHelperState, error) {
+	seq, rid, err := disktalk.Enqueue(dir, ns, keys, rdpbridge.ExecDisk, `{"op":"status"}`, true)
+	if err != nil {
+		return remoteHelperState{}, err
+	}
+	out, err := readQueuedResponse(dir, ns, keys, seq, rid, wait)
+	if err != nil {
+		return remoteHelperState{}, err
+	}
+	var status remoteHelperState
+	if err := json.Unmarshal(out, &status); err != nil {
+		return remoteHelperState{}, err
+	}
+	switch status.State {
+	case "unlocked", "locked":
+		return status, nil
+	default:
+		return remoteHelperState{}, errors.New("the helper did not report its remote workstation state")
+	}
+}
+
+func queuedRemoteStateForSession(session string, wait time.Duration) (string, bool) {
+	states, err := queuedRemoteStates(wait)
+	if err != nil {
+		return "", false
+	}
+	session = strings.ToLower(session)
+	for _, st := range states {
+		host := strings.ToLower(strings.TrimSpace(st.Host))
+		if host != "" && strings.HasPrefix(session, host) {
+			return st.State, true
+		}
+	}
+	return "", false
 }
 
 // installUpload replaces the helper itself or a plugin executable with a

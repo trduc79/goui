@@ -108,6 +108,9 @@ type Config struct {
 	// QueueExec runs one queued request (op and argument, exactly as the screen
 	// link would send them) through the helper's executor. Nil: nothing runs.
 	QueueExec func(ctx context.Context, op uint8, arg string) ([]byte, error)
+	// RemoteState reports locked or unlocked from inside the remote helper.
+	RemoteState func() string
+	RemoteHost  string
 	// Install replaces a target (goui, plugin:<name>) with a verified upload and
 	// says what it did. Nil: installing is refused.
 	Install    func(target, path string) (string, error)

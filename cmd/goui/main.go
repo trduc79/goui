@@ -1196,6 +1196,7 @@ func cmdRemoteDesktop(e *automation.Engine, args []string) error {
 	var hwnd uint64
 	var computer, file, vm string
 	var confirm bool
+	var probeLock bool
 	sub := args[0]
 	rest := args[1:]
 	fs := newFlagSet("remotedesktop " + sub)
@@ -1204,18 +1205,14 @@ func cmdRemoteDesktop(e *automation.Engine, args []string) error {
 	fs.StringVar(&file, "file", "", "path to a downloaded .rdp file")
 	fs.StringVar(&vm, "vm", "", "VM name used to match and close existing Remote Desktop session titles")
 	fs.BoolVar(&confirm, "yes", false, "open the RDP file, check confirmation boxes, and click Connect")
+	fs.BoolVar(&probeLock, "probe-lock", false, "status: locally classify an ambiguous session with one posted right-click, compare only in memory, then post Escape")
 	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 
 	switch sub {
 	case "status":
-		c, err := remotedesktop.New(uintptr(hwnd))
-		if err != nil {
-			return err
-		}
-		defer c.Close()
-		v, err := c.Status()
+		v, err := remoteDesktopStatus(uintptr(hwnd), probeLock)
 		if err != nil {
 			return err
 		}
@@ -1283,6 +1280,40 @@ func cmdRemoteDesktop(e *automation.Engine, args []string) error {
 	default:
 		return fmt.Errorf("unknown remotedesktop subcommand %q", sub)
 	}
+}
+
+func remoteDesktopStatus(hwnd uintptr, probeLock bool) (remotedesktop.Status, error) {
+	st, err := remotedesktop.ReadStatus(hwnd)
+	if err != nil || len(st.Sessions) == 0 {
+		return st, err
+	}
+	states, _ := queuedRemoteStates(4 * time.Second)
+	for i := range st.Sessions {
+		if st.Sessions[i].State == "expired" {
+			continue
+		}
+		title := strings.ToLower(st.Sessions[i].Title)
+		for _, remote := range states {
+			host := strings.ToLower(strings.TrimSpace(remote.Host))
+			if host != "" && strings.HasPrefix(title, host) {
+				st.Sessions[i].State = remote.State
+			}
+		}
+		if st.Sessions[i].State == "" && len(states) == 1 && len(st.Sessions) == 1 {
+			st.Sessions[i].State = states[0].State
+		}
+		if st.Sessions[i].State == "" {
+			if state, ok := remotedesktop.ScreenState(uintptr(st.Sessions[i].HWND)); ok {
+				st.Sessions[i].State = state
+			}
+		}
+		if probeLock && st.Sessions[i].State != "expired" {
+			if state, ok := remotedesktop.ProbeScreenState(uintptr(st.Sessions[i].HWND)); ok {
+				st.Sessions[i].State = state
+			}
+		}
+	}
+	return st, nil
 }
 
 func cmdStorageExplorer(args []string) error {

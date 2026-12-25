@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"goui/internal/automation"
@@ -681,19 +683,32 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_remotedesktop_status",
-			Description: "Get the Remote Desktop Connection (mstsc.exe) state: the computer in the Computer box, whether Connect is enabled, open remote sessions and any credential or certificate dialog currently shown.",
-			InputSchema: schema(map[string]any{"hwnd": desc(pAnyID, "Optional Remote Desktop Connection window handle.")}),
+			Description: "Get the Remote Desktop Connection (mstsc.exe) state. It reports unlocked, locked (first from the helper over the redirected disk queue, then from a local screenshot classifier), or expired (from the mstsc session-ended dialog). Local captures are discarded in goui and are never returned.",
+			InputSchema: schema(map[string]any{
+				"hwnd":       desc(pAnyID, "Optional Remote Desktop Connection window handle."),
+				"probe_lock": map[string]any{"type": "boolean", "description": "For ambiguous screens, post one right-click, compare a local in-memory patch, and post Escape. The capture is never returned."},
+			}),
 			run: func(a args) (any, error) {
 				hwnd, _, err := hwndArg(a, "hwnd")
 				if err != nil {
 					return nil, err
 				}
-				c, err := remotedesktop.New(uintptr(hwnd))
+				argv := []string{"remotedesktop", "status"}
+				if hwnd != 0 {
+					argv = append(argv, "-hwnd", strconv.FormatUint(uint64(hwnd), 10))
+				}
+				if a.boolean("probe_lock") {
+					argv = append(argv, "-probe-lock")
+				}
+				out, err := runGoui(15, argv...)
 				if err != nil {
 					return nil, err
 				}
-				defer c.Close()
-				return c.Status()
+				var status any
+				if err := json.Unmarshal([]byte(out), &status); err != nil {
+					return nil, err
+				}
+				return status, nil
 			},
 		},
 		{

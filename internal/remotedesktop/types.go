@@ -10,10 +10,12 @@ package remotedesktop
 
 // Session is one open remote session window opened by mstsc.exe.
 type Session struct {
-	HWND    uint64 `json:"hwnd"`
-	Host    string `json:"host"`
-	Title   string `json:"title"`
-	Visible bool   `json:"visible"`
+	HWND    uint64  `json:"hwnd"`
+	Host    string  `json:"host"`
+	Title   string  `json:"title"`
+	Visible bool    `json:"visible"`
+	State   string  `json:"state,omitempty"`
+	Prompt  *Prompt `json:"prompt,omitempty"`
 }
 
 // Prompt is a credential, certificate or other dialog that needs the user's
@@ -23,6 +25,7 @@ type Prompt struct {
 	Title   string   `json:"title,omitempty"`
 	Class   string   `json:"class,omitempty"`
 	Process string   `json:"process,omitempty"`
+	State   string   `json:"state,omitempty"`
 	Text    string   `json:"text,omitempty"`
 	Buttons []string `json:"buttons,omitempty"`
 }

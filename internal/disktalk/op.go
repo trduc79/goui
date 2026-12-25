@@ -50,9 +50,11 @@ func (h *Helper) Do(ctx context.Context, req shellreq.DiskReq, jobs JobReader) (
 			}
 			return marshalJSON(struct {
 				Status
-				X  []Status `json:"x,omitempty"`
-				NS string   `json:"ns,omitempty"`
-			}{gen, list, h.cfg.Namespace})
+				X           []Status `json:"x,omitempty"`
+				NS          string   `json:"ns,omitempty"`
+				RemoteState string   `json:"remote_state,omitempty"`
+				RemoteHost  string   `json:"remote_host,omitempty"`
+			}{gen, list, h.cfg.Namespace, h.remoteState(), h.cfg.RemoteHost})
 		}
 		st, ok := h.Get(req.ID)
 		if !ok {
@@ -132,6 +134,13 @@ func (h *Helper) Do(ctx context.Context, req shellreq.DiskReq, jobs JobReader) (
 	}
 	st, _ := h.Get(req.ID)
 	return marshalJSON(st)
+}
+
+func (h *Helper) remoteState() string {
+	if h.cfg.RemoteState == nil {
+		return ""
+	}
+	return h.cfg.RemoteState()
 }
 
 func marshalJSON(v any) ([]byte, error) {

@@ -1306,12 +1306,41 @@ var findSession = findSessionWindow
 // desktop session.
 func findSessionWindow(hwnd uintptr) (uintptr, error) {
 	if hwnd != 0 {
+		if p := remotedesktop.SessionBlocker(hwnd); p != nil {
+			detail := p.Text
+			if detail == "" {
+				detail = p.Title
+			}
+			return 0, fmt.Errorf("remote session is %s: %s", p.State, detail)
+		}
+		if state, ok := queuedRemoteStateForSession(w32.WindowCaption(hwnd), 4*time.Second); ok && state == "locked" {
+			return 0, errors.New("remote session is locked; unlock the remote desktop screen before using goui")
+		}
+		if state, ok := remotedesktop.ScreenState(hwnd); ok && state == "locked" {
+			return 0, errors.New("remote session screen is locked; unlock it before using goui")
+		}
 		return hwnd, nil
 	}
 	// The session windows are found directly: the Remote Desktop Connection
 	// dialog does not have to be open.
 	if sessions := remotedesktop.VisibleSessions(); len(sessions) > 0 {
+		if p := sessions[0].Prompt; p != nil {
+			detail := p.Text
+			if detail == "" {
+				detail = p.Title
+			}
+			return 0, fmt.Errorf("remote session is %s: %s", p.State, detail)
+		}
+		if state, ok := queuedRemoteStateForSession(sessions[0].Title, 4*time.Second); ok && state == "locked" {
+			return 0, errors.New("remote session is locked; unlock the remote desktop screen before using goui")
+		}
+		if state, ok := remotedesktop.ScreenState(uintptr(sessions[0].HWND)); ok && state == "locked" {
+			return 0, errors.New("remote session screen is locked; unlock it before using goui")
+		}
 		return uintptr(sessions[0].HWND), nil
+	}
+	if st, err := remotedesktop.ReadStatus(0); err == nil && st.Prompt != nil {
+		return 0, fmt.Errorf("remote session is %s: %s", st.Prompt.State, st.Prompt.Text)
 	}
 	return 0, errors.New("no visible remote session found; open it and keep it on screen")
 }

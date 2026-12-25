@@ -21,6 +21,7 @@ import (
 
 	"goui/internal/envx"
 	"goui/internal/rdpbridge"
+	"goui/internal/remotedesktop"
 	"goui/internal/visualcode"
 	"goui/internal/w32"
 )
@@ -470,6 +471,13 @@ func locateSession(hwnd uintptr) (uintptr, uintptr, error) {
 	}
 	input := rdpbridge.FindInputWindow(session)
 	if input == 0 {
+		if p := remotedesktop.SessionBlocker(session); p != nil {
+			detail := p.Text
+			if detail == "" {
+				detail = p.Title
+			}
+			return 0, 0, fmt.Errorf("remote session is %s: %s", p.State, detail)
+		}
 		return 0, 0, errors.New("remote session input window not found; is the session open and not minimized?")
 	}
 	return session, input, nil
