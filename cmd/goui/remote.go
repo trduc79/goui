@@ -479,8 +479,9 @@ func cmdHelper(args []string) error {
 		return nil
 	})
 	fs.Func("edgeai", "path of edgeai.exe; same as -plugin-exe edge=<path>", func(v string) error { pluginExe["edge"] = v; return nil })
-	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", func(string) error { return allowPlugin("edge:eval") })
-	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", func(string) error { return allowPlugin("edge:clone") })
+	denied := map[string]bool{} // opt-ins refused on the command line, over -debug
+	fs.BoolFunc("edge-eval", "same as -plugin-allow edge:eval (JavaScript in Edge pages)", optInFlag("edge:eval", denied))
+	fs.BoolFunc("edge-clone", "same as -plugin-allow edge:clone (copy an Edge profile with edgeai)", optInFlag("edge:clone", denied))
 	var shellFamilies string
 	var shellCfg shellx.Config
 	fs.StringVar(&shellFamilies, "shell", os.Getenv("GOUI_SHELL"), "serve shell operations for the host: a comma-separated list of az (read-only Azure CLI and the adf recipes), sql (read-only SELECT on servers set as GOUI_SQL_<ALIAS>_*), ps (FREE POWERSHELL SCRIPTS, high risk); env GOUI_SHELL; default none (see docs/shell.md)")
@@ -519,11 +520,36 @@ func cmdHelper(args []string) error {
 	fs.DurationVar(&shellCfg.JobTimeout, "shell-job-timeout", 30*time.Minute, "a job running longer than this is stopped")
 	fs.DurationVar(&shellCfg.JobKeep, "shell-keep", 24*time.Hour, "how long finished jobs and their results are kept (total at most 500 MB)")
 	fs.StringVar(&shellCfg.Dir, "shell-dir", "", "folder for the shell context, audit log and temp scripts (default ~/goui/shell)")
-	fs.BoolVar(&debug, "debug", envBool("GOUI_DEBUG"), "env GOUI_DEBUG=1; show the last few log lines in small text under the code on the billboard, and log plugin metrics (what each plugin is, a line per call, totals every minute)")
+	fs.BoolVar(&debug, "debug", envBool("GOUI_DEBUG"), "TURN ON EVERY OPTIONAL CAPABILITY (all -shell families, adf write, -fix lease, plugin opt-ins, the disk path with update and queue; a flag or setting you give wins), show the last few log lines in small text under the code on the billboard, and log plugin metrics; env GOUI_DEBUG=1 turns on the logging only")
 	fs.IntVar(&w, "w", 600, "billboard width (must hold the whole code)")
 	fs.IntVar(&h, "h", 600, "billboard height (must hold the whole code)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
+	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	// Only the command-line flag turns everything on: a GOUI_DEBUG left in a
+	// .env must not open free PowerShell.
+	if explicit["debug"] && debug {
+		plan := resolveDebug(gatherDebugInput(debugInput{
+			explicit: explicit, denied: denied,
+			shell: shellFamilies, adfWrite: shellCfg.ADFWrite, adfRest: adfRest, fixLease: shellCfg.FixLease,
+			disk: diskCfg.path, diskUpdate: diskCfg.update, diskQueue: diskCfg.queue,
+			radar: radarJSON, rules: shellCfg.RulesPath, ssis: shellCfg.SSISOutputsPath,
+		}))
+		shellFamilies, shellCfg.ADFWrite, shellCfg.FixLease = plan.shell, plan.adfWrite, plan.fixLease
+		diskCfg.update, diskCfg.queue = plan.diskUpdate, plan.diskQueue
+		radarJSON, shellCfg.RulesPath = plan.radar, plan.rules
+		for _, spec := range plan.allow {
+			if err := allowPlugin(spec); err != nil {
+				rdpbridge.Logf("plugin: -debug could not turn on %s: %v", spec, err)
+			}
+		}
+		rdpbridge.Logf("%s", plan.warning())
+	}
+	for spec := range denied {
+		name, c, _ := strings.Cut(spec, ":")
+		delete(pluginAllow[name], c)
 	}
 	diskCfg.apply(&shellCfg)
 	stopVK, err := parseStopKey(stopKey)
@@ -543,8 +569,6 @@ func cmdHelper(args []string) error {
 		warnDefault("-shell-audit", shellCfg.Audit, errors.New("use full, hash or off"), "full")
 		shellCfg.Audit = "full"
 	}
-	explicit := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	if !explicit["x"] && !explicit["y"] {
 		sw := int(w32.SystemMetric(w32.SM_CXSCREEN))
 		sh := int(w32.SystemMetric(w32.SM_CYSCREEN))

@@ -382,6 +382,36 @@ were found. The helper tells the host it serves shell commands in its hello, so 
 host talking to a helper without `-shell` (or an older build) gets *"the helper
 does not serve shell commands: start it with -shell az"* before anything is typed.
 
+## `-debug`: everything on
+
+`goui helper serve -debug` turns on every optional capability of the helper, so
+whoever holds the link key can run any PowerShell and cmd.exe command in the
+session and, with the disk path, replace goui.exe. Use it only where that is
+acceptable. `GOUI_DEBUG=1` alone does **not** do this: it only turns the logging
+on, so a variable left in a `.env` cannot open free PowerShell.
+
+| Turned on | When |
+|---|---|
+| `-shell az,sql,ps,cmd` | `-shell` and `GOUI_SHELL` are unset; `sql` only with a `GOUI_SQL_<ALIAS>_SERVER` |
+| `-shell-adf-write` | `az` is on and `-shell-adf-rest` is not off |
+| `-fix lease` | `az` is on and `GOUI_FIX_LEASE_ALLOW` is set |
+| every plugin capability (`edge:eval`, `edge:clone`, `edge:screenshot`, `godisktalk:write`, and those of added manifests) | always |
+| `-disk-update`, `-disk-queue` | `-disk` or `GOUI_DISK` names the shared folder |
+| `-radar radar.json` | a `radar.json` is next to goui.exe and the shell is on |
+| `-radar-rules rules.json` | a valid `rules.json` is next to goui.exe and the shell is on |
+
+- A flag or setting you give wins: `-shell az`, `-shell-adf-write=false`,
+  `-disk-update=false`, `-disk-queue=false`, `-fix ""`, `-radar ""`,
+  `-edge-eval=false`, `-edge-clone=false`.
+- It never makes up a value. The shared folder, `-ssis-outputs` and the
+  allowlists (`GOUI_SQL_*`, `GOUI_BLOB_ALLOW`, `GOUI_DBX_*`,
+  `GOUI_FIX_LEASE_ALLOW`) stay as configured. `-disk-raw` is never turned on.
+- Unchanged: preview and confirm steps, the `ps` and `cmd` TTLs, redaction,
+  the audit log, the link key and the lease allowlist.
+- At start the helper logs one `WARNING: -debug ...` line saying what is on,
+  what stayed off and why. A restart (button, `goui remote restart`, update)
+  keeps the command line, so `-debug` stays.
+
 ## Limits and behavior to know about
 - A command that runs longer than the helper's `-task-timeout` (2 minutes by
   default) is stopped, with its whole process tree (a Windows Job Object kills
