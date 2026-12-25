@@ -51,16 +51,16 @@ $need    = -not $current -or (-not $shared -and $Version -ne $current)
 if ($need) {
   Write-Host 'Fetching Go release index from go.dev ...'
   $index = Invoke-RestMethod 'https://go.dev/dl/?mode=json&include=all'
-  $release = if ($Version -eq 'latest') {
+  $relInfo = if ($Version -eq 'latest') {
     $index | Where-Object stable | Select-Object -First 1
   } else {
     $index | Where-Object version -eq "go$Version" | Select-Object -First 1
   }
-  if (-not $release) { throw "Go version '$Version' not found on go.dev/dl" }
+  if (-not $relInfo) { throw "Go version '$Version' not found on go.dev/dl" }
 
-  $file = $release.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq $arch -and $_.kind -eq 'archive' } |
+  $file = $relInfo.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq $arch -and $_.kind -eq 'archive' } |
           Select-Object -First 1
-  if (-not $file) { throw "No windows/$arch archive for $($release.version)" }
+  if (-not $file) { throw "No windows/$arch archive for $($relInfo.version)" }
 
   New-Item -ItemType Directory -Force -Path $goHome | Out-Null
   $zip = Join-Path $goHome $file.filename
@@ -80,7 +80,8 @@ if ($need) {
 }
 
 # With the shared toolchain, this repo's .tools\go is a junction to ~\.go\go, so
-# it resolves from any drive. A repo that installed its own version keeps it.
+# it resolves from any drive. A Go installed here with -Version is replaced by
+# the junction on the next run without -Version.
 if ($shared) {
   New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
   $link = Join-Path $ToolsDir 'go'
@@ -103,4 +104,6 @@ $env:GOTOOLCHAIN = 'local'   # never auto-download another toolchain into the us
 $goBin = Join-Path $goRoot 'bin'
 if (($env:PATH -split ';') -notcontains $goBin) { $env:PATH = "$goBin;$env:PATH" }
 
-Write-Host "Using portable $(& $goExe version) from $goRoot" -ForegroundColor Green
+$shown = if ($goRoot.StartsWith($HOME, [StringComparison]::OrdinalIgnoreCase)) { '~' + $goRoot.Substring($HOME.Length) }
+         else { $goRoot -replace '^.*(?=\\\.tools\\)', '.' }
+Write-Host "Using portable $(& $goExe version) from $shown" -ForegroundColor Green
