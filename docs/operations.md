@@ -127,7 +127,7 @@ The test-only variables (`GOUI_*_LIVE`, `GOUI_ROUNDS`, `GOUI_TYPE_DELAY`,
 | `-radar <radar.json>` | off | run the Radar watch from this schedule file inside the helper (the host can only pause, resume or force a run; see plan-radar.md) |
 | `-module`, `-quiet` | 6, 2 | module size in px and quiet zone in modules (a 216 px code); give the host the same values |
 | `-code-resistance` | low (env `GOUI_CODE_RESISTANCE`) | billboard code error correction `low`, `medium` or `high`; must equal the host's |
-| `-dock` | off | hide the billboard while no session is open and keep a small "goui helper" tab (below) |
+| `-dock` | off | hide the billboard while no session is open and keep a small tab, a code with no text (below) |
 | `-dock-after`, `-dock-trial` | 8s, 10m | how long after a session, key or click the board docks; a helper never woken shows the board again after the trial and stays shown |
 | `-x -y -corner -margin -w -h` | br, 16, fitted (260x236 and the 44 px button bar) | billboard placement and size |
 

@@ -52,8 +52,8 @@ const tabInUseBit = 0x80
 // on a client scaled below 0.75), 120 px with its quiet zone, 12 bytes.
 var TabParams = visualcode.Params{N: 16, Module: 6, Quiet: 2, Resistance: visualcode.ResistanceLow}
 
-// tabLabelHeight is the strip under the tab's code that holds its name. The
-// host clicks there, so the pointer does not rest on the code.
+// tabLabelHeight is the blank strip under the tab's code. The host clicks there,
+// so the pointer does not rest on the code.
 const tabLabelHeight = 20
 
 // TabSize is the size of the tab window.
@@ -112,7 +112,7 @@ func findTab(img image.Image) (TabStatus, image.Rectangle, bool) {
 }
 
 // tabClickPoint is where the host clicks a tab, given its code's outline: the
-// middle of the name under it, scaled with the client.
+// middle of the strip under it, scaled with the client.
 func tabClickPoint(box image.Rectangle) image.Point {
 	outline := (TabParams.N) * TabParams.Module
 	below := TabParams.Quiet*TabParams.Module + tabLabelHeight/2

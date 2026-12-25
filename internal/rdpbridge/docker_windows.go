@@ -49,7 +49,7 @@ type Docker struct {
 func StartDocker(ctx context.Context, bb *Billboard, opt DockOptions) (*Docker, error) {
 	w, h := TabSize()
 	d := &Docker{bb: bb, opt: opt, events: make(chan func(*dockMachine), 16), done: ctx.Done()}
-	tab, err := newTabWindow("goui helper tab", opt.Tab.X, opt.Tab.Y, w, h, "goui helper", func() {
+	tab, err := newTabWindow("goui helper tab", opt.Tab.X, opt.Tab.Y, w, h, func() {
 		select {
 		case d.events <- d.wakeEvent("a click on the tab"):
 		default: // one is already on its way
@@ -197,7 +197,7 @@ func (d *Docker) run(ctx context.Context) {
 	}
 }
 
-// draw puts the state on the tab, in its code and in words.
+// draw puts the state on the tab, in its code.
 func (d *Docker) draw(state TabState, inUse bool) {
 	if state == d.drawn.State && inUse == d.drawn.InUse {
 		return
@@ -209,11 +209,6 @@ func (d *Docker) draw(state TabState, inUse bool) {
 		return
 	}
 	d.drawn = status
-	caption := "goui helper"
-	if inUse {
-		caption = "goui: in use"
-	}
-	d.tab.setCaption(caption)
 	_ = d.tab.Render(img)
 }
 
