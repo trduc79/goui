@@ -153,8 +153,11 @@ func TestKeepAliveTickSkipsWhilePersonWorks(t *testing.T) {
 	if located != 1 {
 		t.Fatalf("located the session %d times, want once (no connect)", located)
 	}
-	if _, ok, _ := h.ka.due(time.Now(), false); ok {
-		t.Fatal("a ping is still due right after the person was seen working")
+	if _, ok, _ := h.ka.due(time.Now(), false); !ok {
+		t.Fatal("the ping stopped being due while waiting for the person's input to become idle")
+	}
+	if s := h.ka.status(time.Now()); !strings.Contains(s, "waiting: the remote session is in front") {
+		t.Fatalf("status = %q, want it to say the person is active", s)
 	}
 }
 
@@ -204,19 +207,40 @@ func TestKeepAliveRequest(t *testing.T) {
 func TestKeepAliveFromFlags(t *testing.T) {
 	h := &hubServer{}
 	h.startKeepAliveFromFlags(time.Second, time.Hour)
-	if h.ka.enabled() {
-		t.Fatal("a 1s interval turned keep-alive on")
+	if h.keepEvery != 0 {
+		t.Fatal("a 1s interval configured automatic keep-alive")
 	}
 	h.startKeepAliveFromFlags(0, time.Hour)
-	if h.ka.enabled() {
-		t.Fatal("-keep-alive 0 turned it on")
+	if h.keepEvery != 0 {
+		t.Fatal("-keep-alive 0 configured it")
 	}
 	h.startKeepAliveFromFlags(5*time.Minute, time.Hour)
-	if !h.ka.enabled() {
-		t.Fatal("-keep-alive 5m did not turn it on")
+	if h.keepEvery != 5*time.Minute || h.keepFor != time.Hour || h.ka.enabled() {
+		t.Fatalf("automatic config = %v/%v, enabled=%v", h.keepEvery, h.keepFor, h.ka.enabled())
+	}
+	req := hubRequest{Hwnd: 7}
+	if !h.ka.autoStart(time.Now(), h.keepEvery, h.keepFor, req) || !h.ka.enabled() {
+		t.Fatal("successful helper connection did not start automatic keep-alive")
 	}
 	ping, _, _ := h.ka.due(time.Now().Add(5*time.Minute), false)
-	if ping.Module != defaultCodeModule || ping.Quiet != defaultCodeQuiet || ping.Input != "background" {
-		t.Fatalf("ping from the flags = %+v, want the default code and background input", ping)
+	if ping.Hwnd != 7 || ping.Input != "background" {
+		t.Fatalf("ping from the automatic config = %+v", ping)
+	}
+}
+
+func TestKeepAliveManualOffSuppressesAutomaticRestart(t *testing.T) {
+	t0 := time.Now()
+	var k keepAlive
+	req := hubRequest{Hwnd: 7}
+	if !k.autoStart(t0, 5*time.Minute, 0, req) {
+		t.Fatal("first helper connection did not start automatic keep-alive")
+	}
+	k.stop("turned off")
+	if k.autoStart(t0.Add(time.Minute), 5*time.Minute, 0, req) || k.enabled() {
+		t.Fatal("manual off was overridden by a later helper connection")
+	}
+	k.start(t0.Add(time.Minute), time.Minute, 0, req)
+	if !k.enabled() {
+		t.Fatal("manual on did not override the previous off")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -20,17 +19,17 @@ import (
 // goui is in use the session stays up; after a long quiet spell the VM
 // disconnects or signs out, and the helper has to be started again by hand.
 //
-// With keep-alive on, the hub pings the helper whenever goui has been quiet
-// for the interval. It is the ordinary ping: background input only (it never
-// brings the session forward, whatever -input says), safe typing (keys go out
-// only while the billboard is seen focused, so nothing is typed into another
-// window), recorded in the remote audit log like any command. It ends at the
-// end of its period, and it waits while this PC is locked (nothing can be
-// typed then) or while the person is using the session themselves (the VM
-// already sees their input).
+// Keep-alive starts automatically after the hub first reaches the helper. The
+// hub pings when the remote window has been inactive for the interval, or the
+// session is foreground and the whole PC has been idle for that long. It is
+// the ordinary ping: background input only (it never brings the session
+// forward, whatever -input says), safe typing (keys go out only while the
+// billboard is seen focused, so nothing is typed into another window),
+// recorded in the remote audit log like any command. It waits while this PC
+// is locked or while a person is actively using the foreground session.
 
 const (
-	defaultKeepAliveEvery = 4 * time.Minute
+	defaultKeepAliveEvery = 5 * time.Minute
 	defaultKeepAliveFor   = 8 * time.Hour
 	minKeepAliveEvery     = 30 * time.Second
 	maxKeepAliveEvery     = time.Hour
@@ -53,6 +52,9 @@ type keepAlive struct {
 	fails    int
 	waiting  string // why a due ping is held back (this PC is locked)
 	ended    string // why keep-alive went off by itself
+	// autoSuppressed is set by a manual off or an expired configured period.
+	// A later successful helper connection must not silently turn it back on.
+	autoSuppressed bool
 }
 
 // checkKeepAlive refuses an interval or period keep-alive cannot use. A period
@@ -102,13 +104,33 @@ func (k *keepAlive) start(now time.Time, every, period time.Duration, from hubRe
 		k.last = now
 	}
 	k.lastPing, k.lastErr, k.pings, k.fails, k.waiting, k.ended = time.Time{}, "", 0, 0, "", ""
+	k.autoSuppressed = false
+}
+
+// autoStart enables keep-alive after the first successful helper connection.
+// It is a no-op when disabled by configuration, already enabled, or explicitly
+// stopped by the user or an expired period.
+func (k *keepAlive) autoStart(now time.Time, every, period time.Duration, from hubRequest) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if every == 0 || k.every != 0 || k.autoSuppressed {
+		return false
+	}
+	k.every, k.tmpl = every, keepAliveTemplate(from)
+	k.until = time.Time{}
+	if period > 0 {
+		k.until = now.Add(period)
+	}
+	k.last = now
+	k.lastPing, k.lastErr, k.pings, k.fails, k.waiting, k.ended = time.Time{}, "", 0, 0, "", ""
+	return true
 }
 
 // stop turns keep-alive off; why, when set, is shown in its status.
 func (k *keepAlive) stop(why string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.every, k.waiting, k.ended = 0, "", why
+	k.every, k.waiting, k.ended, k.autoSuppressed = 0, "", why, true
 }
 
 func (k *keepAlive) enabled() bool { return k.interval() > 0 }
@@ -142,7 +164,7 @@ func (k *keepAlive) due(now time.Time, sessionOpen bool) (ping hubRequest, ok, e
 		return hubRequest{}, false, false
 	}
 	if !k.until.IsZero() && !now.Before(k.until) {
-		k.every, k.waiting, k.ended = 0, "", "its period ended at "+k.until.Format("15:04")
+		k.every, k.waiting, k.ended, k.autoSuppressed = 0, "", "its period ended at "+k.until.Format("15:04"), true
 		return hubRequest{}, false, true
 	}
 	if sessionOpen || now.Sub(k.last) < k.every {
@@ -161,12 +183,14 @@ func (k *keepAlive) hold(why string) bool {
 	return changed
 }
 
-// personActive records that the person is using the session themselves: the
-// VM sees their input, so the next ping is one interval away.
+// personActive records why the due ping is held. It deliberately does not
+// reset the timer: the next ticks observe global input idle time and ping as
+// soon as the full threshold has elapsed, rather than starting another full
+// threshold at the moment the check happened.
 func (k *keepAlive) personActive(now time.Time) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.last, k.waiting = now, ""
+	k.waiting = "the remote session is in front and this PC is in use"
 }
 
 // pinged records a ping that ended at now; errText is empty when the helper
@@ -192,7 +216,7 @@ func (k *keepAlive) status(now time.Time) string {
 		}
 		return "keep-alive off"
 	}
-	parts := []string{fmt.Sprintf("keep-alive on: a ping after %v without goui activity", k.every)}
+	parts := []string{fmt.Sprintf("keep-alive on: a ping after %v with no remote-window activity, or no whole-PC activity while the session is foreground", k.every)}
 	if k.until.IsZero() {
 		parts = append(parts, "no end")
 	} else {
@@ -304,24 +328,20 @@ func (h *hubServer) keepAliveRequest(req hubRequest) hubReply {
 	return hubReply{OK: true, Status: h.ka.status(now)}
 }
 
-// startKeepAliveFromFlags turns keep-alive on when the hub starts with
-// -keep-alive (env GOUI_KEEP_ALIVE). The hub is often started by itself, from
-// a .env nobody is watching, so a bad value is reported and keep-alive stays
-// off instead of the hub failing.
+// startKeepAliveFromFlags configures automatic keep-alive. It starts only
+// after a command successfully connects to the helper, so the request supplies
+// the actual session window and code settings.
 func (h *hubServer) startKeepAliveFromFlags(every, period time.Duration) {
 	if every == 0 {
+		h.keepEvery, h.keepFor = 0, 0
 		return
 	}
 	if err := checkKeepAlive(every, period); err != nil {
 		warnDefault("-keep-alive", every.String(), err, "keep-alive off")
 		return
 	}
-	h.ka.start(time.Now(), every, period, hubRequest{
-		Module: defaultCodeModule, Quiet: defaultCodeQuiet,
-		Resistance: os.Getenv("GOUI_CODE_RESISTANCE"), Strict: envBool("GOUI_STRICT"),
-		TypeDelayMs: 8,
-	})
-	rdpbridge.Logf("hub: %s", h.ka.status(time.Now()))
+	h.keepEvery, h.keepFor = every, period
+	rdpbridge.Logf("hub: keep-alive is automatic after a successful helper connection (ping after %v idle, no end: %v)", every, period == 0)
 }
 
 // ---- client ----
@@ -329,7 +349,7 @@ func (h *hubServer) startKeepAliveFromFlags(every, period time.Duration) {
 // cmdRemoteKeepAlive is goui remote keepalive [on|off|status]: it turns the
 // hub's keep-alive on or off, or shows it.
 func cmdRemoteKeepAlive(args []string) error {
-	const usage = "usage: goui remote keepalive [on|off|status] [-every 4m] [-for 8h] [-hwnd N]"
+	const usage = "usage: goui remote keepalive [on|off|status] [-every 5m] [-for 8h] [-hwnd N]"
 	action := "status"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action, args = args[0], args[1:]
@@ -339,7 +359,7 @@ func cmdRemoteKeepAlive(args []string) error {
 	if defEvery == 0 {
 		defEvery = defaultKeepAliveEvery
 	}
-	every := fs.Duration("every", defEvery, "on: ping the helper after this long without goui activity; keep it under the VM's idle limit (30s to 1h; env GOUI_KEEP_ALIVE)")
+	every := fs.Duration("every", defEvery, "on: ping the helper after this long without goui or person activity; keep it under the VM's idle limit (30s to 1h; env GOUI_KEEP_ALIVE)")
 	period := fs.Duration("for", envDuration("GOUI_KEEP_ALIVE_FOR", defaultKeepAliveFor), "on: turn keep-alive off by itself after this long (0 = only when turned off or the hub stops; env GOUI_KEEP_ALIVE_FOR)")
 	hwnd := fs.Uint64("hwnd", 0, "on: remote desktop session window (default: first visible session; a later command's window replaces it)")
 	module := fs.Int("module", defaultCodeModule, "on: code module size in px; must match the helper")
@@ -411,7 +431,7 @@ func cmdRemoteKeepAlive(args []string) error {
 
 // addKeepAliveHubFlags registers the hub's -keep-alive and -keep-alive-for.
 func addKeepAliveHubFlags(fs *flag.FlagSet) (every, period *time.Duration) {
-	every = fs.Duration("keep-alive", envDuration("GOUI_KEEP_ALIVE", 0), "ping the helper after this long without goui activity, so the remote VM does not disconnect or sign out for being idle (0 = off; 30s to 1h; env GOUI_KEEP_ALIVE)")
-	period = fs.Duration("keep-alive-for", envDuration("GOUI_KEEP_ALIVE_FOR", defaultKeepAliveFor), "turn keep-alive off by itself after this long (0 = no end; env GOUI_KEEP_ALIVE_FOR)")
+	every = fs.Duration("keep-alive", envDuration("GOUI_KEEP_ALIVE", defaultKeepAliveEvery), "after a successful helper connection, ping it after this long with the remote window inactive, or with the whole PC inactive while the session is foreground (0 = off; 30s to 1h; env GOUI_KEEP_ALIVE)")
+	period = fs.Duration("keep-alive-for", envDuration("GOUI_KEEP_ALIVE_FOR", 0), "turn automatic keep-alive off by itself after this long (0 = no end; env GOUI_KEEP_ALIVE_FOR)")
 	return every, period
 }

@@ -68,7 +68,7 @@ remote session) or both. A flag, where there is one, wins over the variable.
 | `GOUI_LINK_KEY` | both | the shared link key (`goui remote keygen` / `keyimport`, see "The link key"); must be equal on both sides |
 | `GOUI_STRICT=1` | host | same as `-strict`: never press Enter unless the target was just verified |
 | `GOUI_CODE_RESISTANCE` | both | billboard code error correction `low` (default), `medium`, `high`; must match |
-| `GOUI_KEEP_ALIVE`, `GOUI_KEEP_ALIVE_FOR` | host | same as the hub's `-keep-alive` (e.g. `4m`; unset = off) and `-keep-alive-for` (default `8h`, `0` = no end); see "Keep-alive" below |
+| `GOUI_KEEP_ALIVE`, `GOUI_KEEP_ALIVE_FOR` | host | same as the hub's `-keep-alive` (default `5m`; `0` = off) and `-keep-alive-for` (default `0`, no end); see "Keep-alive" below |
 | `GOUI_REMOTE_INPUT` | host | input mode of every remote command: `background` (default), `foreground` or `auto` (same as `-input`; the MCP remote tools follow it) |
 | `GOUI_DEBUG=1` | helper | only the logging of `-debug`; it turns on no capability |
 | `GOUI_SESSION_TIMEOUT` | helper | same as `-session-timeout`, e.g. `45s` |
@@ -266,7 +266,7 @@ an interrupted line).
 ## Hub
 `goui remote hub [-reuse 15s] [-idle 30m] [-stop] [-status] [-reload]
 [-credentials] [-stop-key] [-strict] [-disk-dir DIR] [-disk-recv DIR]
-[-keep-alive 4m] [-keep-alive-for 8h]` is one background process holding one helper
+[-keep-alive 5m] [-keep-alive-for 0]` is one background process holding one helper
 session so commands reuse it instead of reconnecting (connect about 1.4 s,
 goodbye about 0.8 s). Commands run one at a time (FIFO). It auto-starts on the
 first `goui remote ...` call. Unix socket `~/goui/hub.sock`, log
@@ -286,8 +286,9 @@ first `goui remote ...` call. Unix socket `~/goui/hub.sock`, log
   environment now holds, the hub adopts it (and logs that it did) instead of
   refusing. A key that matches neither is still refused.
 
-- `-keep-alive` (env `GOUI_KEEP_ALIVE`) turns the keep-alive on from the
-  start, so an auto-started hub has it too; see "Keep-alive" below.
+- `-keep-alive` (env `GOUI_KEEP_ALIVE`, default `5m`) configures automatic
+  keep-alive after the first successful helper connection. Set it to `0` to
+  disable; see "Keep-alive" below.
 
 ## Keep-alive (`goui remote keepalive`)
 The VM's idle policy (a Remote Desktop / AVD "idle session limit", or the
@@ -297,7 +298,7 @@ is in use. After a long quiet spell the VM disconnects or signs out, and the
 helper has to be started again by hand. The keep-alive stops that from happening:
 
 ```powershell
-goui remote keepalive on              # ping after 4m without goui activity, for 8h
+goui remote keepalive on              # explicitly ping after 5m, for 8h
 goui remote keepalive on -every 10m -for 0   # every 10m, until turned off or the hub stops
 goui remote keepalive                 # status: on/off, end time, last ping
 goui remote keepalive off
@@ -305,9 +306,11 @@ goui remote keepalive off
 
 MCP: `goui_remote_keepalive` (action `on`, `off` or `status`; `every`, `for`).
 
-- The hub sends the ordinary `ping` when nothing has reached the helper for
-  `-every` (30s to 1h; keep it under the VM's limit). Commands reset the
-  quiet time, so while goui is busy no ping is sent at all.
+- Automatic keep-alive starts after the first successful helper connection.
+  The hub sends the ordinary `ping` when the Remote Desktop window has been
+  inactive for `-every`, or it is foreground and the whole PC has had no
+  keyboard/mouse activity for that long (30s to 1h; keep it under the VM's
+  limit). Commands reset the timer, so while goui is busy no ping is sent.
 - The ping always uses **background input**, whatever `-input` or
   `GOUI_REMOTE_INPUT` says: it never brings the session forward. It follows
   safe typing (keys go out only while the billboard is seen focused), so it
@@ -320,16 +323,17 @@ MCP: `goui_remote_keepalive` (action `on`, `off` or `status`; `every`, `for`).
 - It pings the window, code settings and technique of the last command that
   reached the helper (or those given to `keepalive on`: `-hwnd`, `-module`,
   `-quiet`, `-code-resistance`, `-technique`, `-type-delay`).
-- It turns itself off after `-for` (default 8h; `0` = no end). The status
-  says when, and why it ended. While it is on, the hub does not exit for
-  `-idle`.
+- Automatic keep-alive runs with no fixed end by default (`-for 0`). The
+  explicit `remote keepalive on` command still defaults to 8h. Manual `off`
+  suppresses automatic restart for the lifetime of that hub process. The
+  status says when and why it ended. While it is on, the hub does not exit
+  for `-idle`.
 - A failed ping (session minimized or closed, helper gone) is logged and shown
   in the status; keep-alive keeps trying at each interval. It cannot bring
   back a session that has already disconnected or a helper that has stopped.
 - `goui remote hub -status` shows the keep-alive state after the hub's own.
-- The VM's idle limit is an IT security control. Turn keep-alive on only
-  where your organisation allows it, and keep `-for` to the time you are
-  actually working.
+- The VM's idle limit is an IT security control. Keep `-every` below the VM
+  limit, and use `GOUI_KEEP_ALIVE=0` where automatic activity is not allowed.
 
 Plugins re-read their environment (`GOUI_EDGEAI`, `EDGEAI_STATE_DIR`,
 `GOUI_PLUGIN_BLOCKLIST`, ...) on every call, so a value set in Windows after

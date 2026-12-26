@@ -174,11 +174,11 @@ AI / MCP:
                                file's) over the disk path, then wait until it answers
                                on that build; -check only compares the two builds
                                (the helper needs -disk and -disk-update; docs/disk.md)
-  remote keepalive [on|off|status] [-every 4m] [-for 8h]
+  remote keepalive [on|off|status] [-every 5m] [-for 8h]
                                keep the remote VM from idling out: the hub pings the
                                helper (background input) after -every without goui
                                activity, until -for has passed (also: remote hub
-                               -keep-alive, env GOUI_KEEP_ALIVE)
+                               -keep-alive (automatic after connection, default 5m), env GOUI_KEEP_ALIVE)
   remote probe-input [-rows 10,11,12,7b] [-techniques focus,attach,sendtimeout]
                                dev: the decoy probes of plan 13.7 against the
                                helper's idle echo; takes the foreground for a few

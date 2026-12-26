@@ -114,9 +114,11 @@ type hubServer struct {
 
 	// ka is the keep-alive (hub_keepalive.go); isLocked and inUse replace its
 	// checks of this PC and the session window in tests.
-	ka       keepAlive
-	isLocked func() bool
-	inUse    func(session uintptr, within time.Duration) bool
+	ka        keepAlive
+	keepEvery time.Duration
+	keepFor   time.Duration
+	isLocked  func() bool
+	inUse     func(session uintptr, within time.Duration) bool
 
 	// stdin routing for the running command, shared with the connection
 	// goroutines that carry input requests
@@ -629,6 +631,9 @@ func (h *hubServer) runJob(job *hubJob, aud *remoteAudit) hubReply {
 			h.abandonInput(req.Call)
 			rep.Err = err.Error()
 			return rep
+		}
+		if h.ka.autoStart(time.Now(), h.keepEvery, h.keepFor, req) {
+			rdpbridge.Logf("hub: %s", h.ka.status(time.Now()))
 		}
 		t0 := time.Now()
 		var res rdpbridge.Result

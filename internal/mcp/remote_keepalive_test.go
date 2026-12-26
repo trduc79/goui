@@ -24,10 +24,10 @@ func TestRemoteKeepAliveToolRefusesBeforeRunning(t *testing.T) {
 }
 
 // TestRemoteKeepAliveToolSaysWhatItDoes: the description is how a model finds
-// the tool and knows it needs the user's request.
+// the tool and knows it starts automatically after a successful connection.
 func TestRemoteKeepAliveToolSaysWhatItDoes(t *testing.T) {
 	d := remoteKeepAliveTool().Description
-	for _, want := range []string{"idle", "background input", "only when the user asked", "locked"} {
+	for _, want := range []string{"idle", "background input", "Automatic keep-alive", "5m", "locked"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("the description does not say %q", want)
 		}
