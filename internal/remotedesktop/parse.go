@@ -160,6 +160,20 @@ func promptState(title, text string) string {
 	}
 }
 
+func isRDPCertificateWarning(title, text string) bool {
+	s := strings.ToLower(title + " " + text)
+	return (strings.Contains(s, "identity of the remote computer cannot be verified") ||
+		strings.Contains(s, "certificate errors")) &&
+		strings.Contains(s, "do you want to connect")
+}
+
+func isRDPConnectionProgress(text string) bool {
+	s := strings.ToLower(text)
+	return strings.Contains(s, "connecting to:") &&
+		(strings.Contains(s, "configuring remote session") ||
+			strings.Contains(s, "securing remote connection"))
+}
+
 // addUnique appends s to list unless it is already present or empty.
 func addUnique(list []string, s string) []string {
 	if s == "" {

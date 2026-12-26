@@ -784,7 +784,7 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_remotedesktop_open_rdp",
-			Description: "Open a verified downloaded .rdp file in mstsc. Without confirm only validates the file and previews. With confirm=true it opens the file, checks every checkbox in the Connect confirmation, clicks Connect, and returns any unanswered credential or certificate prompt.",
+			Description: "Open a verified downloaded .rdp file in mstsc. Without confirm only validates the file and previews. With confirm=true it opens the file, checks every checkbox in the Connect confirmation, clicks Connect, checks the occasional RDP certificate warning checkbox and clicks Yes, and returns any unrelated credential or blocking prompt.",
 			InputSchema: schema(map[string]any{
 				"file":    desc(pStr, "RDP file path or EdgeAI handoff path such as ~\\Downloads\\session.rdp."),
 				"confirm": desc(pBool, "true = open the RDP file, check every confirmation checkbox, and click Connect."),

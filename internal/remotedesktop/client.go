@@ -407,11 +407,15 @@ func (c *Client) tabPageCaptions() map[string]bool {
 // dialog (such as the certificate warning). Settings tab pages are skipped.
 // It never answers a dialog.
 func (c *Client) activePrompt() *Prompt {
+	return c.activePromptExcept(nil)
+}
+
+func (c *Client) activePromptExcept(excluded map[uint64]bool) *Prompt {
 	tabs := c.tabPageCaptions()
 	var child uintptr
 	w32.EnumChildren(c.HWND, func(ch uintptr) bool {
 		if w32.ClassName(ch) == classDialog && w32.IsWindowVisible(ch) &&
-			!tabs[cleanText(w32.WindowCaption(ch))] {
+			!tabs[cleanText(w32.WindowCaption(ch))] && !excluded[uint64(ch)] {
 			child = ch
 			return false
 		}
@@ -423,7 +427,7 @@ func (c *Client) activePrompt() *Prompt {
 	var other uintptr
 	w32.EnumTopLevel(func(h uintptr) bool {
 		if h != c.HWND && isMSTSC(h) && w32.ClassName(h) == classDialog &&
-			w32.IsWindowVisible(h) && !isMainDialog(h) {
+			w32.IsWindowVisible(h) && !isMainDialog(h) && !excluded[uint64(h)] {
 			other = h
 			return false
 		}
@@ -643,7 +647,18 @@ type rdpFileDialog struct {
 	checkboxes []rdpFileControl
 }
 
-func findRDPFileDialog(ui *uia.Client) (*rdpFileDialog, error) {
+func mstscDialogSnapshot() map[uint64]bool {
+	out := map[uint64]bool{}
+	w32.EnumTopLevel(func(h uintptr) bool {
+		if isMSTSC(h) && w32.ClassName(h) == classDialog && w32.IsWindowVisible(h) {
+			out[uint64(h)] = true
+		}
+		return true
+	})
+	return out
+}
+
+func findRDPFileDialog(ui *uia.Client, excluded map[uint64]bool) (*rdpFileDialog, error) {
 	var found *rdpFileDialog
 	check := func(h uintptr) bool {
 		snap, err := ui.Snapshot(h)
@@ -672,7 +687,8 @@ func findRDPFileDialog(ui *uia.Client) (*rdpFileDialog, error) {
 		return true
 	}
 	w32.EnumTopLevel(func(h uintptr) bool {
-		if isMSTSC(h) && w32.ClassName(h) == classDialog && w32.IsWindowVisible(h) {
+		if isMSTSC(h) && w32.ClassName(h) == classDialog && w32.IsWindowVisible(h) &&
+			!excluded[uint64(h)] {
 			return check(h)
 		}
 		return true
@@ -680,10 +696,10 @@ func findRDPFileDialog(ui *uia.Client) (*rdpFileDialog, error) {
 	return found, nil
 }
 
-func waitRDPFileDialog(ui *uia.Client, timeout time.Duration) (*rdpFileDialog, error) {
+func waitRDPFileDialog(ui *uia.Client, excluded map[uint64]bool, timeout time.Duration) (*rdpFileDialog, error) {
 	deadline := time.Now().Add(timeout)
 	for {
-		dialog, err := findRDPFileDialog(ui)
+		dialog, err := findRDPFileDialog(ui, excluded)
 		if err != nil {
 			return nil, err
 		}
@@ -709,6 +725,90 @@ func (d *rdpFileDialog) checks(ui *uia.Client) ([]RDPCheck, error) {
 	return out, nil
 }
 
+func acceptRDPCertificateWarning(ui *uia.Client, prompt *Prompt) ([]RDPCheck, error) {
+	if prompt == nil || !isRDPCertificateWarning(prompt.Title, prompt.Text) {
+		return nil, errors.New("mstsc showed a prompt that is not the RDP certificate warning")
+	}
+	hwnd := uintptr(prompt.HWND)
+	snap, err := ui.Snapshot(hwnd)
+	if err != nil {
+		return nil, fmt.Errorf("read RDP certificate warning: %w", err)
+	}
+	yes := -1
+	var checks []rdpFileControl
+	for i, e := range snap.Elements {
+		if e.Disabled || e.Offscreen {
+			continue
+		}
+		switch e.Type {
+		case "checkbox":
+			checks = append(checks, rdpFileControl{index: i, name: cleanText(e.Name), check: true})
+		case "button":
+			if yes < 0 && strings.EqualFold(cleanText(e.Name), "Yes") {
+				yes = i
+			}
+		}
+	}
+	if yes < 0 {
+		return nil, errors.New("RDP certificate warning has no Yes button")
+	}
+	known := make([]RDPCheck, 0, len(checks))
+	for _, control := range checks {
+		state, err := ui.ToggleState(snap.Token, control.index)
+		if err != nil {
+			return nil, fmt.Errorf("read certificate checkbox %q: %w", control.name, err)
+		}
+		check := RDPCheck{Name: control.name, Checked: state == 1}
+		if !check.Checked {
+			if err := ui.Toggle(snap.Token, control.index); err != nil {
+				return nil, fmt.Errorf("check certificate checkbox %q: %w", control.name, err)
+			}
+			state, err = ui.ToggleState(snap.Token, control.index)
+			if err != nil {
+				return nil, err
+			}
+			if state != 1 {
+				return nil, fmt.Errorf("certificate checkbox %q did not become checked", control.name)
+			}
+			check.Checked = true
+		}
+		known = append(known, check)
+	}
+	if err := ui.Invoke(snap.Token, yes); err != nil {
+		return nil, fmt.Errorf("click Yes on RDP certificate warning: %w", err)
+	}
+	return known, nil
+}
+
+func (c *Client) waitRDPFileConnection(name string, before map[uint64]bool, excluded map[uint64]bool) ConnectResult {
+	res := ConnectResult{Computer: name, State: "connecting"}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(300 * time.Millisecond)
+		if c.HWND != 0 && w32.ClassName(c.HWND) == classDialog && w32.IsWindowVisible(c.HWND) &&
+			!isMainDialog(c.HWND) && !excluded[uint64(c.HWND)] {
+			res.State = "needs_verification"
+			res.Prompt = promptFromWindow(c.HWND)
+			res.Message = "verification dialog shown in Remote Desktop Connection; answer it in the app"
+			return res
+		}
+		if p := c.activePromptExcept(excluded); p != nil {
+			res.State = "needs_verification"
+			res.Prompt = p
+			res.Message = "verification dialog shown in Remote Desktop Connection; answer it in the app"
+			return res
+		}
+		if s, ok := newSession(before); ok {
+			res.State = "session_open"
+			res.SessionWindow = s.HWND
+			res.Message = "remote session window opened"
+			return res
+		}
+	}
+	res.Message = "connection requested; no new session or verification window detected yet"
+	return res
+}
+
 // OpenRDPFile validates and opens an RDP file. With confirm, it checks every
 // checkbox on the resulting mstsc Connect dialog and invokes Connect. Without
 // confirm it performs no shell action.
@@ -722,13 +822,15 @@ func OpenRDPFile(ref string, confirm bool, acknowledge func(uintptr) error) (RDP
 		result.Message = "RDP file validated; call again with confirm=true to open it and start the confirmation"
 		return result, nil
 	}
+	beforeSessions := sessionSnapshot()
+	beforeDialogs := mstscDialogSnapshot()
 	if err := w32.OpenURL(path); err != nil {
 		return result, fmt.Errorf("open RDP file: %w", err)
 	}
 	result.Opened = true
 	ui := uia.NewClient()
 	defer ui.Close()
-	dialog, err := waitRDPFileDialog(ui, 20*time.Second)
+	dialog, err := waitRDPFileDialog(ui, beforeDialogs, 20*time.Second)
 	if err != nil {
 		return result, err
 	}
@@ -753,17 +855,37 @@ func OpenRDPFile(ref string, confirm bool, acknowledge func(uintptr) error) (RDP
 		}
 		result.Checks[i].Checked = true
 	}
-	before := sessionSnapshot()
 	if err := ui.Invoke(dialog.snapshot.Token, dialog.connect); err != nil {
 		return result, fmt.Errorf("click Connect: %w", err)
 	}
-	result.Connected = true
 	client := &Client{HWND: dialog.hwnd, UIA: ui}
-	connection := client.waitConnection(filepath.Base(path), before)
+	connection := client.waitRDPFileConnection(filepath.Base(path), beforeSessions, beforeDialogs)
+	certificateAccepted := false
+	warningDeadline := time.Now().Add(45 * time.Second)
+	for {
+		switch {
+		case connection.Prompt != nil && isRDPCertificateWarning(connection.Prompt.Title, connection.Prompt.Text):
+			certificateChecks, err := acceptRDPCertificateWarning(ui, connection.Prompt)
+			if err != nil {
+				return result, err
+			}
+			result.Checks = append(result.Checks, certificateChecks...)
+			certificateAccepted = true
+			time.Sleep(500 * time.Millisecond)
+			connection = client.waitRDPFileConnection(filepath.Base(path), beforeSessions, beforeDialogs)
+		case connection.Prompt != nil && isRDPConnectionProgress(connection.Prompt.Text) &&
+			time.Now().Before(warningDeadline):
+			time.Sleep(500 * time.Millisecond)
+			connection = client.waitRDPFileConnection(filepath.Base(path), beforeSessions, beforeDialogs)
+		default:
+			goto connectionSettled
+		}
+	}
+connectionSettled:
 	if connection.SessionWindow == 0 {
 		deadline := time.Now().Add(45 * time.Second)
 		for time.Now().Before(deadline) {
-			if session, ok := newSession(before); ok {
+			if session, ok := newSession(beforeSessions); ok {
 				connection.State = "session_open"
 				connection.SessionWindow = session.HWND
 				connection.Prompt = nil
@@ -775,7 +897,11 @@ func OpenRDPFile(ref string, confirm bool, acknowledge func(uintptr) error) (RDP
 	}
 	result.Result = &connection
 	result.SessionWindow = connection.SessionWindow
+	result.Connected = connection.SessionWindow != 0
 	result.Message = "all checkboxes were checked and Connect was clicked"
+	if certificateAccepted {
+		result.Message += "; the RDP certificate warning checkbox was checked and Yes was clicked"
+	}
 	if connection.SessionWindow != 0 && acknowledge != nil {
 		time.Sleep(8 * time.Second)
 		if err := acknowledge(uintptr(connection.SessionWindow)); err != nil {
@@ -789,7 +915,11 @@ func OpenRDPFile(ref string, confirm bool, acknowledge func(uintptr) error) (RDP
 			result.Message = "PAM warning was acknowledged, but the RDP token expired and the session closed; download a fresh file and retry"
 		} else {
 			result.Connected = true
-			result.Message = "all checkboxes were checked, Connect was clicked, and the PAM warning was acknowledged"
+			result.Message = "all checkboxes were checked and Connect was clicked"
+			if certificateAccepted {
+				result.Message += "; the RDP certificate warning checkbox was checked and Yes was clicked"
+			}
+			result.Message += "; the PAM warning was acknowledged"
 		}
 	}
 	return result, nil

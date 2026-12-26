@@ -136,10 +136,30 @@ func TestPromptState(t *testing.T) {
 		{"Credentials", "Enter your credentials.", "verification"},
 		{"Remote Desktop Connection", "The connection has been lost.", "disconnected"},
 	}
+
 	for _, c := range cases {
 		if got := promptState(c.title, c.text); got != c.want {
 			t.Errorf("promptState(%q, %q) = %q, want %q", c.title, c.text, got, c.want)
 		}
+	}
+}
+
+func TestIsRDPCertificateWarning(t *testing.T) {
+	if !isRDPCertificateWarning("Remote Desktop Connection",
+		"The identity of the remote computer cannot be verified. Certificate errors. Do you want to connect despite these certificate errors?") {
+		t.Fatal("certificate warning was not recognized")
+	}
+	if isRDPCertificateWarning("Credentials", "Enter your password to authenticate") {
+		t.Fatal("credential prompt was treated as a certificate warning")
+	}
+}
+
+func TestIsRDPConnectionProgress(t *testing.T) {
+	if !isRDPConnectionProgress("Connecting to: clppsm1-azure Configuring remote session... Securing remote connection...") {
+		t.Fatal("mstsc connection progress was not recognized")
+	}
+	if isRDPConnectionProgress("The server name on the certificate is incorrect") {
+		t.Fatal("certificate warning was treated as progress")
 	}
 }
 

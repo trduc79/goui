@@ -51,7 +51,7 @@ type ConnectResult struct {
 	Message       string  `json:"message,omitempty"`
 }
 
-// RDPCheck is one checkbox on the confirmation shown after opening an RDP file.
+// RDPCheck is one checkbox on an RDP-file or certificate confirmation.
 type RDPCheck struct {
 	Name    string `json:"name"`
 	Checked bool   `json:"checked"`
