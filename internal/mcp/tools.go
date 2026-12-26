@@ -798,7 +798,7 @@ func tools(e *automation.Engine) []tool {
 		},
 		{
 			Name:        "goui_cyberark_connect",
-			Description: "Run the stable end-to-end CyberArk connection flow for one account and VM. Preview reports the CyberArk target and existing matching RDP sessions without changing anything. With confirm=true it closes the matching VM session (including its confirmation), downloads and keeps a fresh RDP through EdgeAI, opens it, checks WebAuthn/Drives/Clipboard/Printers, connects, acknowledges the PAM warning, and retries once if the token expires.",
+			Description: "PREFERRED CyberArk MCP entry point: run the stable end-to-end CyberArk connection flow for one account and VM. Always use this tool instead of composing EdgeAI CyberArk page actions, download approval, or remotedesktop tools. Preview reports the CyberArk target and existing matching RDP sessions without changing anything. With confirm=true it closes the matching VM session (including its confirmation), downloads and keeps a fresh RDP through EdgeAI, opens it, checks WebAuthn/Drives/Clipboard/Printers, connects, acknowledges the PAM warning, and retries once if the token expires.",
 			InputSchema: schema(map[string]any{
 				"account":  desc(pStr, "Configured public-safe CyberArk alias, e.g. svc_example."),
 				"vm":       desc(pStr, "Exact VM name prefix used both by CyberArk and mstsc session titles, e.g. VM-EXAMPLE01."),

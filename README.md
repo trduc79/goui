@@ -285,10 +285,14 @@ and the exact nonzero file must exist in `GOUI_EDGE_DOWNLOAD_DIR` (default the
 standard Windows Downloads folder). Clicking stays background/stealth: UIA
 Invoke first, with a posted flyout click only as a verified fallback.
 
-Edgeai owns the CyberArk page workflow and exposes `cyberark_run`, including
-manual-auth waiting and hidden `edge://downloads` automation. Goui's Edge
-adapter is only the native fallback for Downloads Keep when that internal page
-cannot expose an actionable control.
+Edgeai owns the CyberArk page workflow. Its MCP server exposes only
+`cyberark_run`, which includes account preview, manual-auth waiting, Connect or
+Request handling, and hidden `edge://downloads` automation. The lower-level
+CyberArk commands remain CLI debugging surfaces but are intentionally absent
+from MCP so models cannot compose a partial flow. Prefer
+`goui_cyberark_connect` for the complete browser-to-mstsc connection. If
+`edge://downloads` cannot keep and verify the RDP, the run stops with an error;
+it does not fall back to a separate native Keep click.
 
 ### Windows App support
 
